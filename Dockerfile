@@ -1,5 +1,5 @@
 # Stage 1: Build Vue 3 PWA frontend bundle
-FROM node:22-alpine AS web-builder
+FROM node:25-alpine AS web-builder
 WORKDIR /src
 COPY web/package.json web/package-lock.json ./web/
 RUN npm --prefix web ci
