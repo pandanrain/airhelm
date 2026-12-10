@@ -433,10 +433,10 @@ export const getAgentSourcePlugins = (
 export const getAgentSourceItems = (
   pluginId: string,
   opts?: { query?: string; limit?: number; refresh?: boolean; deviceId?: string }
-): Promise<{ plugin: SourcePluginDescriptor; items: SourceItem[]; count: number; cached?: boolean }> =>
+): Promise<{ pluginId: string; items: SourceItem[]; count?: number; cached?: boolean }> =>
   agentApi.get('/agent/sources/items', {
     params: {
-      plugin: pluginId,
+      pluginId,
       query: opts?.query || undefined,
       limit: opts?.limit || undefined,
       refresh: opts?.refresh ? '1' : undefined,
@@ -448,10 +448,10 @@ export const getAgentSourceDetail = (
   pluginId: string,
   id: string,
   deviceId?: string
-): Promise<{ plugin: SourcePluginDescriptor; item: SourceItem }> =>
+): Promise<{ pluginId: string; item: SourceItem }> =>
   agentApi.get('/agent/sources/detail', {
     params: {
-      plugin: pluginId,
+      pluginId,
       id,
       deviceId: deviceId || undefined
     }

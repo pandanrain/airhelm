@@ -114,6 +114,9 @@ func (s *Server) HandleGetSourceItems(w http.ResponseWriter, r *http.Request) {
 
 	pluginID := strings.TrimSpace(r.URL.Query().Get("pluginId"))
 	if pluginID == "" {
+		pluginID = strings.TrimSpace(r.URL.Query().Get("plugin"))
+	}
+	if pluginID == "" {
 		writeError(w, http.StatusBadRequest, "missing pluginId")
 		return
 	}
@@ -190,6 +193,9 @@ func (s *Server) HandleGetSourceDetail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pluginID := strings.TrimSpace(r.URL.Query().Get("pluginId"))
+	if pluginID == "" {
+		pluginID = strings.TrimSpace(r.URL.Query().Get("plugin"))
+	}
 	itemID := strings.TrimSpace(r.URL.Query().Get("id"))
 	if pluginID == "" || itemID == "" {
 		writeError(w, http.StatusBadRequest, "missing pluginId or id")
