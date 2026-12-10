@@ -80,7 +80,7 @@ func handleOrchCommand(args []string) error {
 
 	ipc := daemon.NewIPCClient()
 	if !ipc.IsDaemonRunning() {
-		return fmt.Errorf("本地 airhelm 守护节点未运行，请先执行 `airhelm start`")
+		return fmt.Errorf("本地 airhelm 守护节点未运行，请先执行 `airhelm up -d`")
 	}
 
 	switch sub {

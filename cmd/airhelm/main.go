@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"sync"
@@ -36,7 +35,7 @@ func printAgentUsage() {
 用法:
   airhelm up [-d]    启动控制面与本地节点（-d 后台开机自启，支持 --tunnel=tailscale / --server）
   airhelm down       停止服务并移除后台自启托管
-  airhelm status     查看运行状态、Web/Mobile 地址与任务概况（默认）
+  airhelm status     查看运行状态、Local/Remote 地址与任务概况（默认）
   airhelm pair       生成二维码与 8 位配对码绑定手机端（支持 list / revoke）
   airhelm logs       实时追踪后台运行日志
   airhelm restart    平滑重启后台服务
@@ -62,7 +61,7 @@ func main() {
 		if err := handleAgentUp(args[1:]); err != nil {
 			log.Fatal(err)
 		}
-	case "down", "stop":
+	case "down":
 		if err := handleAgentDown(); err != nil {
 			log.Fatal(err)
 		}
@@ -74,10 +73,6 @@ func main() {
 		}
 	case "pair":
 		if err := handleAgentPair(args[1:]); err != nil {
-			log.Fatal(err)
-		}
-	case "start":
-		if err := handleDaemonStart(); err != nil {
 			log.Fatal(err)
 		}
 	case "restart":
@@ -97,14 +92,8 @@ func main() {
 		if err := restartUpdatedAgent(args[1]); err != nil {
 			log.Fatal(err)
 		}
-	case "service":
-		if err := handleAgentService(args[1:]); err != nil {
-			log.Fatal(err)
-		}
 	case "logs", "log":
 		handleDaemonLogs()
-	case "run", "-f", "--foreground":
-		handleDaemonWorker()
 	case "orch":
 		if err := handleOrchCommand(args[1:]); err != nil {
 			fmt.Fprintf(os.Stderr, "❌ %v\n", err)
@@ -145,65 +134,8 @@ func handleAgentUpdate() {
 		}
 		fmt.Println("✓ airhelm 节点更新并平滑重启完成")
 	} else {
-		fmt.Println("ℹ️ airhelm 当前未运行，如需启动请执行 `airhelm start`")
+		fmt.Println("ℹ️ airhelm 当前未运行，如需启动请执行 `airhelm up -d`")
 	}
-}
-
-func handleDaemonStart() error {
-	if service := localAgentService(); service.installed() {
-		return service.start()
-	}
-	pid := daemon.GetDaemonPID()
-	ipc := daemon.NewIPCClient()
-	if pid > 0 && ipc.IsDaemonRunning() {
-		fmt.Printf("✓ 研发 Agent 守护节点已在后台运行中 (PID: %d)\n", pid)
-		fmt.Printf("📄 实时运行日志: %s (执行 `airhelm logs` 查看)\n", daemon.GetLogPath())
-		fmt.Println("💡 提示: 执行 `airhelm stop` 可停止服务，执行 `airhelm restart` 可重启服务。")
-		return nil
-	}
-
-	logPath := daemon.GetLogPath()
-	cmd, err := startDetachedAgent("run")
-	if err != nil {
-		return err
-	}
-	defer cmd.Process.Release()
-
-	fmt.Printf("🚀 正在后台拉起研发 Agent 守护节点...")
-	ready := false
-	for i := 0; i < 15; i++ {
-		time.Sleep(200 * time.Millisecond)
-		if ipc.IsDaemonRunning() {
-			ready = true
-			break
-		}
-	}
-
-	newPID := daemon.GetDaemonPID()
-	if !ready || newPID == 0 {
-		fmt.Println(" ⚠️")
-		return fmt.Errorf("守护节点启动超时，请执行 `airhelm logs` 查看详细日志 (%s)", logPath)
-	}
-
-	cfg, _ := config.LoadConfig()
-	relayURL := creds.LoadAgentURL("")
-	if cfg != nil && cfg.RemoteControl.ServerURL != "" {
-		relayURL = cfg.RemoteControl.ServerURL
-	}
-
-	fmt.Printf(" ✓\n\n")
-	fmt.Printf("🎉 Airhelm 守护节点已成功进入后台常驻运行 (PID: %d)\n", newPID)
-	fmt.Printf("🔗 中继服务地址: %s\n", relayURL)
-	fmt.Printf("🔌 本地通信中枢: unix://%s\n", daemon.GetSocketPath())
-	fmt.Printf("📄 实时运行日志: %s\n\n", logPath)
-	fmt.Printf("常用管理命令:\n")
-	fmt.Printf("  airhelm pair     扫码或短码绑定手机端控制台 (支持 list / revoke)\n")
-	fmt.Printf("  airhelm status   查看守护节点状态\n")
-	fmt.Printf("  airhelm logs     实时追踪后台运行日志\n")
-	fmt.Printf("  airhelm stop     安全停止后台守护节点\n")
-	fmt.Printf("  airhelm restart  平滑重启后台守护节点\n")
-	fmt.Printf("  airhelm update   独立更新 airhelm 并平滑重启\n")
-	return nil
 }
 
 func startDetachedAgent(action string, args ...string) (*exec.Cmd, error) {
@@ -279,10 +211,22 @@ func restartAgent() error {
 	if service := localAgentService(); service.installed() {
 		return service.restart()
 	}
+	home, _ := os.UserHomeDir()
+	prevState := loadUpRuntimeState(home)
 	if err := handleDaemonStop(); err != nil {
 		return err
 	}
-	return handleDaemonStart()
+	tunnelMode := ""
+	if prevState != nil {
+		tunnelMode = prevState.TunnelMode
+	}
+	workerArgs := buildDetachedUpArgs("", "", tunnelMode, false)
+	cmd, err := startDetachedAgent(workerArgs[0], workerArgs[1:]...)
+	if err != nil {
+		return err
+	}
+	defer cmd.Process.Release()
+	return waitForManagedAgent(0)
 }
 
 func handleDaemonRestart() error {
@@ -321,10 +265,10 @@ func handleDaemonStatus() {
 		fmt.Printf("进程 PID: %d\n", pid)
 		if upState != nil && upState.PID == pid {
 			if upState.WebURL != "" {
-				fmt.Printf("Web UI  : %s\n", upState.WebURL)
+				fmt.Printf("Local   : %s\n", upState.WebURL)
 			}
 			if upState.MobileURL != "" && upState.MobileURL != upState.WebURL {
-				fmt.Printf("Mobile  : %s\n", upState.MobileURL)
+				fmt.Printf("Remote  : %s\n", upState.MobileURL)
 			}
 		}
 		fmt.Printf("通信中枢: unix://%s (在线)\n", daemon.GetSocketPath())
@@ -372,18 +316,6 @@ func handleDaemonLogs() {
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	_ = cmd.Run()
-}
-
-func handleDaemonWorker() {
-	cfg, err := config.LoadConfig()
-	if err != nil {
-		log.Fatalf("❌ 加载配置失败: %v", err)
-	}
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	if err := runDaemonWithConfig(cfg, sigCh, false); err != nil {
-		log.Fatal(err)
-	}
 }
 
 func runDaemonWithConfig(cfg *config.AgentConfig, sigCh <-chan os.Signal, quiet bool) error {

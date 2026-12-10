@@ -250,9 +250,9 @@ func runUpCommand(args []string, out io.Writer) error {
 	fmt.Fprintf(out, "  Workspace : %s (%d git repos)\n", cfg.WorkspaceRoot, len(repos))
 	fmt.Fprintf(out, "  Engine    : %s (%d/%d engines detected)\n", cfg.DefaultEngine, availCount, len(engines))
 	fmt.Fprintf(out, "  Gate Mode : %s\n", cfg.ApprovalMode)
-	fmt.Fprintf(out, "  Web UI    : %s\n", localRelayURL)
+	fmt.Fprintf(out, "  Local     : %s\n", localRelayURL)
 	if mobileURL != localRelayURL {
-		fmt.Fprintf(out, "  Mobile UI : %s\n", mobileURL)
+		fmt.Fprintf(out, "  Remote    : %s\n", mobileURL)
 	}
 	fmt.Fprintln(out, "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 
@@ -559,7 +559,7 @@ func printAndAwaitPair(out io.Writer, relayURL, displayBaseURL string, dc *creds
 	}
 
 	pairURL := fmt.Sprintf("%s/?pair=%s", strings.TrimRight(displayBaseURL, "/"), url.QueryEscape(startResp.Data.Code))
-	fmt.Fprintf(out, "📱 Scan QR or open Mobile UI to pair (%s):\n\n", dc.Hostname)
+	fmt.Fprintf(out, "📱 Scan QR or open Remote URL to pair (%s):\n\n", dc.Hostname)
 	if qrStr := renderTerminalQR(pairURL); qrStr != "" {
 		fmt.Fprint(out, qrStr)
 	}

@@ -89,7 +89,7 @@
                 </button>
               </div>
               <div class="cmd-hint" style="font-size: 11px; opacity: 0.8; margin-top: 4px; margin-bottom: 8px;">
-                💡 若本地已安装 <code>airhelm</code>，可直接执行: <code>airhelm start</code>
+                💡 若本地已安装 <code>airhelm</code>，可直接执行: <code>airhelm up -d</code>
               </div>
               <div class="cli-cmd-row mt-2">
                 <code class="cmd-text">airhelm doctor</code>

@@ -20,7 +20,7 @@ body:
       label: Steps to reproduce
       placeholder: |
         1. Run `./bin/airhelm-server ...`
-        2. Run `./bin/airhelm start`
+        2. Run `airhelm up -d`
         3. Trigger task on Web/mobile...
     validations:
       required: true

@@ -212,18 +212,14 @@ server {
 
 | Command | Description |
 | --- | --- |
-| `airhelm up` | **One-command start**: auto-configures workspace/engines, starts built-in relay + daemon, and prints pairing QR/code (`--tunnel`, `--addr`, `--server`, `--engine`, `--mode`, `--local-only`). |
-| `airhelm [status]` | Show local daemon status, PID, IPC socket path, and active tasks (default). |
-| `airhelm init` | Interactive onboarding wizard (`--yes`, `--server`, `--workspace`, `--engine`, `--mode`). |
+| `airhelm up [-d]` | **One-command start**: auto-configures workspace/engines, starts built-in relay + daemon, and prints pairing QR/code (`-d` registers OS auto-start service; supports `--tunnel`, `--addr`, `--server`, `--engine`, `--mode`, `--local-only`). |
+| `airhelm down` | Gracefully stop Airhelm and remove background auto-start service. |
+| `airhelm [status]` | Show daemon status, Local/Remote URLs, PID, and active tasks (default). |
 | `airhelm pair` | Show QR/short pairing code (`--server <url>`), `pair list`, or `pair revoke [id]`. |
-| `airhelm start` | Start background daemon process. |
-| `airhelm stop` | Gracefully stop background daemon (or managed service). |
-| `airhelm restart` | Restart background daemon smoothly. |
 | `airhelm logs` | Tail live daemon logs (`tail -f`). |
-| `airhelm run` | Run daemon in foreground (for debugging or systemd/launchd). |
-| `airhelm service <install\|uninstall>` | Install/remove OS user background service (`launchd` on macOS, `systemd --user` on Linux). |
-| `airhelm orch <spawn\|send\|list\|read\|stop>` | Coordinate local helper sub-agents across isolated worktrees. |
-| `airhelm update` | Self-update `airhelm` binary from relay and restart cleanly. |
+| `airhelm restart` | Restart background service smoothly. |
+| `airhelm update` | Self-update `airhelm` binary and restart cleanly. |
+| `airhelm init` | Interactive onboarding wizard (`--yes`, `--server`, `--workspace`, `--engine`, `--mode`). |
 | `airhelm version` | Print `airhelm` version and `OS/Arch`. |
 
 ---
@@ -288,7 +284,7 @@ airhelm orch stop --id <childTaskId>
 ## Troubleshooting & FAQ
 
 - **Background service cannot find `claude` or `codex` CLI**
-  - Both `launchd` and `systemd --user` run without interactive shell profiles (`~/.zshrc` / `~/.bashrc`). Re-run `./bin/airhelm service install` after installing new CLIs so Airhelm captures their binary directories in the generated unit `PATH`.
+  - Both `launchd` and `systemd --user` run without interactive shell profiles (`~/.zshrc` / `~/.bashrc`). Re-run `airhelm up -d` after installing new CLIs so Airhelm captures their binary directories in the generated unit `PATH`.
 - **What happens when my laptop sleeps or goes offline?**
   - `airhelm-server` persists device snapshots, repo metadata, and pending actions in SQLite WAL (`airhelm-server.db`) for up to 7 days. Once your laptop wakes up and resumes heartbeats, queued prompts are delivered automatically.
 - **Switching an already-paired machine to a different relay URL fails**

@@ -40,7 +40,7 @@ func (s agentService) effectiveArgs() []string {
 	if len(s.args) > 0 {
 		return s.args
 	}
-	return []string{"run"}
+	return []string{"up", "--no-pair"}
 }
 
 func (s agentService) managerLabel() string {
@@ -145,7 +145,7 @@ func (s agentService) install() error {
 		}
 		return s.start()
 	default:
-		return fmt.Errorf("当前系统 %s 暂不支持自动注册后台服务，请使用 `airhelm start` 或 Docker Compose", runtime.GOOS)
+		return fmt.Errorf("当前系统 %s 暂不支持自动注册后台服务，请使用 `airhelm up` 或 Docker Compose", runtime.GOOS)
 	}
 }
 
@@ -468,17 +468,4 @@ func (s agentService) uninstall() error {
 		return err
 	}
 	return nil
-}
-
-func handleAgentService(args []string) error {
-	service := localAgentService()
-	if len(args) == 1 {
-		switch args[0] {
-		case "install":
-			return service.install()
-		case "uninstall":
-			return service.uninstall()
-		}
-	}
-	return fmt.Errorf("用法: airhelm service <install|uninstall>")
 }

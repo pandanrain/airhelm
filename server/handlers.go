@@ -1919,7 +1919,7 @@ func (s *Server) HandlePostClaim(w http.ResponseWriter, r *http.Request) {
 		if req.Repo != "" && req.Repo != "未指定仓库" {
 			writeError(w, http.StatusServiceUnavailable, fmt.Sprintf("未在已绑定设备中检测到包含【%s】仓库且运行中的 airhelm，请确认本地守护节点已启动", req.Repo))
 		} else {
-			writeError(w, http.StatusServiceUnavailable, "未检测到在线的已绑定电脑设备，请在本地终端执行 `airhelm start`")
+			writeError(w, http.StatusServiceUnavailable, "未检测到在线的已绑定电脑设备，请在本地终端执行 `airhelm up -d`")
 		}
 		return
 	}
@@ -2273,7 +2273,7 @@ func (s *Server) HandleGetDoctor(w http.ResponseWriter, r *http.Request) {
 			"clientCount": 0,
 			"hostname":    "",
 			"message":     "当前未检测到已绑定的活跃设备 (离线)",
-			"tip":         "请在本地终端执行 `airhelm start` 启动守护节点",
+			"tip":         "请在本地终端执行 `airhelm up -d` 启动守护节点",
 		})
 		return
 	}

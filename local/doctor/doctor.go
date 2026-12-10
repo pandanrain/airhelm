@@ -575,10 +575,10 @@ func RunDoctor(appVersion string) *DoctorReport {
 			Key:     "agent_status",
 			Title:   "运行状态",
 			Status:  StatusInfo,
-			Message: fmt.Sprintf("已安装 %s，当前未启动 (执行 airhelm start 开启)", agentBinPath),
-			Action:  "airhelm start",
+			Message: fmt.Sprintf("已安装 %s，当前未启动 (执行 airhelm up -d 开启)", agentBinPath),
+			Action:  "airhelm up -d",
 		})
-		fmt.Fprintf(&rawBuf, "  - 运行状态:     ℹ️ 已安装 (%s)，当前未启动 (执行 `airhelm start` 启动)\n", agentBinPath)
+		fmt.Fprintf(&rawBuf, "  - 运行状态:     ℹ️ 已安装 (%s)，当前未启动 (执行 `airhelm up -d` 启动)\n", agentBinPath)
 	} else {
 		cat4.Items = append(cat4.Items, CheckItem{
 			Key:     "agent_status",

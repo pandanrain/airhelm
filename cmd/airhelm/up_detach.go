@@ -144,10 +144,10 @@ func runUpDetached(home string, cfg *config.AgentConfig, addr, serverURL, tunnel
 	fmt.Fprintf(out, "  Engine    : %s (%d/%d engines detected)\n", cfg.DefaultEngine, availCount, len(engines))
 	fmt.Fprintf(out, "  Gate Mode : %s\n", cfg.ApprovalMode)
 	if webURL != "" {
-		fmt.Fprintf(out, "  Web UI    : %s\n", webURL)
+		fmt.Fprintf(out, "  Local     : %s\n", webURL)
 	}
 	if mobileURL != "" && mobileURL != webURL {
-		fmt.Fprintf(out, "  Mobile UI : %s\n", mobileURL)
+		fmt.Fprintf(out, "  Remote    : %s\n", mobileURL)
 	}
 	fmt.Fprintf(out, "  Logs      : airhelm logs\n")
 	fmt.Fprintf(out, "  Stop      : airhelm down\n")

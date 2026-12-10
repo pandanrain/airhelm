@@ -118,7 +118,7 @@ func runInitCommand(args []string, in io.Reader, out io.Writer) error {
 	fmt.Fprintf(out, "  Default Engine: %s\n", cfg.DefaultEngine)
 	fmt.Fprintf(out, "  Approval Mode:  %s\n", cfg.ApprovalMode)
 	fmt.Fprintln(out, "\nNext steps:")
-	fmt.Fprintln(out, "  1. Start background daemon:  airhelm start")
+	fmt.Fprintln(out, "  1. Start background service: airhelm up -d")
 	fmt.Fprintln(out, "  2. Pair your phone/browser:  airhelm pair")
 	return nil
 }

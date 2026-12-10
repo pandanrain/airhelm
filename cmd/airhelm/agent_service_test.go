@@ -17,7 +17,7 @@ func TestRenderSystemdUnitAndPlist(t *testing.T) {
 
 	unit := svc.renderSystemdUnit("/usr/local/bin/airhelm")
 	for _, want := range []string{
-		"ExecStart=/usr/local/bin/airhelm run",
+		"ExecStart=/usr/local/bin/airhelm up --no-pair",
 		"Restart=always",
 		"WantedBy=default.target",
 		`Environment="HOME=` + home + `"`,

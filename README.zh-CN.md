@@ -208,18 +208,14 @@ server {
 
 | 命令 | 说明 |
 | --- | --- |
-| `airhelm up` | **一键启动**：自动初始化配置 + 单进程内置中继控制台 + 输出二维码配对（支持 `--tunnel`、`--addr`、`--server`、`--engine`、`--mode`、`--local-only`）。 |
-| `airhelm [status]` | 查看本地守护节点运行状态、PID、Unix Socket 与当前任务数（默认）。 |
-| `airhelm init` | 初始化配置向导（支持 `--yes`、`--server`、`--workspace`、`--engine`、`--mode`）。 |
+| `airhelm up [-d]` | **一键启动**：自动初始化配置 + 内置中继控制台 + 输出二维码配对（`-d` 自动注册开机自启；支持 `--tunnel`、`--addr`、`--server`、`--engine`、`--mode`、`--local-only`）。 |
+| `airhelm down` | 安全停止后台服务并移除开机自启托管。 |
+| `airhelm [status]` | 查看运行状态、Local/Remote 地址、PID 与活跃任务（默认）。 |
 | `airhelm pair` | 生成绑定二维码/短码（`--server <url>`）、`pair list`、`pair revoke [id]`。 |
-| `airhelm start` | 后台常驻启动守护节点。 |
-| `airhelm stop` | 安全停止后台守护节点（或系统托管服务）。 |
-| `airhelm restart` | 平滑重启后台守护节点。 |
 | `airhelm logs` | 实时查看守护节点日志。 |
-| `airhelm run` | 前台阻塞运行（调试或 systemd/launchd 启动入口）。 |
-| `airhelm service <install\|uninstall>` | 安装或卸载开机自启托管（macOS `launchd` / Linux `systemd --user`）。 |
-| `airhelm orch <spawn\|send\|list\|read\|stop>` | 本地多 Agent 跨 worktree 协同编排。 |
-| `airhelm update` | 从中继端独立更新 `airhelm` 二进制并平滑重启。 |
+| `airhelm restart` | 平滑重启后台服务。 |
+| `airhelm update` | 更新 `airhelm` 二进制并平滑重启。 |
+| `airhelm init` | 交互式配置向导（支持 `--yes`、`--server`、`--workspace`、`--engine`、`--mode`）。 |
 | `airhelm version` | 打印版本与平台架构信息。 |
 
 ---
@@ -280,7 +276,7 @@ airhelm orch stop --id <childTaskId>
 ## 常见问题排查
 
 - **后台服务提示找不到 `claude` 或 `codex` CLI**
-  - `launchd` 和 `systemd --user` 启动时不会加载 `~/.zshrc` 或 `~/.bashrc`。在安装好新的编码 CLI 后，重新执行一次 `./bin/airhelm service install`，会自动把其所在目录写入服务环境变量 `PATH`。
+  - `launchd` 和 `systemd --user` 启动时不会加载 `~/.zshrc` 或 `~/.bashrc`。在安装好新的编码 CLI 后，重新执行一次 `airhelm up -d`，会自动把其所在目录写入服务环境变量 `PATH`。
 - **笔记本合盖休眠或断网时队列会丢吗？**
   - `airhelm-server` 通过纯 Go SQLite WAL（`airhelm-server.db`）持久化设备快照与待派发指令队列，离线快照默认保留 7 天，设备恢复心跳后会自动下发待办任务。
 - **更换新的中继域名时提示拒绝跨源发送凭据**
