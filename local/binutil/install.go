@@ -1,15 +1,24 @@
 package binutil
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 )
+
+const DefaultGitHubRepo = "pandanrain/Airhelm"
+
+var githubReleaseBaseURL = "https://github.com"
 
 // SafeInstallBinary 安全原子替换二进制文件，并对 macOS (Darwin) 执行代码签名保护，避免 AMFI 杀进程
 func SafeInstallBinary(srcPath, targetPath, signID string) error {
@@ -73,49 +82,130 @@ func ResolveInstallTargetDir(home string) string {
 	return filepath.Join(home, ".local", "bin")
 }
 
-// DownloadAndInstall downloads and atomically installs the specified binary from the relay server.
-func DownloadAndInstall(binaryName, serverURL, signID string) (string, string, error) {
-	home, err := os.UserHomeDir()
+func isLoopbackServerURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return true
+	}
+	h := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+}
+
+func resolveGitHubRepo() string {
+	if envRepo := strings.TrimSpace(os.Getenv("AIRHELM_GITHUB_REPO")); envRepo != "" {
+		return strings.Trim(envRepo, "/")
+	}
+	return DefaultGitHubRepo
+}
+
+func extractBinaryFromTarGz(archive []byte, binaryName string) ([]byte, error) {
+	gz, err := gzip.NewReader(bytes.NewReader(archive))
 	if err != nil {
-		return "", "", fmt.Errorf("无法获取用户主目录: %w", err)
+		return nil, fmt.Errorf("解压发布包失败: %w", err)
 	}
-	if serverURL == "" {
-		return "", "", fmt.Errorf("未配置 Airhelm 服务端地址，请先执行 `airhelm pair --server <url>`")
+	defer gz.Close()
+
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("读取 tar 归档失败: %w", err)
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		if filepath.Base(hdr.Name) == binaryName {
+			return io.ReadAll(io.LimitReader(tr, 128<<20))
+		}
 	}
+	return nil, fmt.Errorf("发布包中未找到 %s 二进制", binaryName)
+}
 
-	targetBin := filepath.Join(ResolveInstallTargetDir(home), binaryName)
-
-	downloadURL := fmt.Sprintf("%s/downloads/%s?os=%s&arch=%s", serverURL, binaryName, runtime.GOOS, runtime.GOARCH)
-	client := http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(downloadURL)
-	if err != nil {
-		return "", "", fmt.Errorf("请求下载失败 (%s): %w", downloadURL, err)
+func installBinaryBytes(data []byte, binaryName, targetBin, signID string) error {
+	if len(data) < 1<<20 {
+		return fmt.Errorf("下载 %s 二进制大小异常 (%d bytes)", binaryName, len(data))
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("远端暂未发布 %s (%s/%s, HTTP %d)", binaryName, runtime.GOOS, runtime.GOARCH, resp.StatusCode)
-	}
-
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 128<<20))
-	if err != nil || len(data) < 1<<20 {
-		return "", "", fmt.Errorf("下载 %s 二进制大小异常", binaryName)
-	}
-
 	tmp, err := os.CreateTemp("", binaryName+"-dl-*")
 	if err != nil {
-		return "", "", err
+		return err
 	}
 	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath)
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		return "", "", err
+		return err
 	}
-	_ = tmp.Close()
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return SafeInstallBinary(tmpPath, targetBin, signID)
+}
 
-	if err := SafeInstallBinary(tmpPath, targetBin, signID); err != nil {
+func downloadFromRelay(client *http.Client, serverURL, binaryName string) ([]byte, error) {
+	downloadURL := fmt.Sprintf("%s/downloads/%s?os=%s&arch=%s", strings.TrimRight(serverURL, "/"), binaryName, runtime.GOOS, runtime.GOARCH)
+	resp, err := client.Get(downloadURL)
+	if err != nil {
+		return nil, fmt.Errorf("请求中继下载失败 (%s): %w", downloadURL, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("中继暂未发布 %s (%s/%s, HTTP %d)", binaryName, runtime.GOOS, runtime.GOARCH, resp.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 128<<20))
+}
+
+func downloadFromGitHubRelease(client *http.Client, binaryName string) ([]byte, string, error) {
+	repo := resolveGitHubRepo()
+	assetName := fmt.Sprintf("airhelm-%s-%s.tar.gz", runtime.GOOS, runtime.GOARCH)
+	downloadURL := fmt.Sprintf("%s/%s/releases/latest/download/%s", strings.TrimRight(githubReleaseBaseURL, "/"), repo, assetName)
+
+	resp, err := client.Get(downloadURL)
+	if err != nil {
+		return nil, "", fmt.Errorf("请求 GitHub Release 失败 (%s): %w", downloadURL, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", fmt.Errorf("GitHub Release 暂未发布 %s (HTTP %d)", assetName, resp.StatusCode)
+	}
+	archive, err := io.ReadAll(io.LimitReader(resp.Body, 128<<20))
+	if err != nil {
+		return nil, "", fmt.Errorf("下载发布包失败: %w", err)
+	}
+	binData, err := extractBinaryFromTarGz(archive, binaryName)
+	if err != nil {
+		return nil, "", err
+	}
+	return binData, "github:" + repo, nil
+}
+
+// DownloadAndInstall downloads and atomically installs the specified binary.
+// For remote non-loopback relays, it tries the relay mirror first and falls back to GitHub Releases.
+// For local/embedded setups, it pulls directly from GitHub Releases.
+func DownloadAndInstall(binaryName, serverURL, signID string) (string, string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", "", fmt.Errorf("无法获取用户主目录: %w", err)
+	}
+	targetBin := filepath.Join(ResolveInstallTargetDir(home), binaryName)
+	client := &http.Client{Timeout: 60 * time.Second}
+
+	if strings.TrimSpace(serverURL) != "" && !isLoopbackServerURL(serverURL) {
+		if data, rErr := downloadFromRelay(client, serverURL, binaryName); rErr == nil {
+			if err := installBinaryBytes(data, binaryName, targetBin, signID); err == nil {
+				return targetBin, "relay", nil
+			}
+		}
+	}
+
+	data, source, err := downloadFromGitHubRelease(client, binaryName)
+	if err != nil {
 		return "", "", err
 	}
-	return targetBin, "remote", nil
+	if err := installBinaryBytes(data, binaryName, targetBin, signID); err != nil {
+		return "", "", err
+	}
+	return targetBin, source, nil
 }

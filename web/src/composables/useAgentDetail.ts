@@ -935,7 +935,7 @@ function connectTaskSSE() {
           isClientOnline.value = true
           checkActionStatusFromTask(updatedTask)
           if (updatedTask.title) {
-            document.title = `${updatedTask.title} - Agent 控制台`
+            document.title = `${updatedTask.title} · Airhelm`
           }
           if (updatedTask.engine) {
             currentEngine.value = updatedTask.engine
@@ -1434,7 +1434,7 @@ async function fetchTask() {
         localStorage.setItem('airhelm_task_last_read_map', JSON.stringify(map))
       } catch {}
       if (found.title) {
-        document.title = `${found.title} - Agent 控制台`
+        document.title = `${found.title} · Airhelm`
       }
       if (found.engine) {
         currentEngine.value = found.engine
@@ -2438,7 +2438,7 @@ onMounted(async () => {
   mountTimestamp = Date.now()
   isAwaitingAssistant.value = false
   optimisticMessages.value = []
-  document.title = task.value?.title ? `${task.value.title} - Agent 控制台` : 'Agent 控制台'
+  document.title = task.value?.title ? `${task.value.title} · Airhelm` : 'Airhelm'
 
   if (!isContentLoading.value && visibleMessages.value.length > 0 && !isInitialScrolled.value) {
     pinInitialScrollToBottom()

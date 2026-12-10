@@ -2276,7 +2276,7 @@ if (agentAuth.authenticated && selectedDeviceId.value) {
 }
 
 onMounted(async () => {
-  document.title = 'Agent 控制台'
+  document.title = 'Airhelm'
   const initialPlatform = loadInitialPlatformFilter()
   if (platformFilter.value !== initialPlatform) {
     platformFilter.value = initialPlatform
@@ -2335,7 +2335,7 @@ onMounted(async () => {
 
 onActivated(() => {
   if (disposed) return
-  document.title = 'Agent 控制台'
+  document.title = 'Airhelm'
   taskLastReadMap.value = loadLastReadMap()
   if (!agentAuth.authenticated) return
   connectHomeSse()
