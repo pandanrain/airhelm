@@ -21,7 +21,7 @@ RUN CGO_ENABLED=0 go build -trimpath \
     -o /out/airhelm-server ./cmd/airhelm-server
 
 # Stage 3: Minimal distroless/alpine runtime image
-FROM alpine:3.21
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates tzdata wget
 WORKDIR /app
 COPY --from=go-builder /out/airhelm-server /usr/local/bin/airhelm-server
