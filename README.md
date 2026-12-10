@@ -1,7 +1,5 @@
 <div align="center">
 
-<img src="docs/assets/airhelm-hero-banner.png" alt="Airhelm Hero Banner" width="100%" />
-
 # Airhelm
 
 **Self-hosted mobile & Web PWA control plane for your local coding agents.**
@@ -22,9 +20,7 @@ Steer **Claude Code**, **OpenAI Codex**, **Antigravity**, **DeepSeek**, and **Co
 
 ## Mobile Workflow Preview
 
-| 1. QR / Code Pairing | 2. Claude Code + Ask Gate | 3. Approval Gate Card | 4. Mobile Diff Review |
-| :---: | :---: | :---: | :---: |
-| <img src="docs/assets/screen-01-pairing.png" width="190" alt="Pairing" /> | <img src="docs/assets/screen-02-claude-home.png" width="190" alt="Claude Code Home" /> | <img src="docs/assets/screen-03-approval-gate.png" width="190" alt="Approval Gate" /> | <img src="docs/assets/screen-05-diff-review.png" width="190" alt="Mobile Diff Review" /> |
+https://github.com/user-attachments/assets/c6cd5a76-5ef3-4184-b602-6e39d590deae
 
 ---
 
