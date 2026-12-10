@@ -1,0 +1,184 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestDefaultConfig(t *testing.T) {
+	cfg := DefaultConfig()
+	if len(cfg.EngineBalances) != 0 {
+		t.Fatalf("默认配置不应再写入静态演示额度: %#v", cfg.EngineBalances)
+	}
+
+	// 1. Verify clean generic defaults (no pre-seeded internal company repos or relay URLs)
+	if len(cfg.Repos) != 0 {
+		t.Fatalf("expected clean default Repos to be empty, got: %#v", cfg.Repos)
+	}
+	if len(cfg.KeywordRepoMap) != 0 || len(cfg.ProductRepoMap) != 0 {
+		t.Fatalf("expected clean KeywordRepoMap/ProductRepoMap to be empty, got keyword=%#v product=%#v", cfg.KeywordRepoMap, cfg.ProductRepoMap)
+	}
+	if cfg.RemoteControl.ServerURL != "" {
+		t.Fatalf("expected empty default server URL, got: %q", cfg.RemoteControl.ServerURL)
+	}
+
+	// 2. 验证模型映射
+	if m := cfg.GetEngineModel("antigravity"); m != "gemini-4-hydrogen" {
+		t.Fatalf("预期 antigravity 默认模型为 gemini-4-hydrogen，实际为: %s", m)
+	}
+
+	// 3. 验证驱动引擎与余额元数据探测
+	engines := cfg.DiscoverEngines()
+	if len(engines) < 4 {
+		t.Fatalf("预期探测至少 4 个驱动引擎，实际探测到: %d", len(engines))
+	}
+	foundMap := make(map[string]EngineInfo)
+	for _, e := range engines {
+		foundMap[e.Value] = e
+	}
+	for _, engKey := range []string{"antigravity", "codex", "deepseek", "codebuddy", "claude"} {
+		e, ok := foundMap[engKey]
+		if !ok {
+			t.Fatalf("缺少驱动引擎: %s", engKey)
+		}
+		if e.Balance == "" {
+			t.Fatalf("驱动引擎 %s 的余额/配额描述不能为空", engKey)
+		}
+		if e.Balance == "余额 ¥33.84" || e.Balance == "1,491.83 积分" {
+			t.Fatalf("驱动引擎 %s 仍返回历史硬编码额度: %s", engKey, e.Balance)
+		}
+		if e.CheckedAt != "" || e.BalanceSource != "" {
+			t.Fatalf("安装探测不应标记为额度查询: %#v", e)
+		}
+		if e.Model == "" {
+			t.Fatalf("驱动引擎 %s 的对应模型名称不能为空", engKey)
+		}
+	}
+}
+
+func TestDiscoverReposDoesNotDeadlockOnProtectedCodexProject(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+
+	wsRoot := filepath.Join(tmpHome, "www", "workspace")
+	validRepo := filepath.Join(wsRoot, "demo-repo")
+	if err := os.MkdirAll(filepath.Join(validRepo, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	codexDir := filepath.Join(tmpHome, ".codex")
+	if err := os.MkdirAll(codexDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	protectedPath := filepath.Join(tmpHome, "Documents", "local")
+	stateJSON := `{"local-projects":{"p1":{"name":"local","rootPaths":["` + filepath.ToSlash(protectedPath) + `"]},"p2":{"name":"demo-repo","rootPaths":["` + filepath.ToSlash(validRepo) + `"]}}}`
+	if err := os.WriteFile(filepath.Join(codexDir, ".codex-global-state.json"), []byte(stateJSON), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := DefaultConfig()
+	cfg.WorkspaceRoot = wsRoot
+	cfg.Repos = map[string]RepoConfig{
+		"protected-cfg": {Path: protectedPath},
+	}
+
+	done := make(chan []string, 1)
+	go func() {
+		done <- cfg.DiscoverAllRepos(true)
+	}()
+
+	var repos []string
+	select {
+	case repos = <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("DiscoverAllRepos deadlocked on protected project path")
+	}
+
+	if len(repos) != 1 || repos[0] != "demo-repo" {
+		t.Fatalf("unexpected discovered repos: %#v", repos)
+	}
+	if _, err := cfg.GetOrDiscoverRepo("local"); err == nil {
+		t.Fatal("expected protected codex project lookup to fail")
+	}
+}
+
+func TestDiscoverNestedAndCodexWorkspaceRootProjects(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+
+	wsRoot := filepath.Join(tmpHome, "www", "workspace")
+	nestedRepo := filepath.Join(wsRoot, "ai_gratewall_plan", "ai_novel")
+	if err := os.MkdirAll(filepath.Join(nestedRepo, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// A 1-level git repo whose internal subdirectory also contains .git should not be descended into.
+	topRepo := filepath.Join(wsRoot, "kubernetes")
+	if err := os.MkdirAll(filepath.Join(topRepo, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(topRepo, "vendor", "ignored-sub", ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-git project recorded only in Codex electron-saved-workspace-roots.
+	codexOnlyProject := filepath.Join(tmpHome, "projects", "novel_draft")
+	if err := os.MkdirAll(codexOnlyProject, 0755); err != nil {
+		t.Fatal(err)
+	}
+	codexDir := filepath.Join(tmpHome, ".codex")
+	if err := os.MkdirAll(codexDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	stateJSON := `{"electron-owner-value:electron-saved-workspace-roots:abc":{"0":"ignored"},"electron-owner-value:active-workspace-roots:abc":["` + filepath.ToSlash(codexOnlyProject) + `"]}`
+	if err := os.WriteFile(filepath.Join(codexDir, ".codex-global-state.json"), []byte(stateJSON), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &AgentConfig{
+		WorkspaceRoot: wsRoot,
+		Repos:         map[string]RepoConfig{},
+	}
+
+	summaries := cfg.DiscoverRepoSummaries(true)
+	byName := make(map[string]RepoSummary, len(summaries))
+	for _, s := range summaries {
+		byName[s.Name] = s
+	}
+
+	if byName["ai_novel"].Path != nestedRepo {
+		t.Fatalf("expected nested ai_novel path %q, got %+v", nestedRepo, byName["ai_novel"])
+	}
+	if byName["kubernetes"].Path != topRepo {
+		t.Fatalf("expected top-level kubernetes path %q, got %+v", topRepo, byName["kubernetes"])
+	}
+	if _, exists := byName["ignored-sub"]; exists {
+		t.Fatalf("did not expect subdirectory inside git repo to be discovered: %+v", byName["ignored-sub"])
+	}
+	if byName["novel_draft"].Path != codexOnlyProject {
+		t.Fatalf("expected Codex workspace root novel_draft path %q, got %+v", codexOnlyProject, byName["novel_draft"])
+	}
+}
+
+func TestLoadConfigMigratesLegacySyncInterval(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+
+	cfgPath := GetConfigPath()
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	legacyYAML := "workspace_root: " + tmpHome + "\nremote_control:\n  server_url: https://airhelm.example.com\n  sync_interval_sec: 3\n"
+	if err := os.WriteFile(cfgPath, []byte(legacyYAML), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if cfg.RemoteControl.SyncIntervalSec != 12 {
+		t.Fatalf("expected legacy SyncIntervalSec=3 migrated to 12, got %d", cfg.RemoteControl.SyncIntervalSec)
+	}
+}

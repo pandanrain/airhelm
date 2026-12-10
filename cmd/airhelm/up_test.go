@@ -1,0 +1,79 @@
+package main
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"github.com/pandanrain/airhelm/local/config"
+)
+
+func TestEnsureUpConfigAutoInitializes(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ws := filepath.Join(home, "workspace")
+	repoDir := filepath.Join(ws, "demo-app")
+	if err := os.MkdirAll(repoDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "init", repoDir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init failed: %v (%s)", err, string(out))
+	}
+
+	cfg, err := ensureUpConfig(home, "", ws, "claude", "")
+	if err != nil {
+		t.Fatalf("ensureUpConfig failed: %v", err)
+	}
+	if cfg.WorkspaceRoot != ws {
+		t.Fatalf("WorkspaceRoot = %q, want %q", cfg.WorkspaceRoot, ws)
+	}
+	if cfg.DefaultEngine != "claude" {
+		t.Fatalf("DefaultEngine = %q, want claude", cfg.DefaultEngine)
+	}
+	if cfg.ApprovalMode != "ask" {
+		t.Fatalf("ApprovalMode = %q, want ask default", cfg.ApprovalMode)
+	}
+	if _, err := os.Stat(config.GetConfigPath()); err != nil {
+		t.Fatalf("expected config saved at %s: %v", config.GetConfigPath(), err)
+	}
+}
+
+func TestShouldUseExternalRelayAndListenPort(t *testing.T) {
+	if shouldUseExternalRelay("") {
+		t.Fatal("empty URL should use embedded relay")
+	}
+	if shouldUseExternalRelay("http://127.0.0.1:6790") {
+		t.Fatal("loopback URL should prefer embedded relay unless --server passed")
+	}
+	if !shouldUseExternalRelay("https://relay.example.com") {
+		t.Fatal("remote HTTPS URL should use external relay")
+	}
+
+	ln1, addr1, err := listenAvailablePort("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln1.Close()
+
+	// Verify busy port falls back cleanly to next available port
+	ln2, addr2, err := listenAvailablePort(addr1)
+	if err != nil {
+		t.Fatalf("expected fallback port when %s is busy: %v", addr1, err)
+	}
+	defer ln2.Close()
+	if addr2 == addr1 {
+		t.Fatalf("expected different fallback addr, got %s", addr2)
+	}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer ts.Close()
+	waitForRelayReady(ts.URL, 500_000_000)
+}

@@ -1,0 +1,18 @@
+services:
+  airhelm-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: airhelm-server
+    restart: unless-stopped
+    ports:
+      - "6790:6790"
+    environment:
+      AGENT_SERVER_ADDR: "0.0.0.0:6790"
+      AGENT_SERVER_DATA_DIR: "/data/airhelm-server"
+      AGENT_SERVER_BIN_DIR: "/app/bin"
+    volumes:
+      - airhelm-data:/data/airhelm-server
+
+volumes:
+  airhelm-data:

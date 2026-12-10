@@ -1,0 +1,570 @@
+package executor
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pandanrain/airhelm/local/model"
+	"github.com/pandanrain/airhelm/local/safego"
+)
+
+// streamTranscript normalizes CLI output into a turn-local snapshot. Text deltas
+// are appended verbatim; snapshots replace their own block, never the transcript.
+// Unknown output remains inspectable as logs rather than becoming assistant prose.
+type streamTranscript struct {
+	message       model.ChatMessage
+	indexes       map[string]int
+	activeMessage string
+	engineHint    string
+	sequence      int
+	err           string
+	onSessionID   func(engine, sessionID string)
+	sessionOnce   sync.Once
+}
+
+func newStreamTranscript(id string, now time.Time) *streamTranscript {
+	return newStreamTranscriptWithEngine(id, "", now)
+}
+
+func newStreamTranscriptWithEngine(id, engineHint string, now time.Time) *streamTranscript {
+	return &streamTranscript{
+		message:       model.ChatMessage{ID: id, ExecutionID: id, Role: "assistant", Status: "running", CreatedAt: now},
+		indexes:       map[string]int{},
+		activeMessage: "message",
+		engineHint:    engineHint,
+	}
+}
+func object(v any) map[string]any { m, _ := v.(map[string]any); return m }
+func value(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := m[k]; ok && v != nil {
+			switch x := v.(type) {
+			case string:
+				if x != "" {
+					return x
+				}
+			case float64:
+				return fmt.Sprint(x)
+			}
+		}
+	}
+	return ""
+}
+func displayValue(v any) string {
+	if v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+func bounded(s string) string {
+	if len(s) <= 16000 {
+		return s
+	}
+	r := []rune(s)
+	if len(r) > 16000 {
+		return string(r[:4000]) + "\n\n…（中间日志已省略，保留最新输出）…\n\n" + string(r[len(r)-12000:])
+	}
+	return s
+}
+func (s *streamTranscript) part(key, kind string, now time.Time) *model.ChatPart {
+	if i, ok := s.indexes[key]; ok {
+		return &s.message.Parts[i]
+	}
+	s.sequence++
+	s.indexes[key] = len(s.message.Parts)
+	s.message.Parts = append(s.message.Parts, model.ChatPart{ID: fmt.Sprintf("%s:%d", s.message.ID, s.sequence), Kind: kind, StartedAt: now})
+	return &s.message.Parts[len(s.message.Parts)-1]
+}
+func (s *streamTranscript) text(key, text string, delta bool, now time.Time) {
+	if text == "" {
+		return
+	}
+	p := s.part("text:"+key, "text", now)
+	if delta {
+		p.Text += text
+	} else {
+		p.Text = text
+	}
+}
+func (s *streamTranscript) log(text string, now time.Time) {
+	if text == "" {
+		return
+	}
+	clean := strings.TrimSpace(text)
+	if clean == "error: interrupted" || strings.HasPrefix(clean, "error: interrupted") {
+		text = "⏸️ 任务执行已平滑暂停，工作区现场已完整落盘"
+	}
+	// Group adjacent raw lines, keeping the tail bounded without unbounded block growth.
+	if n := len(s.message.Parts); n > 0 && s.message.Parts[n-1].Kind == "log" {
+		p := &s.message.Parts[n-1]
+		p.Text = bounded(p.Text + "\n" + text)
+		return
+	}
+	p := s.part(fmt.Sprintf("log:%d", s.sequence), "log", now)
+	p.Text = bounded(text)
+}
+func (s *streamTranscript) tool(id, name string, input, output any, status string, now time.Time) {
+	if id == "" {
+		// Only associate an ID-less result when there is one unambiguous active call.
+		candidate := ""
+		count := 0
+		for key, i := range s.indexes {
+			p := s.message.Parts[i]
+			if p.Kind == "tool" && p.Status == "running" && (name == "" || p.Name == name) {
+				candidate = key
+				count++
+			}
+		}
+		if count == 1 {
+			id = strings.TrimPrefix(candidate, "tool:")
+		} else {
+			id = fmt.Sprintf("anonymous:%d", s.sequence)
+		}
+	}
+	p := s.part("tool:"+id, "tool", now)
+	p.ToolCallID = id
+	if name != "" {
+		p.Name = name
+	}
+	if p.Name == "" {
+		p.Name = "工具调用"
+	}
+	if input != nil {
+		p.Input = bounded(displayValue(input))
+	}
+	if output != nil {
+		p.Output = bounded(displayValue(output))
+	}
+	// An echoed start must not reopen an already completed tool.
+	if p.Status != "" && p.Status != "running" && status == "running" {
+		return
+	}
+	p.Status = status
+	if status != "running" {
+		p.EndedAt = &now
+	}
+}
+func (s *streamTranscript) content() string {
+	var texts []string
+	for _, p := range s.message.Parts {
+		if p.Kind == "text" {
+			texts = append(texts, p.Text)
+		}
+	}
+	return strings.Join(texts, "\n\n")
+}
+func (s *streamTranscript) result(text string, now time.Time) {
+	if text == "" {
+		return
+	}
+	var textIndexes []int
+	for i, p := range s.message.Parts {
+		if p.Kind == "text" {
+			textIndexes = append(textIndexes, i)
+		}
+	}
+	if len(textIndexes) == 0 {
+		s.text("result", text, false, now)
+		return
+	}
+	// Final result frequently repeats the assistant message. If there was a single
+	// partial text block, the final snapshot also supplies any missing suffix.
+	if len(textIndexes) == 1 {
+		s.message.Parts[textIndexes[0]].Text = text
+		return
+	}
+	if strings.TrimSpace(s.content()) == strings.TrimSpace(text) {
+		return
+	}
+	last := &s.message.Parts[textIndexes[len(textIndexes)-1]]
+	if strings.HasPrefix(text, last.Text) {
+		last.Text = text
+		return
+	}
+	// 当多段回复后的最终结论为独立内容时，不可丢弃，按独立结果段落追加
+	if !strings.Contains(s.content(), text) {
+		s.text(fmt.Sprintf("result:%d", s.sequence+1), text, false, now)
+	}
+}
+func (s *streamTranscript) fail(e any, now time.Time) {
+	text := value(object(e), "message")
+	if text == "" {
+		text = displayValue(e)
+	}
+	if text == "" {
+		text = "模型执行失败"
+	}
+	s.err = bounded(text)
+	s.log(s.err, now)
+}
+func (s *streamTranscript) consume(line string, now time.Time) {
+	var e map[string]any
+	if json.Unmarshal([]byte(line), &e) != nil || e == nil {
+		s.log(line, now)
+		return
+	}
+
+	// 捕获底层会话 UUID 并触发双向反向注册 (Antigravity / Codex)
+	if convID := value(e, "conversation_id"); convID != "" {
+		if s.onSessionID != nil {
+			s.sessionOnce.Do(func() {
+				s.onSessionID("antigravity", convID)
+			})
+		}
+	}
+	if value(e, "type") == "session_meta" {
+		p := object(e["payload"])
+		if sid := value(p, "session_id", "id"); sid != "" {
+			if s.onSessionID != nil {
+				s.sessionOnce.Do(func() {
+					s.onSessionID("codex", sid)
+				})
+			}
+		}
+	} else if value(e, "type") == "thread.started" {
+		if tid := value(e, "thread_id"); tid != "" {
+			if s.onSessionID != nil {
+				s.sessionOnce.Do(func() {
+					s.onSessionID("codex", tid)
+				})
+			}
+		}
+	} else if value(e, "type") == "system" && value(e, "subtype") == "init" {
+		if sid := value(e, "session_id", "uuid"); sid != "" {
+			if s.onSessionID != nil {
+				eng := "codebuddy"
+				if s.engineHint == "claude" {
+					eng = "claude"
+				}
+				s.sessionOnce.Do(func() {
+					s.onSessionID(eng, sid)
+				})
+			}
+		}
+	} else if value(e, "type") == "session-meta" {
+		if sid := value(e, "sessionId", "session_id"); sid != "" {
+			if s.onSessionID != nil {
+				s.sessionOnce.Do(func() {
+					s.onSessionID("codebuddy", sid)
+				})
+			}
+		}
+	} else if typ := value(e, "type"); typ == "session" || typ == "final" {
+		if sid := value(e, "sessionId", "session_id"); sid != "" && strings.HasPrefix(sid, "session-") {
+			if s.onSessionID != nil {
+				s.sessionOnce.Do(func() {
+					s.onSessionID("deepseek", sid)
+				})
+			}
+		}
+	}
+
+	if value(e, "event") == "step_update" {
+		u := object(e["step_update"])
+		key := value(u, "step_id", "id", "step_index")
+		if key == "" {
+			key = "response"
+		}
+		switch value(u, "step_type") {
+		case "agent_response":
+			if delta, ok := u["text_delta"].(string); ok {
+				s.text("agy:"+key, delta, true, now)
+			} else {
+				s.text("agy:"+key, value(u, "text", "response"), false, now)
+			}
+		case "tool":
+			info := object(u["tool_info"])
+			id := value(u, "step_id", "id", "step_index")
+			if id == "" {
+				id = value(info, "id", "tool_call_id")
+			}
+			name := value(info, "name")
+			if name == "" {
+				name = value(u, "tool_name")
+			}
+			state := "running"
+			switch value(u, "state") {
+			case "DONE", "COMPLETED":
+				state = "completed"
+			case "ERROR", "FAILED":
+				state = "failed"
+			}
+			s.tool(id, name, info["parameters"], info["output"], state, now)
+		default:
+			if msg := value(u, "message", "text", "description", "thought"); msg != "" {
+				s.log(msg, now)
+			}
+		}
+		return
+	}
+	if value(e, "event") == "result" {
+		s.result(value(object(e["result"]), "response"), now)
+		return
+	}
+	typ := value(e, "type")
+	if typ == "stream_event" {
+		e = object(e["event"])
+		typ = value(e, "type")
+	}
+	switch typ {
+	case "message_start":
+		s.activeMessage = value(object(e["message"]), "id")
+		if s.activeMessage == "" {
+			s.activeMessage = fmt.Sprintf("message:%d", s.sequence)
+		}
+	case "content_block_start":
+		b := object(e["content_block"])
+		key := s.activeMessage + ":" + value(e, "index")
+		if value(b, "type") == "text" {
+			s.text(key, value(b, "text"), false, now)
+		}
+		if value(b, "type") == "tool_use" {
+			s.tool(value(b, "id"), value(b, "name"), b["input"], nil, "running", now)
+		}
+	case "content_block_delta":
+		d := object(e["delta"])
+		if value(d, "type") == "text_delta" {
+			s.text(s.activeMessage+":"+value(e, "index"), value(d, "text"), true, now)
+		}
+	case "assistant", "user":
+		msg := object(e["message"])
+		key := value(msg, "id")
+		if key == "" {
+			key = s.activeMessage
+		}
+		blocks, _ := msg["content"].([]any)
+		for i, b := range blocks {
+			c := object(b)
+			switch value(c, "type") {
+			case "text":
+				if typ == "assistant" {
+					s.text(fmt.Sprintf("%s:%d", key, i), value(c, "text"), false, now)
+				}
+			case "thinking":
+				if thk := value(c, "thinking"); thk != "" {
+					s.log("💭 "+thk, now)
+				}
+			case "tool_use":
+				s.tool(value(c, "id"), value(c, "name"), c["input"], nil, "running", now)
+			case "tool_result":
+				state := "completed"
+				if c["is_error"] == true {
+					state = "failed"
+				}
+				s.tool(value(c, "tool_use_id"), "", nil, c["content"], state, now)
+			}
+		}
+	case "function_call":
+		s.tool(value(e, "callId", "id"), value(e, "name"), e["arguments"], nil, "running", now)
+	case "function_call_result":
+		state := "completed"
+		if value(e, "status") == "failed" || value(e, "status") == "error" || e["is_error"] == true {
+			state = "failed"
+		}
+		output := e["output"]
+		if m := object(output); m != nil && m["text"] != nil {
+			output = m["text"]
+		}
+		s.tool(value(e, "callId", "id"), value(e, "name"), nil, output, state, now)
+	case "reasoning":
+		rawContent, _ := e["rawContent"].([]any)
+		for _, rc := range rawContent {
+			if rcMap, ok := rc.(map[string]any); ok {
+				if txt, ok := rcMap["text"].(string); ok && txt != "" {
+					s.log("💭 "+txt, now)
+				}
+			}
+		}
+		if prov := object(e["providerData"]); prov != nil {
+			if rStr := value(prov, "reasoning"); rStr != "" {
+				s.log("💭 "+rStr, now)
+			}
+		}
+	case "message":
+		role := value(e, "role")
+		if role == "assistant" {
+			blocks, _ := e["content"].([]any)
+			for i, b := range blocks {
+				c := object(b)
+				if value(c, "type") == "output_text" {
+					s.text(fmt.Sprintf("%s:%d", value(e, "id"), i), value(c, "text"), false, now)
+				}
+			}
+		}
+	case "tool_use":
+		s.tool(value(e, "id", "tool_call_id"), value(e, "name"), e["input"], nil, "running", now)
+	case "tool_result":
+		state := "completed"
+		if e["is_error"] == true || value(e, "status") == "error" || value(e, "status") == "failed" {
+			state = "failed"
+		}
+		output := e["error"]
+		if output == nil {
+			output = e["output"]
+		}
+		if output == nil {
+			output = e["result"]
+		}
+		if output == nil {
+			output = e["content"]
+		}
+		id := value(e, "tool_use_id", "tool_call_id", "callId", "id")
+		s.tool(id, value(e, "name"), nil, output, state, now)
+	case "tool_call":
+		s.tool(value(e, "callId", "id"), value(e, "tool", "name"), e["input"], nil, "running", now)
+	case "thinking":
+		if txt := value(e, "text"); txt != "" {
+			s.log("💭 "+txt, now)
+		}
+	case "text":
+		if txt := value(e, "text"); txt != "" {
+			s.text(fmt.Sprintf("dsh:%d", len(s.message.Parts)), txt, false, now)
+		}
+	case "final":
+		if reason := object(e["reason"]); value(reason, "kind") == "error" {
+			errVal := reason["error"]
+			if errVal == nil {
+				errVal = "DeepSeek Harness 执行失败"
+			}
+			s.fail(errVal, now)
+		} else if txt := value(e, "text"); txt != "" {
+			s.result(txt, now)
+		}
+	case "result":
+		if e["is_error"] == true {
+			s.fail(e["result"], now)
+		} else {
+			s.result(value(e, "result"), now)
+		}
+	case "item.started", "item.updated", "item.completed":
+		item := object(e["item"])
+		id := value(item, "id")
+		switch value(item, "type") {
+		case "agent_message":
+			s.text("codex:"+id, value(item, "text"), false, now)
+		case "command_execution", "mcp_tool_call", "file_change", "web_search":
+			state := "running"
+			if typ == "item.completed" {
+				state = "completed"
+			}
+			if value(item, "status") == "failed" || (item["exit_code"] != nil && item["exit_code"] != float64(0)) {
+				state = "failed"
+			}
+			name := value(item, "tool", "type")
+			input := item["command"]
+			if input == nil {
+				input = item["arguments"]
+			}
+			if input == nil {
+				input = item["changes"]
+			}
+			if input == nil {
+				input = item["query"]
+			}
+			output := item["aggregated_output"]
+			if output == nil {
+				output = item["result"]
+			}
+			if item["error"] != nil {
+				output = item["error"]
+				state = "failed"
+			}
+			s.tool("codex:"+id, name, input, output, state, now)
+		case "reasoning", "todo_list": // Not assistant prose.
+		default:
+			if msg := value(item, "text", "message"); msg != "" {
+				s.log(msg, now)
+			}
+		}
+	case "error", "turn.failed":
+		err := e["error"]
+		if err == nil {
+			err = e["message"]
+		}
+		s.fail(err, now)
+	case "system", "init", "session", "status", "message_delta", "message_stop", "content_block_stop", "thread.started", "turn.started", "turn.completed", "ai-title", "summary", "turn-metrics", "file-history-snapshot":
+		// Lifecycle metadata has no chat content.
+	default:
+		if strings.HasPrefix(strings.TrimSpace(line), "{") {
+			if msg := value(e, "message", "text", "description"); msg != "" {
+				s.log(msg, now)
+			}
+		} else {
+			s.log(line, now)
+		}
+	}
+}
+func (s *streamTranscript) snapshot() model.ChatMessage {
+	s.message.Content = s.content()
+	return model.CloneChatMessage(s.message)
+}
+func finishMessage(m *model.ChatMessage, status string, now time.Time) {
+	m.Status = status
+	m.EndedAt = &now
+	for i := range m.Parts {
+		p := &m.Parts[i]
+		if p.Kind == "tool" && p.Status == "running" {
+			p.Status = "interrupted"
+			p.EndedAt = &now
+		}
+	}
+}
+
+// Publish snapshots at a bounded rate even when the CLI pauses between chunks.
+// The scanner has one owner; cmd.Wait remains the executor's responsibility.
+func readTranscript(r io.Reader, s *streamTranscript, publish func(model.ChatMessage)) error {
+	lines := make(chan string, 32)
+	errors := make(chan error, 1)
+	safego.Go(func() {
+		defer close(lines)
+		scanner := bufio.NewScanner(r)
+		scanner.Buffer(make([]byte, 64*1024), 10*1024*1024)
+		for scanner.Scan() {
+			lines <- scanner.Text()
+		}
+		errors <- scanner.Err()
+	})
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	dirty := false
+	for {
+		select {
+		case line, ok := <-lines:
+			if !ok {
+				if dirty {
+					publish(s.snapshot())
+				}
+				return <-errors
+			}
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			s.consume(line, time.Now())
+			dirty = true
+		case <-ticker.C:
+			if dirty {
+				publish(s.snapshot())
+				dirty = false
+			}
+		}
+	}
+}
+
+func replaceExecutionMessage(task *model.Task, message model.ChatMessage) {
+	for i := len(task.ChatHistory) - 1; i >= 0; i-- {
+		if task.ChatHistory[i].ID == message.ID || (message.ExecutionID != "" && task.ChatHistory[i].ExecutionID == message.ExecutionID) {
+			task.ChatHistory[i] = model.CloneChatMessage(message)
+			return
+		}
+	}
+	task.ChatHistory = append(task.ChatHistory, model.CloneChatMessage(message))
+}

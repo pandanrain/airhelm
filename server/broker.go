@@ -1,0 +1,969 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pandanrain/airhelm/proto"
+)
+
+const (
+	sessionProjectsFileName = "agent_session_projects.json"
+	sessionPrefsFileName    = "agent_session_prefs.json"
+	deletionStateFileName   = "agent_deletions.json"
+	engineRefreshTimeout    = 30 * time.Second
+	maxSessionPrefsBytes    = 64 * 1024
+)
+
+type sessionTasksCacheEntry struct {
+	deviceIDs      []string
+	tasks          []*proto.Task
+	total          int
+	availableRepos []string
+	repoDetails    map[string]proto.RepoSummary
+	cachedAt       time.Time
+}
+
+type sessionDeviceKey struct {
+	sessionID string
+	deviceID  string
+}
+
+type subscription struct {
+	sessionID      string
+	ch             chan *proto.Task
+	allowedDevices map[string]bool
+	revoked        chan struct{}
+	revokeOnce     sync.Once
+}
+
+func (s *subscription) revoke() {
+	if s != nil && s.revoked != nil {
+		s.revokeOnce.Do(func() { close(s.revoked) })
+	}
+}
+
+type homeEvent struct {
+	Reason   string `json:"reason"`
+	DeviceID string `json:"deviceId,omitempty"`
+}
+
+type homeSubscription struct {
+	sessionID      string
+	ch             chan homeEvent
+	allowedDevices map[string]bool
+	revoked        chan struct{}
+	revokeOnce     sync.Once
+}
+
+func (s *homeSubscription) revoke() {
+	if s != nil && s.revoked != nil {
+		s.revokeOnce.Do(func() { close(s.revoked) })
+	}
+}
+
+// Broker 在服务端维护各已认证设备的任务快照、待办指令队列与 SSE 实时广播
+type Broker struct {
+	mu                   sync.RWMutex
+	syncRevision         uint64
+	clientTasks          map[string][]*proto.Task                // deviceId -> tasks
+	clientHostname       map[string]string                       // deviceId -> hostname
+	clientRepos          map[string][]string                     // deviceId -> available repos
+	clientRepoDetails    map[string]map[string]proto.RepoSummary // deviceId -> repoName -> summary
+	clientEngines        map[string][]proto.EngineInfo           // deviceId -> engines
+	clientZentaoBugs     map[string][]proto.ZentaoBugItem        // deviceId -> bugs
+	clientFeishuMentions map[string][]proto.FeishuMentionItem    // deviceId -> messages
+	clientDoctor         map[string]*proto.DoctorReport          // deviceId -> doctor report
+	lastHeartbeat        map[string]time.Time                    // deviceId -> last heartbeat
+	pendingActions       map[string][]*proto.ActionCommand       // deviceId -> pending actions
+	actionHistory        map[string]*proto.ActionCommand         // actionId -> action
+	agentRuntimes        map[string]proto.AgentRuntimeInfo
+	agentUpdates         map[string]agentUpdateRecord
+	agentUpdatesPath     string
+	agentUpdatesErr      error
+
+	sessionProjects     map[string][]string       // sessionId -> watched projects
+	sessionProjectsPath string
+	sessionPrefs        map[string]map[string]any // sessionId -> user UI preferences
+	sessionPrefsPath    string
+	sessionTasksCache   map[sessionDeviceKey]*sessionTasksCacheEntry
+
+	deletedTasks       map[string]time.Time // deviceId\x00taskId -> deletedAt
+	deletionStatePath  string
+	deletionStateErr   error
+	deletionStateDirty bool
+	sqlite             *brokerSQLiteStore
+	lastPersistAt      map[string]time.Time
+
+	subscribersMu           sync.RWMutex
+	subscribers             map[string]map[*subscription]bool // taskId -> subscribers
+	homeSubscribers         map[*homeSubscription]bool        // active home page SSE streams
+	deviceActionSubscribers map[string]map[chan struct{}]bool // deviceId -> wakeup channels
+	taskDevices             map[string]string                 // taskId -> deviceId
+	assetDevices      map[string]string                 // assetKey -> deviceId
+	assetSessions     map[string]string                 // assetKey -> sessionId
+	assetTasks        map[string]string                 // assetKey -> taskId
+	activeDetailTasks map[string]time.Time              // taskId -> lastRequestedAt
+}
+
+// Server 是可独立部署也可挂载到主站路由的 Agent 控制台服务端实例
+type Server struct {
+	cfg     Config
+	pairing *PairingStore
+	broker  *Broker
+}
+
+func New(cfg Config) *Server {
+	dataDir := strings.TrimSpace(cfg.DataDir)
+	if dataDir == "" {
+		dataDir = "data"
+	}
+	cfg.DataDir = dataDir
+	if strings.TrimSpace(cfg.BinDir) == "" {
+		cfg.BinDir = "bin"
+	}
+	if cfg.AssetStore == nil {
+		cfg.AssetStore = NewLocalAssetStore(dataDir)
+	}
+
+	b := &Broker{
+		clientTasks:          make(map[string][]*proto.Task),
+		clientHostname:       make(map[string]string),
+		clientRepos:          make(map[string][]string),
+		clientRepoDetails:    make(map[string]map[string]proto.RepoSummary),
+		clientEngines:        make(map[string][]proto.EngineInfo),
+		clientZentaoBugs:     make(map[string][]proto.ZentaoBugItem),
+		clientFeishuMentions: make(map[string][]proto.FeishuMentionItem),
+		clientDoctor:         make(map[string]*proto.DoctorReport),
+		lastHeartbeat:        make(map[string]time.Time),
+		pendingActions:       make(map[string][]*proto.ActionCommand),
+		actionHistory:        make(map[string]*proto.ActionCommand),
+		agentRuntimes:        make(map[string]proto.AgentRuntimeInfo),
+		agentUpdates:         make(map[string]agentUpdateRecord),
+		agentUpdatesPath:     filepath.Join(dataDir, "agent_updates.json"),
+		sessionProjects:      make(map[string][]string),
+		sessionProjectsPath:  filepath.Join(dataDir, sessionProjectsFileName),
+		sessionPrefs:         make(map[string]map[string]any),
+		sessionPrefsPath:     filepath.Join(dataDir, sessionPrefsFileName),
+		sessionTasksCache:    make(map[sessionDeviceKey]*sessionTasksCacheEntry),
+		deletedTasks:         make(map[string]time.Time),
+		deletionStatePath:    filepath.Join(dataDir, deletionStateFileName),
+		lastPersistAt:        make(map[string]time.Time),
+		subscribers:             make(map[string]map[*subscription]bool),
+		homeSubscribers:         make(map[*homeSubscription]bool),
+		deviceActionSubscribers: make(map[string]map[chan struct{}]bool),
+		taskDevices:             make(map[string]string),
+		assetDevices:         make(map[string]string),
+		assetSessions:        make(map[string]string),
+		assetTasks:           make(map[string]string),
+		activeDetailTasks:    make(map[string]time.Time),
+	}
+
+	if data, err := os.ReadFile(b.sessionProjectsPath); err == nil {
+		var loaded map[string][]string
+		if json.Unmarshal(data, &loaded) == nil && loaded != nil {
+			b.sessionProjects = loaded
+		}
+	}
+	if data, err := os.ReadFile(b.sessionPrefsPath); err == nil {
+		var loaded map[string]map[string]any
+		if json.Unmarshal(data, &loaded) == nil && loaded != nil {
+			b.sessionPrefs = loaded
+		}
+	}
+	b.deletionStateErr = b.loadDeletions()
+	b.agentUpdatesErr = b.loadAgentUpdates()
+	if b.deletionStateErr != nil {
+		log.Printf("[AgentServer] 无法恢复会话删除记录: %v", b.deletionStateErr)
+	}
+	b.initSQLite(dataDir)
+
+	return &Server{
+		cfg:     cfg,
+		pairing: NewPairingStore(dataDir),
+		broker:  b,
+	}
+}
+
+func (s *Server) Pairing() *PairingStore {
+	return s.pairing
+}
+
+func (b *Broker) deviceStatusLocked(deviceID string) (online bool, lastSeen int64, hostname string) {
+	if t, ok := b.lastHeartbeat[deviceID]; ok && !t.IsZero() {
+		lastSeen = t.Unix()
+		online = time.Since(t) < 35*time.Second
+	}
+	hostname = b.clientHostname[deviceID]
+	return online, lastSeen, hostname
+}
+
+func (b *Broker) DeviceStatus(deviceID string) (online bool, lastSeen int64, hostname string) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.deviceStatusLocked(deviceID)
+}
+
+func (b *Broker) InvalidateDeviceCachesLocked(deviceID string) {
+	// 简单直接地清理受影响的缓存，保证任何设备状态变更立即可见
+	clear(b.sessionTasksCache)
+}
+
+func (b *Broker) InvalidateSessionCache(sessionID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for key := range b.sessionTasksCache {
+		if key.sessionID == sessionID {
+			delete(b.sessionTasksCache, key)
+		}
+	}
+}
+
+func (b *Broker) saveSessionProjectsLocked() error {
+	dir := filepath.Dir(b.sessionProjectsPath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".agent-projects-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	err = json.NewEncoder(tmp).Encode(b.sessionProjects)
+	closeErr := tmp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(tmp.Name(), b.sessionProjectsPath)
+}
+
+func (b *Broker) getSessionProjectsLocked(sessionID string) []string {
+	if sessionID == "" || b.sessionProjects == nil {
+		return []string{}
+	}
+	list := b.sessionProjects[sessionID]
+	if list == nil {
+		return []string{}
+	}
+	res := make([]string, len(list))
+	copy(res, list)
+	return res
+}
+
+func (b *Broker) GetSessionProjects(sessionID string) []string {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.getSessionProjectsLocked(sessionID)
+}
+
+func (b *Broker) updateSessionProject(key, project string, add bool) ([]string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	previous := b.sessionProjects[key]
+	index := slices.Index(previous, project)
+	if add == (index >= 0) {
+		return b.getSessionProjectsLocked(key), nil
+	}
+	updated := b.getSessionProjectsLocked(key)
+	if add {
+		updated = append(updated, project)
+	} else {
+		updated = slices.Delete(updated, index, index+1)
+	}
+	b.sessionProjects[key] = updated
+	if err := b.saveSessionProjectsLocked(); err != nil {
+		b.sessionProjects[key] = previous
+		return nil, err
+	}
+	return updated, nil
+}
+
+// CopySessionProjects copies watched custom projects per device from srcSess to dstSess.
+func (b *Broker) CopySessionProjects(srcSess, dstSess *SessionRecord) {
+	if srcSess == nil || dstSess == nil || b.sessionProjects == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	changed := false
+	for _, devID := range srcSess.DeviceIDs {
+		if devID == "" {
+			continue
+		}
+		srcKey := srcSess.projectKey(devID)
+		dstKey := dstSess.projectKey(devID)
+		if srcKey == dstKey {
+			continue
+		}
+		srcProjects := b.sessionProjects[srcKey]
+		if len(srcProjects) == 0 {
+			continue
+		}
+		dstProjects := b.getSessionProjectsLocked(dstKey)
+		for _, proj := range srcProjects {
+			if proj != "" && !slices.Contains(dstProjects, proj) {
+				dstProjects = append(dstProjects, proj)
+				changed = true
+			}
+		}
+		b.sessionProjects[dstKey] = dstProjects
+	}
+	if changed {
+		_ = b.saveSessionProjectsLocked()
+	}
+}
+
+func (b *Broker) saveSessionPrefsLocked() error {
+	if b.sessionPrefsPath == "" {
+		return nil
+	}
+	dir := filepath.Dir(b.sessionPrefsPath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".agent-session-prefs-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	enc := json.NewEncoder(tmp)
+	enc.SetIndent("", "  ")
+	writeErr := enc.Encode(b.sessionPrefs)
+	if writeErr == nil {
+		writeErr = tmp.Sync()
+	}
+	if err := errors.Join(writeErr, tmp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), b.sessionPrefsPath)
+}
+
+func clonePrefsMap(src map[string]any) map[string]any {
+	if len(src) == 0 {
+		return map[string]any{}
+	}
+	raw, err := json.Marshal(src)
+	if err != nil {
+		return map[string]any{}
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil || out == nil {
+		return map[string]any{}
+	}
+	return out
+}
+
+func (b *Broker) GetSessionPrefs(sessionID string) map[string]any {
+	if sessionID == "" {
+		return map[string]any{}
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return clonePrefsMap(b.sessionPrefs[sessionID])
+}
+
+func (b *Broker) MergeSessionPrefs(sessionID string, patch map[string]any) (map[string]any, error) {
+	if sessionID == "" {
+		return map[string]any{}, nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.sessionPrefs == nil {
+		b.sessionPrefs = make(map[string]map[string]any)
+	}
+	prev := clonePrefsMap(b.sessionPrefs[sessionID])
+	next := clonePrefsMap(prev)
+	for k, v := range patch {
+		key := strings.TrimSpace(k)
+		if key == "" {
+			continue
+		}
+		if v == nil {
+			delete(next, key)
+		} else {
+			next[key] = v
+		}
+	}
+	encoded, err := json.Marshal(next)
+	if err != nil {
+		return nil, err
+	}
+	if len(encoded) > maxSessionPrefsBytes {
+		return nil, fmt.Errorf("偏好配置超过大小限制")
+	}
+	b.sessionPrefs[sessionID] = next
+	if err := b.saveSessionPrefsLocked(); err != nil {
+		b.sessionPrefs[sessionID] = prev
+		return nil, err
+	}
+	return clonePrefsMap(next), nil
+}
+
+func (b *Broker) CopySessionPrefs(srcSessionID, dstSessionID string) {
+	if srcSessionID == "" || dstSessionID == "" || srcSessionID == dstSessionID {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	src := b.sessionPrefs[srcSessionID]
+	if len(src) == 0 {
+		return
+	}
+	if b.sessionPrefs == nil {
+		b.sessionPrefs = make(map[string]map[string]any)
+	}
+	dst := clonePrefsMap(b.sessionPrefs[dstSessionID])
+	changed := false
+	for k, v := range src {
+		if _, exists := dst[k]; !exists {
+			dst[k] = v
+			changed = true
+		}
+	}
+	if changed {
+		b.sessionPrefs[dstSessionID] = dst
+		_ = b.saveSessionPrefsLocked()
+	}
+}
+
+func (b *Broker) SetTaskDevice(taskID, deviceID string) {
+	if taskID == "" || deviceID == "" {
+		return
+	}
+	b.subscribersMu.Lock()
+	defer b.subscribersMu.Unlock()
+	b.taskDevices[taskID] = deviceID
+}
+
+func (b *Broker) GetTaskDevice(taskID string) string {
+	b.subscribersMu.RLock()
+	defer b.subscribersMu.RUnlock()
+	return b.taskDevices[taskID]
+}
+
+func (b *Broker) RegisterAsset(key, deviceID, sessionID, taskID string) {
+	if key == "" {
+		return
+	}
+	b.subscribersMu.Lock()
+	defer b.subscribersMu.Unlock()
+	if deviceID != "" {
+		b.assetDevices[key] = deviceID
+	}
+	if sessionID != "" {
+		b.assetSessions[key] = sessionID
+	}
+	if taskID != "" {
+		b.assetTasks[key] = taskID
+	}
+}
+
+func (b *Broker) CanSessionAccessAsset(key string, sess *SessionRecord) bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.canSessionAccessAssetLocked(key, sess)
+}
+
+func (b *Broker) canSessionAccessAssetLocked(key string, sess *SessionRecord) bool {
+	if key == "" || sess == nil {
+		return false
+	}
+	b.subscribersMu.RLock()
+	if b.assetSessions[key] == sess.SessionID {
+		b.subscribersMu.RUnlock()
+		return true
+	}
+	if devID := b.assetDevices[key]; devID != "" && sess.OwnsDevice(devID) {
+		b.subscribersMu.RUnlock()
+		return true
+	}
+	targetTaskID := b.assetTasks[key]
+	b.subscribersMu.RUnlock()
+
+	if strings.Contains(key, "feishu_") || strings.HasPrefix(targetTaskID, "om_") {
+		return true
+	}
+	if targetTaskID == "" {
+		parts := strings.Split(strings.Trim(key, "/"), "/")
+		if len(parts) >= 2 {
+			candidate := parts[1]
+			if candidate != "temp" && !strings.HasPrefix(candidate, "temp_") {
+				targetTaskID = candidate
+			}
+		}
+	}
+	if targetTaskID != "" {
+		if devID := b.GetTaskDevice(targetTaskID); devID != "" && sess.OwnsDevice(devID) {
+			return true
+		}
+	}
+
+	for _, devID := range sess.DeviceIDs {
+		for _, t := range b.clientTasks[devID] {
+			if t == nil {
+				continue
+			}
+			if targetTaskID != "" && t.ID == targetTaskID {
+				return true
+			}
+			for _, att := range t.Attachments {
+				if att.Key == key {
+					return true
+				}
+			}
+			for _, msg := range t.ChatHistory {
+				for _, att := range msg.Attachments {
+					if att.Key == key {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (b *Broker) CanDeviceAccessAsset(key, deviceID string) bool {
+	if key == "" || deviceID == "" {
+		return false
+	}
+	b.subscribersMu.RLock()
+	if b.assetDevices[key] == deviceID || b.assetDevices[key] == "" {
+		if b.assetDevices[key] == deviceID {
+			b.subscribersMu.RUnlock()
+			return true
+		}
+	}
+	targetTaskID := b.assetTasks[key]
+	b.subscribersMu.RUnlock()
+
+	if strings.Contains(key, "feishu_") || strings.HasPrefix(targetTaskID, "om_") {
+		return true
+	}
+	if targetTaskID != "" && b.GetTaskDevice(targetTaskID) == deviceID {
+		return true
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	for _, t := range b.clientTasks[deviceID] {
+		if t == nil {
+			continue
+		}
+		if targetTaskID != "" && t.ID == targetTaskID {
+			return true
+		}
+		for _, att := range t.Attachments {
+			if att.Key == key {
+				return true
+			}
+		}
+		for _, msg := range t.ChatHistory {
+			for _, att := range msg.Attachments {
+				if att.Key == key {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (b *Broker) SubscribeTask(taskID string, allowedDevices []string) (chan *proto.Task, func()) {
+	ch, _, unsub := b.SubscribeTaskSession(taskID, "", allowedDevices)
+	return ch, unsub
+}
+
+func (b *Broker) SubscribeTaskSession(taskID, sessionID string, allowedDevices []string) (chan *proto.Task, <-chan struct{}, func()) {
+	b.subscribersMu.Lock()
+	defer b.subscribersMu.Unlock()
+
+	ch := make(chan *proto.Task, 32)
+	revoked := make(chan struct{})
+	allowed := make(map[string]bool, len(allowedDevices))
+	for _, d := range allowedDevices {
+		if d != "" {
+			allowed[d] = true
+		}
+	}
+	sub := &subscription{
+		sessionID:      sessionID,
+		ch:             ch,
+		allowedDevices: allowed,
+		revoked:        revoked,
+	}
+	if b.subscribers[taskID] == nil {
+		b.subscribers[taskID] = make(map[*subscription]bool)
+	}
+	b.subscribers[taskID][sub] = true
+
+	var once sync.Once
+	unsubscribe := func() {
+		once.Do(func() {
+			b.subscribersMu.Lock()
+			defer b.subscribersMu.Unlock()
+			if subs, ok := b.subscribers[taskID]; ok {
+				delete(subs, sub)
+				if len(subs) == 0 {
+					delete(b.subscribers, taskID)
+				}
+			}
+			close(ch)
+		})
+	}
+	return ch, revoked, unsubscribe
+}
+
+func (b *Broker) SubscribeHome(allowedDevices []string) (chan homeEvent, func()) {
+	ch, _, unsub := b.SubscribeHomeSession("", allowedDevices)
+	return ch, unsub
+}
+
+func (b *Broker) SubscribeHomeSession(sessionID string, allowedDevices []string) (chan homeEvent, <-chan struct{}, func()) {
+	b.subscribersMu.Lock()
+	defer b.subscribersMu.Unlock()
+
+	ch := make(chan homeEvent, 8)
+	revoked := make(chan struct{})
+	allowed := make(map[string]bool, len(allowedDevices))
+	for _, d := range allowedDevices {
+		if d != "" {
+			allowed[d] = true
+		}
+	}
+	sub := &homeSubscription{
+		sessionID:      sessionID,
+		ch:             ch,
+		allowedDevices: allowed,
+		revoked:        revoked,
+	}
+	b.homeSubscribers[sub] = true
+
+	var once sync.Once
+	unsubscribe := func() {
+		once.Do(func() {
+			b.subscribersMu.Lock()
+			defer b.subscribersMu.Unlock()
+			delete(b.homeSubscribers, sub)
+			close(ch)
+		})
+	}
+	return ch, revoked, unsubscribe
+}
+
+// RevokeSubscriptions closes active task and home SSE streams matching sessionID and/or deviceID.
+func (b *Broker) RevokeSubscriptions(sessionID, deviceID string) {
+	if sessionID == "" && deviceID == "" {
+		return
+	}
+	b.subscribersMu.Lock()
+	defer b.subscribersMu.Unlock()
+
+	for taskID, subs := range b.subscribers {
+		for sub := range subs {
+			if sessionID != "" && sub.sessionID != sessionID {
+				continue
+			}
+			if deviceID != "" && !sub.allowedDevices[deviceID] {
+				continue
+			}
+			delete(subs, sub)
+			sub.revoke()
+		}
+		if len(subs) == 0 {
+			delete(b.subscribers, taskID)
+		}
+	}
+
+	for sub := range b.homeSubscribers {
+		if sessionID != "" && sub.sessionID != sessionID {
+			continue
+		}
+		if deviceID != "" && !sub.allowedDevices[deviceID] {
+			continue
+		}
+		delete(b.homeSubscribers, sub)
+		sub.revoke()
+	}
+}
+
+func (b *Broker) NotifyHomeEvent(deviceID, reason string) {
+	if reason == "" {
+		reason = "tasks"
+	}
+	b.subscribersMu.RLock()
+	defer b.subscribersMu.RUnlock()
+
+	if len(b.homeSubscribers) == 0 {
+		return
+	}
+	ev := homeEvent{Reason: reason, DeviceID: deviceID}
+	for sub := range b.homeSubscribers {
+		if deviceID != "" && len(sub.allowedDevices) > 0 && !sub.allowedDevices[deviceID] {
+			continue
+		}
+		select {
+		case sub.ch <- ev:
+		default:
+		}
+	}
+}
+
+// SubscribeDeviceActions registers a wakeup channel notified whenever new actions are queued for deviceID.
+func (b *Broker) SubscribeDeviceActions(deviceID string) (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 4)
+	if deviceID == "" {
+		close(ch)
+		return ch, func() {}
+	}
+	b.subscribersMu.Lock()
+	if b.deviceActionSubscribers[deviceID] == nil {
+		b.deviceActionSubscribers[deviceID] = make(map[chan struct{}]bool)
+	}
+	b.deviceActionSubscribers[deviceID][ch] = true
+	b.subscribersMu.Unlock()
+
+	var once sync.Once
+	unsubscribe := func() {
+		once.Do(func() {
+			b.subscribersMu.Lock()
+			if subs, ok := b.deviceActionSubscribers[deviceID]; ok {
+				delete(subs, ch)
+				if len(subs) == 0 {
+					delete(b.deviceActionSubscribers, deviceID)
+				}
+			}
+			b.subscribersMu.Unlock()
+		})
+	}
+	return ch, unsubscribe
+}
+
+// NotifyDeviceAction wakes up any connected airhelm stream for deviceID.
+func (b *Broker) NotifyDeviceAction(deviceID string) {
+	if deviceID == "" {
+		return
+	}
+	b.subscribersMu.RLock()
+	subs := b.deviceActionSubscribers[deviceID]
+	for ch := range subs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	b.subscribersMu.RUnlock()
+}
+
+// HasPendingActions reports whether deviceID currently has queued actions waiting for delivery.
+func (b *Broker) HasPendingActions(deviceID string) bool {
+	if deviceID == "" {
+		return false
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return len(b.pendingActions[deviceID]) > 0
+}
+
+func (b *Broker) deviceTasksHomeDigestLocked(deviceID string) string {
+	tasks := b.clientTasks[deviceID]
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "%d:", len(tasks))
+	for _, t := range tasks {
+		if t == nil {
+			continue
+		}
+		fmt.Fprintf(&sb, "%s|%s|%d|%v|%v|%s|%s|%s;",
+			t.ID, t.Status, t.UpdatedAt.UnixNano(), t.IsPinned, t.IsArchived, t.Title, t.MRURL, t.ActionPending)
+	}
+	return sb.String()
+}
+
+func (b *Broker) MarkDetailTaskActive(taskID string) {
+	if taskID == "" {
+		return
+	}
+	b.subscribersMu.Lock()
+	defer b.subscribersMu.Unlock()
+	b.activeDetailTasks[taskID] = time.Now()
+}
+
+func (b *Broker) GetActiveSubscribedTasks(deviceID string) []string {
+	b.subscribersMu.Lock()
+	defer b.subscribersMu.Unlock()
+
+	taskSet := make(map[string]bool)
+	for tid, subs := range b.subscribers {
+		if len(subs) == 0 {
+			continue
+		}
+		matched := false
+		for sub := range subs {
+			if len(sub.allowedDevices) == 0 || sub.allowedDevices[deviceID] {
+				matched = true
+				break
+			}
+		}
+		if matched {
+			taskSet[tid] = true
+		}
+	}
+
+	now := time.Now()
+	for tid, reqTime := range b.activeDetailTasks {
+		if now.Sub(reqTime) > 60*time.Second {
+			delete(b.activeDetailTasks, tid)
+			continue
+		}
+		if ownerDev := b.taskDevices[tid]; ownerDev == "" || ownerDev == deviceID {
+			taskSet[tid] = true
+		}
+	}
+
+	if len(taskSet) == 0 {
+		return nil
+	}
+	res := make([]string, 0, len(taskSet))
+	for tid := range taskSet {
+		res = append(res, tid)
+	}
+	return res
+}
+
+// BroadcastTask 必须在持有 b.mu.Lock() 或无竞态上下文中调用
+func (b *Broker) BroadcastTask(deviceID string, task *proto.Task) {
+	if task == nil || task.ID == "" {
+		return
+	}
+	revision := uint64(time.Now().UnixMicro())
+	if revision <= b.syncRevision {
+		revision = b.syncRevision + 1
+	}
+	b.syncRevision, task.SyncRevision = revision, revision
+
+	if deviceID != "" {
+		b.InvalidateDeviceCachesLocked(deviceID)
+	}
+
+	b.subscribersMu.RLock()
+	defer b.subscribersMu.RUnlock()
+
+	subs, ok := b.subscribers[task.ID]
+	if !ok || len(subs) == 0 {
+		return
+	}
+
+	taskSnapshot := copyAgentTaskSnapshot(task)
+	taskSnapshot.DeviceID = deviceID
+	taskSnapshot.ClientHostname = b.clientHostname[deviceID]
+	for sub := range subs {
+		if len(sub.allowedDevices) > 0 && !sub.allowedDevices[deviceID] {
+			continue
+		}
+		select {
+		case sub.ch <- taskSnapshot:
+		default:
+		}
+	}
+}
+
+func (b *Broker) GetTaskByIDForSession(taskID string, sess *SessionRecord) *proto.Task {
+	if sess == nil {
+		return nil
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+
+	for _, devID := range sess.DeviceIDs {
+		for _, t := range b.clientTasks[devID] {
+			if t != nil && t.ID == taskID {
+				taskCopy := *t
+				taskCopy.DeviceID = devID
+				taskCopy.ClientHostname = b.clientHostname[devID]
+				if len(t.ChatHistory) > 0 {
+					taskCopy.ChatHistory = append([]proto.ChatMessage(nil), t.ChatHistory...)
+				}
+				if len(t.Attachments) > 0 {
+					taskCopy.Attachments = append([]proto.TaskAttachment(nil), t.Attachments...)
+				}
+				if len(t.QueuedPrompts) > 0 {
+					taskCopy.QueuedPrompts = append([]proto.QueuedPromptItem(nil), t.QueuedPrompts...)
+				}
+				if !t.IsExternalMirror && !proto.IsNativeTaskID(t.ID) {
+					for _, act := range b.actionHistory {
+						if act.TaskID == taskID {
+							if taskCopy.LastAction == nil || (!act.CompletedAt.IsZero() && act.CompletedAt.After(taskCopy.LastAction.CompletedAt)) {
+								taskCopy.LastAction = &proto.ActionSummary{
+									ID:           act.ID,
+									Action:       act.Action,
+									Status:       act.Status,
+									ErrorMessage: act.ErrorMessage,
+									CompletedAt:  act.CompletedAt,
+								}
+							}
+						}
+					}
+				}
+				return &taskCopy
+			}
+		}
+	}
+	return nil
+}
+
+func (b *Broker) getActiveClientInfoLocked(deviceIDs []string) (int, string) {
+	activeCount := 0
+	activeHostname := ""
+	for _, devID := range deviceIDs {
+		if lastTime, ok := b.lastHeartbeat[devID]; ok && time.Since(lastTime) < 35*time.Second {
+			activeCount++
+			if activeHostname == "" && b.clientHostname[devID] != "" {
+				activeHostname = b.clientHostname[devID]
+			}
+		}
+	}
+	return activeCount, activeHostname
+}
+
+func cleanContentForCompare(s string) string {
+	s = strings.TrimSpace(s)
+	if idx := strings.Index(s, "[附件材料]"); idx != -1 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	if idx := strings.Index(s, "<USER_REQUEST>"); idx != -1 {
+		rest := s[idx+len("<USER_REQUEST>"):]
+		if end := strings.Index(rest, "</USER_REQUEST>"); end != -1 {
+			s = rest[:end]
+		} else {
+			s = rest
+		}
+	}
+	return strings.TrimSpace(s)
+}
+
+// SetBootstrapValidator registers a validation hook for first-time device registration.
+func (s *Server) SetBootstrapValidator(fn func(*http.Request) bool) {
+	if s != nil && s.pairing != nil {
+		s.pairing.SetBootstrapValidator(fn)
+	}
+}
+
+func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) (*SessionRecord, bool) {
+	sess, ok := s.pairing.AuthenticateSession(r)
+	if !ok || sess == nil {
+		writeError(w, http.StatusUnauthorized, "未绑定设备或会话已失效，请先扫码绑定电脑")
+		return nil, false
+	}
+	return sess, true
+}
