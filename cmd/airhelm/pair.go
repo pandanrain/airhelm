@@ -31,33 +31,51 @@ func renderTerminalQR(content string) string {
 	if err != nil {
 		return ""
 	}
+	qr.DisableBorder = true
 	bm := qr.Bitmap()
 	n := len(bm)
 	if n == 0 {
 		return ""
 	}
+
+	// Add a crisp 1-module quiet zone around the QR matrix (compact and scannable on both light & dark terminals).
+	const border = 1
+	total := n + border*2
+	isDark := func(y, x int) bool {
+		my, mx := y-border, x-border
+		if my < 0 || mx < 0 || my >= n || mx >= n {
+			return false
+		}
+		return bm[my][mx]
+	}
+
+	useColor := strings.TrimSpace(os.Getenv("NO_COLOR")) == ""
 	var sb strings.Builder
-	// Use Unicode half-block characters so each terminal row renders 2 QR rows cleanly.
-	for y := 0; y < n; y += 2 {
+	for y := 0; y < total; y += 2 {
 		sb.WriteString("  ")
-		for x := 0; x < n; x++ {
-			top := bm[y][x]
+		if useColor {
+			// Black foreground on bright-white background: looks crisp on both Light and Dark terminal themes.
+			sb.WriteString("\x1b[30;107m")
+		}
+		for x := 0; x < total; x++ {
+			top := isDark(y, x)
 			bot := false
-			if y+1 < n {
-				bot = bm[y+1][x]
+			if y+1 < total {
+				bot = isDark(y+1, x)
 			}
-			// Terminal default is dark background + light foreground: invert so modules are dark on light or bright blocks
-			// Using standard dark modules on white background via ANSI reverse/white blocks ensures reliable scanning.
 			switch {
-			case !top && !bot:
+			case top && bot:
 				sb.WriteRune('█')
-			case !top && bot:
-				sb.WriteRune('▀')
 			case top && !bot:
+				sb.WriteRune('▀')
+			case !top && bot:
 				sb.WriteRune('▄')
 			default:
 				sb.WriteRune(' ')
 			}
+		}
+		if useColor {
+			sb.WriteString("\x1b[0m")
 		}
 		sb.WriteByte('\n')
 	}

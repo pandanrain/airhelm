@@ -145,18 +145,16 @@ make build
 
 ---
 
-### Advanced: Dedicated Relay Server + Always-On Service
+### Advanced: Dedicated Relay Server
 
-If you run a dedicated relay on a VPS/Docker host and want your workstation daemon running in the background:
+If you run a dedicated relay on a VPS/Docker host and want your workstation connected as an always-on background service:
 
 ```bash
 # On your VPS / server host:
 docker compose up -d --build
 
-# On your workstation:
-airhelm init --yes --server https://your-relay.example.com --engine claude --mode ask
-airhelm service install
-airhelm pair --server https://your-relay.example.com
+# On your workstation (connects to remote relay + registers auto-start service):
+airhelm up -d --server https://your-relay.example.com --engine claude --mode ask
 ```
 
 > **Security Note:** Remote `--server` URLs must use `https://` (`http://` is permitted only for loopback addresses).

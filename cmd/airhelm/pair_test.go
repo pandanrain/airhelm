@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -48,5 +49,22 @@ func TestDoDeviceRequestDoesNotLeakRelaySessionToUntrustedServer(t *testing.T) {
 	}
 	if gotSession != "relay-session-secret-123" || gotBootstrap != "bootstrap-secret-xyz" {
 		t.Fatalf("expected relay credentials for trusted server, got session=%q bootstrap=%q", gotSession, gotBootstrap)
+	}
+}
+
+func TestRenderTerminalQRAdaptiveContrast(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	colored := renderTerminalQR("https://example.ts.net/?pair=ABC12345")
+	if !strings.Contains(colored, "\x1b[30;107m") || !strings.Contains(colored, "\x1b[0m\n") {
+		t.Fatalf("expected black-on-white ANSI framing in QR output")
+	}
+
+	t.Setenv("NO_COLOR", "1")
+	plain := renderTerminalQR("https://example.ts.net/?pair=ABC12345")
+	if strings.Contains(plain, "\x1b[") {
+		t.Fatalf("expected NO_COLOR QR output without ANSI escapes")
+	}
+	if !strings.Contains(plain, "▀") && !strings.Contains(plain, "▄") && !strings.Contains(plain, "█") {
+		t.Fatalf("expected half-block QR glyphs in plain output")
 	}
 }

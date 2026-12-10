@@ -141,18 +141,16 @@ make build
 
 ---
 
-### 进阶：独立云端中继 + 开机常驻托管
+### 进阶：连接独立云端中继
 
-如果你将 `airhelm-server` 部署在云服务器或 Docker 中，并希望开发机守护节点开机常驻：
+如果你将 `airhelm-server` 部署在云服务器或 Docker 中，开发机同样用一条命令接入并开启开机常驻：
 
 ```bash
 # 在服务端 / VPS 上：
 docker compose up -d --build
 
-# 在开发机上：
-airhelm init --yes --server https://your-relay.example.com --engine claude --mode ask
-airhelm service install
-airhelm pair --server https://your-relay.example.com
+# 在开发机上（接入远程中继 + 自动注册开机自启）：
+airhelm up -d --server https://your-relay.example.com --engine claude --mode ask
 ```
 
 > **安全约束**：非本机回环地址的 `--server` 参数必须使用 `https://`（仅 `127.0.0.1` / `localhost` 允许使用 `http://`）。

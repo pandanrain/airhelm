@@ -4,6 +4,15 @@ All notable changes to **Airhelm** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **Streamlined CLI Surface**: Consolidated `airhelm help` to 9 crisp commands (`up [-d]`, `down`, `status`, `pair`, `logs`, `restart`, `update`, `init`, `version`) while keeping legacy `stop`/`start`/`run`/`service` commands working as silent compatibility aliases.
+- **Crisp Adaptive Terminal QR Code**: Upgraded `renderTerminalQR` to render compact 1-module quiet-zone black-on-white ANSI QR cards that look clean and scan reliably on both Light and Dark terminal themes.
+
+### Fixed
+- **macOS `launchd` Tailscale CLI Detection**: Injects `TERM=dumb` when running Tailscale under `launchd` and parses `https://*.ts.net` directly from `tailscale serve --bg` output so `airhelm up -d --tunnel=tailscale` resolves the Mobile UI HTTPS URL cleanly without false warnings.
+
 ## [1.1.0] - 2026-12-10
 
 ### Added

@@ -31,25 +31,18 @@ const AppVersion = proto.Version
 const daemonRestartWorker = "_restart-worker"
 
 func printAgentUsage() {
-	fmt.Printf(`🤖 Airhelm 本地研发 Agent 控制面与守护节点 (airhelm v%s)
+	fmt.Printf(`🤖 Airhelm — Local Coding Agent Control Plane (v%s)
 
 用法:
-  airhelm up                  前台一键启动（内置 Web/PWA 控制台 + 本地守护节点 + 扫码配对）
-  airhelm up -d               后台常驻一键启动（自动注册开机自启，支持 --tunnel=tailscale）
-  airhelm down                停止后台服务并移除常驻托管
-  airhelm [status]            查看运行状态、Web/Mobile 地址与 PID (默认)
-  airhelm pair                生成二维码与 8 位短配对码，供手机扫码绑定本机
-  airhelm logs                实时追踪后台运行日志
-  airhelm init                交互式初始化向导（工作区、默认引擎与安全门控）
-  airhelm restart             平滑重启后台服务
-  airhelm stop                安全停止后台守护节点
-  airhelm start               后台启动纯守护节点（配合独立远程 airhelm-server 使用）
-  airhelm update              更新 airhelm 二进制并在运行中时平滑重启
-  airhelm service install     高级：手动注册纯守护节点系统服务
-  airhelm service uninstall   高级：卸载系统用户级服务托管
-  airhelm run                 高级：前台阻塞运行纯守护节点
-  airhelm orch                本地多 Agent 互相调用编排 (spawn/send/list/read/stop)
-  airhelm version             显示版本信息
+  airhelm up [-d]    启动控制面与本地节点（-d 后台开机自启，支持 --tunnel=tailscale / --server）
+  airhelm down       停止服务并移除后台自启托管
+  airhelm status     查看运行状态、Web/Mobile 地址与任务概况（默认）
+  airhelm pair       生成二维码与 8 位配对码绑定手机端（支持 list / revoke）
+  airhelm logs       实时追踪后台运行日志
+  airhelm restart    平滑重启后台服务
+  airhelm update     更新 airhelm 并平滑重启
+  airhelm init       交互式修改工作区、默认引擎与安全门控
+  airhelm version    显示版本信息
 `, AppVersion)
 }
 
@@ -69,7 +62,7 @@ func main() {
 		if err := handleAgentUp(args[1:]); err != nil {
 			log.Fatal(err)
 		}
-	case "down":
+	case "down", "stop":
 		if err := handleAgentDown(); err != nil {
 			log.Fatal(err)
 		}
@@ -85,15 +78,6 @@ func main() {
 		}
 	case "start":
 		if err := handleDaemonStart(); err != nil {
-			log.Fatal(err)
-		}
-	case "stop":
-		service := localAgentService()
-		stop := handleDaemonStop
-		if service.installed() {
-			stop = service.stop
-		}
-		if err := stop(); err != nil {
 			log.Fatal(err)
 		}
 	case "restart":
