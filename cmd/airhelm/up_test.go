@@ -129,4 +129,18 @@ func TestBuildDetachedUpArgsAndRuntimeState(t *testing.T) {
 	if loadUpRuntimeState(home) != nil {
 		t.Fatal("expected up-state.json removed for matching PID")
 	}
+
+	if gotURL := extractTailscaleURL("Available within your tailnet:\n\nhttps://demo-mac.tail123.ts.net/\n|-- proxy http://127.0.0.1:6790"); gotURL != "https://demo-mac.tail123.ts.net" {
+		t.Fatalf("extractTailscaleURL = %q", gotURL)
+	}
+	env := ensureCLIEnv([]string{"HOME=/tmp"})
+	foundTerm := false
+	for _, kv := range env {
+		if kv == "TERM=dumb" {
+			foundTerm = true
+		}
+	}
+	if !foundTerm {
+		t.Fatalf("ensureCLIEnv did not inject TERM=dumb: %v", env)
+	}
 }

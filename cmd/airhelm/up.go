@@ -32,7 +32,10 @@ import (
 	agentweb "github.com/pandanrain/airhelm/web"
 )
 
-var tryCloudflareURLRe = regexp.MustCompile(`https://[a-zA-Z0-9-]+\.trycloudflare\.com`)
+var (
+	tryCloudflareURLRe = regexp.MustCompile(`https://[a-zA-Z0-9-]+\.trycloudflare\.com`)
+	tailscaleServeURLRe = regexp.MustCompile(`https://[a-zA-Z0-9.-]+\.ts\.net`)
+)
 
 func handleAgentUp(args []string) error {
 	return runUpCommand(args, os.Stdout)
@@ -397,12 +400,40 @@ func detectLANIPv4() string {
 	return ""
 }
 
+func ensureCLIEnv(base []string) []string {
+	hasTerm := false
+	for _, kv := range base {
+		if strings.HasPrefix(kv, "TERM=") && len(kv) > len("TERM=") {
+			hasTerm = true
+			break
+		}
+	}
+	if hasTerm {
+		return base
+	}
+	return append(append([]string(nil), base...), "TERM=dumb")
+}
+
 func runCommandWithTimeout(timeout time.Duration, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = ensureCLIEnv(os.Environ())
 	configureKillableCommand(cmd)
 	return cmd.CombinedOutput()
+}
+
+func runCommandStdoutWithTimeout(timeout time.Duration, name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = ensureCLIEnv(os.Environ())
+	configureKillableCommand(cmd)
+	return cmd.Output()
+}
+
+func extractTailscaleURL(output string) string {
+	return strings.TrimRight(tailscaleServeURLRe.FindString(output), "/")
 }
 
 func resolveTailscaleBinary() (string, error) {
@@ -422,16 +453,26 @@ func startTunnel(mode, localURL string) (string, *exec.Cmd, error) {
 	}
 	if m == "tailscale" || m == "auto" {
 		if tsBin, err := resolveTailscaleBinary(); err == nil {
-			out, tsErr := runCommandWithTimeout(5*time.Second, tsBin, "serve", "--bg", localURL)
+			out, tsErr := runCommandWithTimeout(8*time.Second, tsBin, "serve", "--bg", localURL)
 			if tsErr == nil {
-				stOut, _ := runCommandWithTimeout(5*time.Second, tsBin, "status", "--json")
+				if parsed := extractTailscaleURL(string(out)); parsed != "" {
+					return parsed, nil, nil
+				}
+				stOut, stErr := runCommandStdoutWithTimeout(5*time.Second, tsBin, "status", "--json")
 				var st struct {
 					Self struct {
 						DNSName string `json:"DNSName"`
 					} `json:"Self"`
 				}
-				if json.Unmarshal(stOut, &st) == nil && strings.TrimSuffix(st.Self.DNSName, ".") != "" {
+				if stErr == nil && json.Unmarshal(stOut, &st) == nil && strings.TrimSuffix(st.Self.DNSName, ".") != "" {
 					return "https://" + strings.TrimSuffix(st.Self.DNSName, "."), nil, nil
+				}
+				if m == "tailscale" {
+					msg := strings.TrimSpace(string(out))
+					if msg == "" && stErr != nil {
+						msg = stErr.Error()
+					}
+					return "", nil, fmt.Errorf("tailscale serve succeeded but DNSName unavailable: %s", msg)
 				}
 			} else if m == "tailscale" {
 				msg := strings.TrimSpace(string(out))
@@ -440,7 +481,7 @@ func startTunnel(mode, localURL string) (string, *exec.Cmd, error) {
 				}
 				// Even if Tailscale Serve HTTPS isn't enabled yet on the tailnet, fall back to direct Tailscale IP
 				// while still surfacing the Tailscale Serve enable URL to the user.
-				if stOut, stErr := runCommandWithTimeout(3*time.Second, tsBin, "status", "--json"); stErr == nil {
+				if stOut, stErr := runCommandStdoutWithTimeout(3*time.Second, tsBin, "status", "--json"); stErr == nil {
 					var st struct {
 						TailscaleIPs []string `json:"TailscaleIPs"`
 					}
