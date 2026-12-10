@@ -1,0 +1,664 @@
+package doctor
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/pandanrain/airhelm/local/claudeclient"
+	"github.com/pandanrain/airhelm/local/codebuddyclient"
+	"github.com/pandanrain/airhelm/local/codexclient"
+	"github.com/pandanrain/airhelm/local/creds"
+	"github.com/pandanrain/airhelm/local/daemonipc"
+	"github.com/pandanrain/airhelm/local/deepseekclient"
+	"github.com/pandanrain/airhelm/local/paths"
+	"github.com/pandanrain/airhelm/proto"
+
+	"gopkg.in/yaml.v3"
+)
+
+type doctorConfigSummary struct {
+	WorkspaceRoot string `yaml:"workspace_root"`
+	RemoteControl struct {
+		GovServerURL string `yaml:"gov_server_url"`
+	} `yaml:"remote_control"`
+}
+
+func loadDoctorConfigSummary(home string) doctorConfigSummary {
+	var summary doctorConfigSummary
+	cfgPath := paths.ConfigPath(home)
+	if data, err := os.ReadFile(cfgPath); err == nil {
+		_ = yaml.Unmarshal(data, &summary)
+	}
+	if strings.TrimSpace(summary.RemoteControl.GovServerURL) == "" {
+		summary.RemoteControl.GovServerURL = creds.LoadAgentURL(home)
+	}
+	if strings.TrimSpace(summary.WorkspaceRoot) == "" {
+		summary.WorkspaceRoot = filepath.Join(home, "workspace")
+	}
+	return summary
+}
+
+type CheckStatus = proto.CheckStatus
+
+const (
+	StatusOk    = proto.DoctorStatusOk
+	StatusWarn  = proto.DoctorStatusWarn
+	StatusError = proto.DoctorStatusError
+	StatusInfo  = proto.DoctorStatusInfo
+)
+
+type CheckItem = proto.CheckItem
+type CheckCategory = proto.CheckCategory
+type DoctorReport = proto.DoctorReport
+
+// UnifiedAuthData 全局统一授权凭据
+type UnifiedAuthData struct {
+	Version    int            `json:"version"`
+	UpdatedAt  string         `json:"updatedAt"`
+	Governance map[string]any `json:"governance"`
+	Zentao     map[string]any `json:"zentao"`
+	Feishu     map[string]any `json:"feishu"`
+}
+
+// LoadAndMigrateUnifiedAuth 从隔离凭据目录 ~/.governance/creds/<provider>.json 加载凭据
+func LoadAndMigrateUnifiedAuth(home string) (UnifiedAuthData, string) {
+	all := creds.LoadAll(home)
+	return UnifiedAuthData{
+		Version:    1,
+		Governance: all.Governance,
+		Zentao:     all.Zentao,
+		Feishu:     all.Feishu,
+	}, creds.Dir(home)
+}
+
+func getStableDeviceID() string {
+	devFile := paths.DeviceIDPath("")
+	if data, err := os.ReadFile(devFile); err == nil {
+		s := strings.TrimSpace(string(data))
+		if s != "" {
+			return s
+		}
+	}
+	hostname, _ := os.Hostname()
+	id := fmt.Sprintf("dev-%s-%d", hostname, time.Now().UnixNano()%100000)
+	_ = os.MkdirAll(filepath.Dir(devFile), 0755)
+	_ = os.WriteFile(devFile, []byte(id), 0644)
+	return id
+}
+
+// tokenExpiryStatus reports local expiry only. The server validates signatures and revocation.
+func tokenExpiryStatus(value any, now time.Time) (CheckStatus, string) {
+	token, _ := value.(string)
+	if token == "" {
+		return StatusWarn, "缺少凭据"
+	}
+	parts := strings.Split(token, ".")
+	var payload string
+	switch len(parts) {
+	case 2: // Governance signed token.
+		payload = parts[0]
+	case 3: // JWT.
+		payload = parts[1]
+	default:
+		return StatusWarn, "凭据格式无效"
+	}
+	data, err := base64.RawURLEncoding.DecodeString(payload)
+	var claims struct {
+		Exp *int64 `json:"exp"`
+	}
+	if err != nil || json.Unmarshal(data, &claims) != nil || claims.Exp == nil {
+		return StatusWarn, "无法读取到期时间"
+	}
+	expires := time.Unix(*claims.Exp, 0).Format("2006-01-02 15:04:05 MST")
+	if *claims.Exp <= now.Unix() {
+		return StatusWarn, "已过期 (" + expires + ")"
+	}
+	return StatusOk, "有效至 " + expires
+}
+
+// RunDoctor 执行环境自适应体检 (装了什么查什么，杜绝无关干扰)
+func RunDoctor(appVersion string) *DoctorReport {
+	home, _ := os.UserHomeDir()
+	cfg := loadDoctorConfigSummary(home)
+	hostname, _ := os.Hostname()
+	if appVersion == "" {
+		appVersion = "2.0.0"
+	}
+
+	var rawBuf bytes.Buffer
+	fmt.Fprintf(&rawBuf, "🩺 Airhelm Environment & Runtime Health Check (airhelm doctor v%s)\n", appVersion)
+	fmt.Fprintf(&rawBuf, "==================================================================\n")
+
+	categories := make([]CheckCategory, 0, 4)
+	hasError := false
+	hasWarn := false
+
+	// ==========================================
+	// 1. Core Connectivity & Device Credentials
+	// ==========================================
+	cat1 := CheckCategory{
+		Key:    "core_connectivity",
+		Title:  "核心基础与中继连通性",
+		Icon:   "🌐",
+		Status: StatusOk,
+		Items:  make([]CheckItem, 0),
+	}
+	fmt.Fprintf(&rawBuf, "🌐 [1/4] 核心基础与中继连通性:\n")
+
+	// 1.1 Airhelm CLI
+	cliBinPath := "airhelm (not in PATH)"
+	cliStatus := StatusWarn
+	if p, err := exec.LookPath("airhelm"); err == nil {
+		cliBinPath = p
+		cliStatus = StatusOk
+	} else if exe, err := os.Executable(); err == nil {
+		cliBinPath = exe
+		cliStatus = StatusOk
+	}
+	cat1.Items = append(cat1.Items, CheckItem{
+		Key:     "airhelm_cli",
+		Title:   "Airhelm CLI",
+		Status:  cliStatus,
+		Message: fmt.Sprintf("%s (v%s)", cliBinPath, appVersion),
+	})
+	fmt.Fprintf(&rawBuf, "  - Airhelm CLI:  ✓ %s (v%s)\n", cliBinPath, appVersion)
+
+	// 1.2 Relay Server Connectivity
+	relayURL := strings.TrimRight(strings.TrimSpace(cfg.RemoteControl.GovServerURL), "/")
+	if relayURL == "" {
+		cat1.Items = append(cat1.Items, CheckItem{
+			Key:     "relay_server",
+			Title:   "中继服务端",
+			Status:  StatusWarn,
+			Message: "未配置中继地址，可执行 `airhelm pair --server <url>` 绑定",
+			Action:  "airhelm pair --server <url>",
+		})
+		cat1.Status = StatusWarn
+		hasWarn = true
+		fmt.Fprintf(&rawBuf, "  - 中继服务端:   ⚠️ 未配置中继地址，可执行 `airhelm pair --server <url>`\n")
+	} else {
+		startTime := time.Now()
+		client := http.Client{Timeout: 4 * time.Second}
+		resp, err := client.Get(relayURL + "/healthz")
+		latency := time.Since(startTime).Milliseconds()
+
+		if err == nil {
+			defer resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				cat1.Items = append(cat1.Items, CheckItem{
+					Key:     "relay_server",
+					Title:   "中继服务端",
+					Status:  StatusOk,
+					Message: fmt.Sprintf("%s (HTTP 200 · %dms)", relayURL, latency),
+				})
+				fmt.Fprintf(&rawBuf, "  - 中继服务端:   ✓ %s (HTTP 200 · %dms)\n", relayURL, latency)
+			} else {
+				cat1.Items = append(cat1.Items, CheckItem{
+					Key:     "relay_server",
+					Title:   "中继服务端",
+					Status:  StatusWarn,
+					Message: fmt.Sprintf("%s (状态码: %d · %dms)", relayURL, resp.StatusCode, latency),
+				})
+				cat1.Status = StatusWarn
+				hasWarn = true
+				fmt.Fprintf(&rawBuf, "  - 中继服务端:   ⚠️ %s (状态码: %d · %dms)\n", relayURL, resp.StatusCode, latency)
+			}
+		} else {
+			cat1.Items = append(cat1.Items, CheckItem{
+				Key:     "relay_server",
+				Title:   "中继服务端",
+				Status:  StatusError,
+				Message: fmt.Sprintf("%s 连通失败 (%v)", relayURL, err),
+			})
+			cat1.Status = StatusError
+			hasError = true
+			fmt.Fprintf(&rawBuf, "  - 中继服务端:   ❌ %s 连通失败 (%v)\n", relayURL, err)
+		}
+	}
+
+	// 1.3 设备凭据目录 (~/.airhelm/creds/)
+	auth, credsDir := LoadAndMigrateUnifiedAuth(home)
+	if dc, dcErr := creds.LoadDeviceCreds(home); dcErr == nil && dc != nil && dc.DeviceID != "" {
+		cat1.Items = append(cat1.Items, CheckItem{
+			Key:     "device_creds",
+			Title:   "设备配对凭据",
+			Status:  StatusOk,
+			Message: fmt.Sprintf("DeviceID=%s (%s)", dc.DeviceID, credsDir),
+		})
+		fmt.Fprintf(&rawBuf, "  - 设备配对凭据: ✓ DeviceID=%s (%s)\n", dc.DeviceID, credsDir)
+	} else {
+		cat1.Items = append(cat1.Items, CheckItem{
+			Key:     "device_creds",
+			Title:   "设备配对凭据",
+			Status:  StatusWarn,
+			Message: "尚未绑定中继设备，请执行 `airhelm pair --server <url>`",
+			Action:  "airhelm pair --server <url>",
+		})
+		if cat1.Status == StatusOk {
+			cat1.Status = StatusWarn
+		}
+		hasWarn = true
+		fmt.Fprintf(&rawBuf, "  - 设备配对凭据: ⚠️ 尚未绑定中继设备，请执行 `airhelm pair --server <url>`\n")
+	}
+
+	// 禅道凭据 (可选)
+	if auth.Zentao != nil && auth.Zentao["account"] != nil && auth.Zentao["account"] != "" {
+		cat1.Items = append(cat1.Items, CheckItem{
+			Key:     "auth_zentao",
+			Title:   "禅道敏捷系统",
+			Status:  StatusOk,
+			Message: fmt.Sprintf("凭据就绪 (账号: %v)", auth.Zentao["account"]),
+		})
+		fmt.Fprintf(&rawBuf, "  - 禅道敏捷系统: ✓ 凭据就绪 (账号: %v)\n", auth.Zentao["account"])
+	}
+
+	// 飞书凭据 (可选)
+	if auth.Feishu != nil && auth.Feishu["appId"] != nil && auth.Feishu["appId"] != "" {
+		cat1.Items = append(cat1.Items, CheckItem{
+			Key:     "auth_feishu",
+			Title:   "飞书开放平台",
+			Status:  StatusOk,
+			Message: fmt.Sprintf("凭据就绪 (应用: %v)", auth.Feishu["appId"]),
+		})
+		fmt.Fprintf(&rawBuf, "  - 飞书开放平台: ✓ 凭据就绪 (自建应用: %v)\n", auth.Feishu["appId"])
+	}
+
+	// GitLab 权限检测
+	gitlabUser := ""
+	gitlabReady := false
+	glabCtx, glabCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	glabOut, err := exec.CommandContext(glabCtx, "glab", "api", "user").Output()
+	glabCancel()
+	if err == nil {
+		var uMap map[string]any
+		if json.Unmarshal(glabOut, &uMap) == nil {
+			if name, ok := uMap["name"].(string); ok && name != "" {
+				gitlabUser = name
+				gitlabReady = true
+			}
+		}
+	} else if gitOut, err := exec.Command("git", "config", "user.name").Output(); err == nil && len(bytes.TrimSpace(gitOut)) > 0 {
+		gitlabUser = string(bytes.TrimSpace(gitOut))
+		gitlabReady = true
+	}
+	if gitlabReady {
+		cat1.Items = append(cat1.Items, CheckItem{
+			Key:     "auth_gitlab",
+			Title:   "GitLab 代码平台",
+			Status:  StatusOk,
+			Message: fmt.Sprintf("凭据与 MR 权限就绪 (账号: %s)", gitlabUser),
+		})
+		fmt.Fprintf(&rawBuf, "  - GitLab代码平台: ✓ 凭据与 MR 权限就绪 (账号: %s)\n", gitlabUser)
+	}
+	categories = append(categories, cat1)
+
+	// ==========================================
+	// 2. 受控 MCP 协议与 IDE 配置 (自适应检测)
+	// ==========================================
+	cat2 := CheckCategory{
+		Key:    "mcp_protocols",
+		Title:  "受控 MCP 协议与 IDE 配置",
+		Icon:   "🔌",
+		Status: StatusOk,
+		Items:  make([]CheckItem, 0),
+	}
+	fmt.Fprintf(&rawBuf, "\n🔌 [2/4] 受控 MCP 协议与 IDE 配置 (自适应):\n")
+
+	// 检查受控核心 MCP 脚本是否存在于 ~/.governance/mcp/
+	mcpDir := paths.MCPDir(home)
+	mcpScripts := []string{"governance_mcp.mjs", "zentao_mcp.mjs", "feishu_mcp.mjs", "gitlab_mcp.mjs", "code_mcp.mjs"}
+	readyScriptCount := 0
+	for _, s := range mcpScripts {
+		if _, err := os.Stat(filepath.Join(mcpDir, s)); err == nil {
+			readyScriptCount++
+		}
+	}
+
+	if readyScriptCount == len(mcpScripts) {
+		cat2.Items = append(cat2.Items, CheckItem{
+			Key:     "mcp_scripts",
+			Title:   "核心 MCP 脚本",
+			Status:  StatusOk,
+			Message: fmt.Sprintf("%d/%d 个协议脚本就绪 (~/.governance/mcp/*.mjs)", readyScriptCount, len(mcpScripts)),
+		})
+		fmt.Fprintf(&rawBuf, "  - 核心协议脚本: ✓ %d/%d 个核心 MCP 脚本就绪 (~/.governance/mcp/*.mjs)\n", readyScriptCount, len(mcpScripts))
+	} else {
+		cat2.Items = append(cat2.Items, CheckItem{
+			Key:     "mcp_scripts",
+			Title:   "核心 MCP 脚本",
+			Status:  StatusWarn,
+			Message: fmt.Sprintf("%d/%d 缺失核心脚本，请执行 gov mcp update", readyScriptCount, len(mcpScripts)),
+			Action:  "gov mcp update",
+		})
+		cat2.Status = StatusWarn
+		hasWarn = true
+		fmt.Fprintf(&rawBuf, "  - 核心协议脚本: ⚠️ %d/%d 个就绪，执行 `gov mcp update` 补齐\n", readyScriptCount, len(mcpScripts))
+	}
+
+	// 动态检测本机已安装的 IDE 并检查其 MCP 注入状态
+	detectedIDECount := 0
+
+	// 1. Antigravity / Gemini CLI
+	hasAGY := false
+	if _, err := os.Stat("/Applications/Antigravity.app"); err == nil {
+		hasAGY = true
+	} else if _, err := os.Stat(filepath.Join(home, ".gemini")); err == nil {
+		hasAGY = true
+	}
+	if hasAGY {
+		detectedIDECount++
+		agyMCPDir := filepath.Join(home, ".gemini", "antigravity", "mcp")
+		agyLegacyCfg := filepath.Join(home, ".gemini", "mcp.json")
+		if _, err := os.Stat(agyMCPDir); err == nil {
+			cat2.Items = append(cat2.Items, CheckItem{
+				Key:     "ide_antigravity",
+				Title:   "Antigravity",
+				Status:  StatusOk,
+				Message: "已注入受控 MCP 配置",
+			})
+			fmt.Fprintf(&rawBuf, "  - Antigravity:  ✓ 已检测并注入受控 MCP 配置\n")
+		} else if _, err := os.Stat(agyLegacyCfg); err == nil {
+			cat2.Items = append(cat2.Items, CheckItem{
+				Key:     "ide_antigravity",
+				Title:   "Antigravity",
+				Status:  StatusOk,
+				Message: "已注入通用 MCP 配置",
+			})
+			fmt.Fprintf(&rawBuf, "  - Antigravity:  ✓ 已检测并注入受控 MCP 配置\n")
+		} else {
+			cat2.Items = append(cat2.Items, CheckItem{
+				Key:     "ide_antigravity",
+				Title:   "Antigravity",
+				Status:  StatusWarn,
+				Message: "已安装但未注入 MCP，请执行 gov mcp install",
+				Action:  "gov mcp install",
+			})
+			fmt.Fprintf(&rawBuf, "  - Antigravity:  ⚠️ 已安装但未注入 MCP 配置 (执行 `gov mcp install` 自动注入)\n")
+		}
+	}
+
+	// 2. Cursor
+	hasCursor := false
+	if _, err := os.Stat("/Applications/Cursor.app"); err == nil {
+		hasCursor = true
+	} else if _, err := os.Stat(filepath.Join(home, ".cursor")); err == nil {
+		hasCursor = true
+	}
+	if hasCursor {
+		detectedIDECount++
+		cursorCfg := filepath.Join(home, ".cursor", "mcp.json")
+		if _, err := os.Stat(cursorCfg); err == nil {
+			cat2.Items = append(cat2.Items, CheckItem{
+				Key:     "ide_cursor",
+				Title:   "Cursor",
+				Status:  StatusOk,
+				Message: "已注入受控 MCP 配置",
+			})
+			fmt.Fprintf(&rawBuf, "  - Cursor:       ✓ 已检测并注入受控 MCP 配置\n")
+		} else {
+			cat2.Items = append(cat2.Items, CheckItem{
+				Key:     "ide_cursor",
+				Title:   "Cursor",
+				Status:  StatusWarn,
+				Message: "已安装但未注入 MCP，请执行 gov mcp install",
+				Action:  "gov mcp install",
+			})
+			fmt.Fprintf(&rawBuf, "  - Cursor:       ⚠️ 已安装但未注入 MCP 配置 (执行 `gov mcp install` 自动注入)\n")
+		}
+	}
+
+	// 3. OpenAI Codex
+	hasCodex := false
+	if _, err := codexclient.LookCodexPath(); err == nil {
+		hasCodex = true
+	} else if _, err := os.Stat(filepath.Join(home, ".codex")); err == nil {
+		hasCodex = true
+	}
+	if hasCodex {
+		detectedIDECount++
+		codexMsg := "就绪"
+		if client, err := codexclient.GetActiveClient(); err == nil && client.IsAlive() {
+			codexMsg = "已连接原生 AppServer"
+		}
+		cat2.Items = append(cat2.Items, CheckItem{
+			Key:     "ide_codex",
+			Title:   "OpenAI Codex",
+			Status:  StatusOk,
+			Message: codexMsg,
+		})
+		fmt.Fprintf(&rawBuf, "  - OpenAI Codex: ✓ %s\n", codexMsg)
+	}
+
+	// 4. DeepSeek Harness
+	hasDsh := deepseekclient.IsAppInstalled()
+	if !hasDsh {
+		if _, err := deepseekclient.LookDshPath(); err == nil {
+			hasDsh = true
+		}
+	}
+	if hasDsh {
+		detectedIDECount++
+		dshMsg := "已就绪 (" + deepseekclient.GetAccountInfo() + ")"
+		cat2.Items = append(cat2.Items, CheckItem{
+			Key:     "ide_deepseek",
+			Title:   "DeepSeek Harness",
+			Status:  StatusOk,
+			Message: dshMsg,
+		})
+		fmt.Fprintf(&rawBuf, "  - DeepSeek:     ✓ %s\n", dshMsg)
+	}
+
+	// 5. CodeBuddy
+	if _, err := codebuddyclient.LookCodeBuddyPath(); err == nil {
+		detectedIDECount++
+		cbMsg := "已就绪"
+		if ver := codebuddyclient.GetVersion(); ver != "" {
+			cbMsg = "已就绪 (v" + ver + ")"
+		}
+		cat2.Items = append(cat2.Items, CheckItem{
+			Key:     "ide_codebuddy",
+			Title:   "CodeBuddy",
+			Status:  StatusOk,
+			Message: cbMsg,
+		})
+		fmt.Fprintf(&rawBuf, "  - CodeBuddy:    ✓ %s\n", cbMsg)
+	}
+
+	// 6. Claude Code
+	if _, err := claudeclient.LookClaudePath(); err == nil {
+		detectedIDECount++
+		ccMsg := "已就绪"
+		if ver := claudeclient.GetVersion(); ver != "" {
+			ccMsg = "已就绪 (" + ver + ")"
+		}
+		cat2.Items = append(cat2.Items, CheckItem{
+			Key:     "ide_claude",
+			Title:   "Claude Code",
+			Status:  StatusOk,
+			Message: ccMsg,
+		})
+		fmt.Fprintf(&rawBuf, "  - Claude Code:  ✓ %s\n", ccMsg)
+	}
+
+	if detectedIDECount == 0 {
+		cat2.Items = append(cat2.Items, CheckItem{
+			Key:     "ide_none",
+			Title:   "Coding CLI / IDE",
+			Status:  StatusWarn,
+			Message: "未检测到支持的引擎 CLI（Codex / Antigravity / DeepSeek / CodeBuddy）",
+		})
+		cat2.Status = StatusWarn
+		hasWarn = true
+		fmt.Fprintf(&rawBuf, "  - 提示: 暂未检测到支持的编码引擎 CLI\n")
+	}
+	categories = append(categories, cat2)
+
+	// ==========================================
+	// 3. 本地 Agent Skills (可选)
+	// ==========================================
+	cat3 := CheckCategory{
+		Key:    "local_skills",
+		Title:  "本地 Agent Skills",
+		Icon:   "🎯",
+		Status: StatusOk,
+		Items:  make([]CheckItem, 0),
+	}
+	fmt.Fprintf(&rawBuf, "\n🎯 [3/4] 本地 Agent Skills:\n")
+
+	skillsRoot := filepath.Join(home, ".agents", "skills")
+	installedSkills := make([]string, 0)
+	if entries, err := os.ReadDir(skillsRoot); err == nil {
+		for _, e := range entries {
+			if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+				skillPath := filepath.Join(skillsRoot, e.Name())
+				// 检查 SKILL.md
+				if _, err := os.Stat(filepath.Join(skillPath, "SKILL.md")); err == nil {
+					installedSkills = append(installedSkills, e.Name())
+				}
+			}
+		}
+	}
+
+	if len(installedSkills) > 0 {
+		for _, sk := range installedSkills {
+			cat3.Items = append(cat3.Items, CheckItem{
+				Key:     "skill_" + sk,
+				Title:   sk,
+				Status:  StatusOk,
+				Message: "就绪",
+			})
+			fmt.Fprintf(&rawBuf, "  - %s: ✓ 就绪\n", sk)
+		}
+	} else {
+		cat3.Items = append(cat3.Items, CheckItem{
+			Key:     "skills_none",
+			Title:   "Agent Skills",
+			Status:  StatusInfo,
+			Message: "未发现 ~/.agents/skills 下的自定义 Skill（可选）",
+		})
+		fmt.Fprintf(&rawBuf, "  - Skills 状态: ℹ️ 暂未配置 ~/.agents/skills（可选）\n")
+	}
+	categories = append(categories, cat3)
+
+	// ==========================================
+	// 4. 本地 Airhelm 守护节点
+	// ==========================================
+	cat4 := CheckCategory{
+		Key:    "agent_node",
+		Title:  "Airhelm 本地守护节点",
+		Icon:   "🤖",
+		Status: StatusOk,
+		Items:  make([]CheckItem, 0),
+	}
+	fmt.Fprintf(&rawBuf, "\n🤖 [4/4] Airhelm 本地守护节点:\n")
+
+	pid := daemonipc.GetDaemonPID()
+	isRunning := pid > 0 && daemonipc.IsDaemonRunning()
+	agentBinPath, _ := exec.LookPath("airhelm")
+	if agentBinPath == "" {
+		for _, cand := range []string{"/usr/local/bin/airhelm", filepath.Join(home, ".local", "bin", "airhelm")} {
+			if _, err := os.Stat(cand); err == nil {
+				agentBinPath = cand
+				break
+			}
+		}
+	}
+
+	if isRunning {
+		cat4.Items = append(cat4.Items, CheckItem{
+			Key:     "agent_status",
+			Title:   "运行状态",
+			Status:  StatusOk,
+			Message: fmt.Sprintf("正在运行 (PID: %d, 通信中枢在线)", pid),
+		})
+		fmt.Fprintf(&rawBuf, "  - 运行状态:     ✓ 正在运行 (PID: %d, 已连接云端中继)\n", pid)
+		fmt.Fprintf(&rawBuf, "  - IPC Socket:   ✓ unix://%s\n", daemonipc.GetSocketPath())
+		fmt.Fprintf(&rawBuf, "  - 运行日志:     ✓ %s\n", daemonipc.GetLogPath())
+
+		// 代码工作区
+		wsRoot := cfg.WorkspaceRoot
+		if wsRoot == "" {
+			wsRoot = filepath.Join(home, "workspace")
+		}
+		if _, err := os.Stat(wsRoot); err == nil {
+			fmt.Fprintf(&rawBuf, "  - 代码工作区:   ✓ %s\n", wsRoot)
+		}
+	} else if agentBinPath != "" {
+		cat4.Items = append(cat4.Items, CheckItem{
+			Key:     "agent_status",
+			Title:   "运行状态",
+			Status:  StatusInfo,
+			Message: fmt.Sprintf("已安装 %s，当前未启动 (执行 airhelm start 开启)", agentBinPath),
+			Action:  "airhelm start",
+		})
+		fmt.Fprintf(&rawBuf, "  - 运行状态:     ℹ️ 已安装 (%s)，当前未启动 (执行 `airhelm start` 启动)\n", agentBinPath)
+	} else {
+		cat4.Items = append(cat4.Items, CheckItem{
+			Key:     "agent_status",
+			Title:   "运行状态",
+			Status:  StatusInfo,
+			Message: "未在 PATH 中检测到 airhelm 二进制",
+		})
+		fmt.Fprintf(&rawBuf, "  - 运行状态:     ℹ️ 未在 PATH 中检测到 airhelm 二进制\n")
+	}
+
+	if dc, err := creds.LoadDeviceCreds(home); err == nil && dc != nil && strings.TrimSpace(dc.DeviceID) != "" {
+		nodeRelayURL := strings.TrimSpace(dc.GovURL)
+		if nodeRelayURL == "" {
+			nodeRelayURL = relayURL
+		}
+		cat4.Items = append(cat4.Items, CheckItem{
+			Key:     "agent_device",
+			Title:   "设备配对凭据",
+			Status:  StatusOk,
+			Message: fmt.Sprintf("%s (中继: %s)", dc.DeviceID, nodeRelayURL),
+		})
+		fmt.Fprintf(&rawBuf, "  - 设备配对凭据: ✓ %s (%s · 执行 `airhelm pair` 可扫码绑定或 `list/revoke` 管理)\n", dc.DeviceID, nodeRelayURL)
+	} else if agentBinPath != "" {
+		cat4.Items = append(cat4.Items, CheckItem{
+			Key:     "agent_device",
+			Title:   "设备配对凭据",
+			Status:  StatusInfo,
+			Message: "尚未配对手机控制台 (执行 airhelm pair 生成二维码并注册设备密钥)",
+			Action:  "airhelm pair",
+		})
+		fmt.Fprintf(&rawBuf, "  - 设备配对凭据: ℹ️ 尚未初始化，执行 `airhelm pair` 可生成二维码完成配对\n")
+	}
+	categories = append(categories, cat4)
+
+	// ==========================================
+	// 汇总判定
+	// ==========================================
+	overall := StatusOk
+	summary := "🎉 本地研发环境已处于最佳状态！"
+	if hasError {
+		overall = StatusError
+		summary = "❌ 存在关键依赖或网络异常，请参照上方未通过项修复。"
+	} else if hasWarn {
+		overall = StatusWarn
+		summary = "⚠️ 存在部分待配置项目，可根据提示执行对应命令补齐。"
+	}
+
+	fmt.Fprintf(&rawBuf, "==================================================================\n")
+	fmt.Fprintf(&rawBuf, "%s\n", summary)
+
+	return &DoctorReport{
+		Timestamp:     time.Now().Unix(),
+		DeviceID:      getStableDeviceID(),
+		Hostname:      hostname,
+		Version:       appVersion,
+		OverallStatus: overall,
+		Summary:       summary,
+		Categories:    categories,
+		RawOutput:     rawBuf.String(),
+	}
+}

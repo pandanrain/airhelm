@@ -1,0 +1,80 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/pandanrain/airhelm/local/config"
+)
+
+func TestRenderSystemdUnitAndPlist(t *testing.T) {
+	home := t.TempDir()
+	svc := agentServiceForHome(home)
+
+	unit := svc.renderSystemdUnit("/usr/local/bin/airhelm")
+	for _, want := range []string{
+		"ExecStart=/usr/local/bin/airhelm run",
+		"Restart=always",
+		"WantedBy=default.target",
+		`Environment="HOME=` + home + `"`,
+	} {
+		if !strings.Contains(unit, want) {
+			t.Fatalf("systemd unit missing %q:\n%s", want, unit)
+		}
+	}
+
+	plist := svc.renderPlist("/usr/local/bin/airhelm")
+	if !strings.Contains(plist, "<string>io.airhelm.agent</string>") || !strings.Contains(plist, "<string>/usr/local/bin/airhelm</string>") {
+		t.Fatalf("plist missing expected entries:\n%s", plist)
+	}
+}
+
+func TestRunInitCommandNonInteractive(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ws := filepath.Join(home, "workspace")
+	repoDir := filepath.Join(ws, "sample-repo")
+	if err := os.MkdirAll(repoDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "init", repoDir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init failed: %v (%s)", err, string(out))
+	}
+
+	var out bytes.Buffer
+	err := runInitCommand([]string{
+		"--yes",
+		"--server", "https://relay.example.com/",
+		"--workspace", ws,
+		"--engine", "claude",
+		"--mode", "ask",
+	}, strings.NewReader(""), &out)
+	if err != nil {
+		t.Fatalf("runInitCommand failed: %v", err)
+	}
+
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if cfg.RemoteControl.GovServerURL != "https://relay.example.com" {
+		t.Fatalf("GovServerURL = %q, want https://relay.example.com", cfg.RemoteControl.GovServerURL)
+	}
+	if cfg.WorkspaceRoot != ws {
+		t.Fatalf("WorkspaceRoot = %q, want %q", cfg.WorkspaceRoot, ws)
+	}
+	if cfg.DefaultEngine != "claude" {
+		t.Fatalf("DefaultEngine = %q, want claude", cfg.DefaultEngine)
+	}
+	if cfg.ApprovalMode != "ask" {
+		t.Fatalf("ApprovalMode = %q, want ask", cfg.ApprovalMode)
+	}
+	if !strings.Contains(out.String(), "1 git repos discovered") {
+		t.Fatalf("expected 1 git repo discovered in output:\n%s", out.String())
+	}
+}

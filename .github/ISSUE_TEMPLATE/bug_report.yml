@@ -1,0 +1,51 @@
+name: Bug Report
+description: Report a crash, pairing issue, or engine adapter bug in Airhelm
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve Airhelm! Please fill in the details below so we can reproduce the issue.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A concise description of the unexpected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `./bin/airhelm-server ...`
+        2. Run `./bin/airhelm start`
+        3. Trigger task on Web/mobile...
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected component
+      options:
+        - "airhelm (local daemon / CLI)"
+        - "airhelm-server (relay / persistence)"
+        - "web (Vue 3 PWA console)"
+        - "Engine adapter (Claude / Codex / Antigravity / DeepSeek / CodeBuddy)"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Airhelm version & OS/Arch
+      description: Output of `airhelm version`
+      placeholder: "airhelm version 2.0.0 (darwin/arm64)"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Redact any tokens or private URLs before posting.
+      render: shell

@@ -1,0 +1,59 @@
+package executor
+
+import (
+	"testing"
+
+	"github.com/pandanrain/airhelm/local/config"
+	"github.com/pandanrain/airhelm/local/model"
+)
+
+func TestResolveApprovalMode_Precedence(t *testing.T) {
+	cfg := &config.AgentConfig{ApprovalMode: "ask"}
+	if got := ResolveApprovalMode(&model.Task{}, cfg); got != ApprovalModeAsk {
+		t.Fatalf("expected config ask mode, got %q", got)
+	}
+	if got := ResolveApprovalMode(&model.Task{ApprovalMode: "read-only"}, cfg); got != ApprovalModeReadOnly {
+		t.Fatalf("expected task read-only override, got %q", got)
+	}
+	if got := ResolveApprovalMode(&model.Task{ApprovalMode: "auto"}, cfg); got != ApprovalModeAuto {
+		t.Fatalf("expected task auto override, got %q", got)
+	}
+}
+
+func TestNeedsApprovalGate_Lifecycle(t *testing.T) {
+	cfg := &config.AgentConfig{ApprovalMode: "ask"}
+	task := &model.Task{
+		ID:             "TASK-APR-1",
+		Engine:         "claude",
+		RepoName:       "backend-api",
+		BranchName:     "task/apr-1",
+		CurrentVersion: 2,
+		CurrentPrompt:  "Fix bug and git push to origin",
+	}
+
+	gated, req := NeedsApprovalGate(task, cfg, false)
+	if !gated || req == nil {
+		t.Fatalf("expected gate to trigger for unapproved version")
+	}
+	if req.Kind != "push_mr" || req.Version != 2 {
+		t.Fatalf("unexpected approval request: %+v", req)
+	}
+
+	// Approving the current version unlocks execution.
+	task.ApprovedVersion = 2
+	if gated2, _ := NeedsApprovalGate(task, cfg, false); gated2 {
+		t.Fatal("expected approved version to bypass gate")
+	}
+
+	// Next prompt version requires fresh confirmation.
+	task.CurrentVersion = 3
+	if gated3, _ := NeedsApprovalGate(task, cfg, false); !gated3 {
+		t.Fatal("expected bumped version 3 to trigger fresh gate")
+	}
+
+	// Read-only mode never triggers the write gate.
+	task.ApprovalMode = ApprovalModeReadOnly
+	if gatedRO, _ := NeedsApprovalGate(task, cfg, false); gatedRO {
+		t.Fatal("read-only mode should run directly without write gate")
+	}
+}

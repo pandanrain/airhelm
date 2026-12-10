@@ -1,0 +1,498 @@
+import axios from 'axios'
+
+export const AGENT_SESSION_TOKEN_KEY = 'gov_agent_session_token'
+
+export function getStoredAgentSessionToken(): string {
+  if (typeof window === 'undefined') return ''
+  try {
+    return localStorage.getItem(AGENT_SESSION_TOKEN_KEY) || sessionStorage.getItem(AGENT_SESSION_TOKEN_KEY) || ''
+  } catch {
+    return ''
+  }
+}
+
+export function setStoredAgentSessionToken(token?: string) {
+  if (typeof window === 'undefined') return
+  try {
+    const clean = (token || '').trim()
+    if (clean) {
+      localStorage.setItem(AGENT_SESSION_TOKEN_KEY, clean)
+      sessionStorage.setItem(AGENT_SESSION_TOKEN_KEY, clean)
+    } else {
+      localStorage.removeItem(AGENT_SESSION_TOKEN_KEY)
+      sessionStorage.removeItem(AGENT_SESSION_TOKEN_KEY)
+    }
+  } catch {}
+}
+
+// 独立的 Agent 控制台请求客户端：默认依赖 HttpOnly Cookie (gov_agent_session)，
+// 并在跨域或受限环境下自动附加隔离的 Agent 会话令牌，绝不注入治理平台 2FA Token，也不触发 2FA 登录弹窗。
+const agentApi = axios.create({
+  baseURL: '/api',
+  timeout: 20000,
+  withCredentials: true,
+  headers: {
+    'X-Client-Source': 'web-agent',
+  },
+})
+
+agentApi.interceptors.request.use((config) => {
+  config.withCredentials = true
+  config.headers['X-Client-Source'] = 'web-agent'
+  const sessionToken = getStoredAgentSessionToken()
+  if (sessionToken) {
+    config.headers.Authorization = `Bearer ${sessionToken}`
+  }
+  return config
+})
+
+agentApi.interceptors.response.use(
+  (res) => {
+    if (res.data && res.data.code === 0) {
+      return res.data.data
+    }
+    return Promise.reject(new Error(res.data?.message || 'API Error'))
+  },
+  (err) => {
+    if (axios.isCancel(err)) {
+      return Promise.reject(err)
+    }
+    if (err.response?.status === 401) {
+      setStoredAgentSessionToken('')
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('airhelm-unauthorized'))
+      }
+    }
+    const msg = err.response?.data?.message || err.message
+    return Promise.reject(Object.assign(new Error(msg), { httpStatus: err.response?.status }))
+  }
+)
+
+export interface PairedDeviceInfo {
+  deviceId: string
+  hostname: string
+  name?: string
+  online: boolean
+  lastSeen?: number
+  revision?: string
+  updateAvailable?: boolean
+  updateStatus?: string
+}
+
+export interface PairedSessionSummary {
+  sessionId: string
+  label?: string
+  createdAt: number
+  lastActiveAt: number
+  current?: boolean
+  deviceIds?: string[]
+}
+
+export interface AgentSessionStatusResponse {
+  authenticated: boolean
+  sessionId?: string
+  devices: PairedDeviceInfo[]
+}
+
+export interface PairInfoResponse {
+  kind?: 'device' | 'sync'
+  code: string
+  shortCode: string
+  deviceId: string
+  hostname: string
+  deviceCount?: number
+  deviceNames?: string[]
+  expiresAt: number
+  confirmed: boolean
+}
+
+export interface PairSyncStartResponse {
+  code: string
+  shortCode: string
+  syncUrl?: string
+  qrDataUrl?: string
+  deviceCount: number
+  deviceNames?: string[]
+  expiresAt: number
+  expiresSec: number
+}
+
+export interface PairConfirmResponse {
+  sessionToken: string
+  sessionId: string
+  device: PairedDeviceInfo
+  devices: PairedDeviceInfo[]
+}
+
+export const getAgentSession = (): Promise<AgentSessionStatusResponse> => agentApi.get('/agent/session')
+export const logoutAgentSession = (): Promise<{ loggedOut: boolean }> => agentApi.post('/agent/session/logout')
+export const getAgentSessionPrefs = (): Promise<{ prefs: Record<string, any> }> => agentApi.get('/agent/prefs')
+export const saveAgentSessionPrefs = (prefs: Record<string, any>): Promise<{ prefs: Record<string, any> }> =>
+  agentApi.post('/agent/prefs', { prefs })
+export const getAgentPairInfo = (code: string): Promise<PairInfoResponse> =>
+  agentApi.get('/agent/pair/info', { params: { code } })
+export const startAgentPairSync = (): Promise<PairSyncStartResponse> =>
+  agentApi.post('/agent/pair/sync/start')
+export const getAgentPairSessions = (deviceId?: string): Promise<{ deviceId?: string; sessions: PairedSessionSummary[] }> =>
+  agentApi.get('/agent/pair/list', { params: deviceId ? { deviceId } : undefined })
+export const confirmAgentPair = (code: string, label?: string): Promise<PairConfirmResponse> =>
+  agentApi.post('/agent/pair/confirm', { code, label })
+export const revokeAgentPair = (params: { deviceId?: string; sessionId?: string; all?: boolean }): Promise<{ revoked: boolean; devices?: PairedDeviceInfo[]; sessions?: PairedSessionSummary[] }> =>
+  agentApi.post('/agent/pair/revoke', params)
+export const renameAgentDevice = (deviceId: string, name: string): Promise<{ devices: PairedDeviceInfo[] }> =>
+  agentApi.post('/agent/pair/rename', { deviceId, name })
+
+export interface AgentUpdateStatus {
+  supported: boolean
+  online: boolean
+  revision?: string
+  targetRevision?: string
+  status?: 'queued' | 'updating' | 'restarting' | 'succeeded' | 'failed' | 'up_to_date'
+  error?: string
+}
+
+export const getAgentUpdateStatus = (deviceId: string): Promise<AgentUpdateStatus> =>
+  agentApi.get('/agent/devices/update', { params: { deviceId } })
+export const requestAgentUpdate = (deviceId: string): Promise<AgentUpdateStatus> =>
+  agentApi.post('/agent/devices/update', {}, { params: { deviceId } })
+
+export interface AgentTaskActionSummary {
+  id?: string
+  actionId?: string
+  action?: string
+  type?: string
+  status: string
+  errorMessage?: string
+  completedAt?: string
+}
+
+export interface QueuedPromptItem {
+  id: string
+  prompt: string
+  repo?: string
+  engine?: string
+  model?: string
+  env?: string
+  effort?: string
+  attachments?: any[]
+  createdAt: string
+  messageKind?: string
+  senderTaskId?: string
+  senderEngine?: string
+  senderLabel?: string
+}
+
+export interface NativeCapabilities {
+  send: boolean
+  queue: boolean
+  cancelQueue: boolean
+  startQueue: boolean
+  steer: boolean
+  stop: boolean
+  hostConnected: boolean
+  sessionLoaded: boolean
+  reason?: string
+}
+
+export interface ApprovalRequest {
+  id: string
+  promptVersion: number
+  summary: string
+  promptPreview?: string
+  engine?: string
+  model?: string
+  requestedAt: string
+}
+
+export interface AgentTask {
+  id: string
+  sourceType: string
+  sourceId: string
+  bugId: number
+  title: string
+  severity: string
+  priority: string
+  status: string
+  actionPending?: string
+  engine: string
+  model?: string
+  env?: 'test' | 'prod' | string
+  repoName: string
+  repoPath: string
+  baseCommitSha?: string
+  baseBranch?: string
+  branchName: string
+  worktreePath: string
+  currentVersion: number
+  currentStage: string
+  currentExecutionId?: string
+  chatHistory?: any[]
+  queuedPrompts?: QueuedPromptItem[]
+  attachments?: any[]
+  logSummary?: string[]
+  diffSummary?: string
+  mrUrl?: string
+  mrIid?: number
+  mrTargetBranch?: string
+  mrStatus?: string
+  mrMerged?: boolean
+  mrClosed?: boolean
+  resolutionComment?: string
+  verificationEvidence?: string
+  assignee?: string
+  rawContent?: string
+  currentPrompt?: string
+  errorMessage?: string
+  lastAction?: AgentTaskActionSummary
+  isPinned?: boolean
+  isArchived?: boolean
+  nativeSessionId?: string
+  isExternalMirror?: boolean
+  nativeControl?: 'readonly' | 'idle' | 'codex' | 'codebuddy'
+  nativeCapabilities?: NativeCapabilities
+  nativeControlReason?: string
+  nativeActiveTurnId?: string
+  nativeHistoryReady?: boolean
+  nativeHistoryCursor?: string
+  reasoningEffort?: string
+  syncRevision?: number
+  lastMessageAt?: string
+  lastMessageRole?: string
+  approvalMode?: 'auto' | 'ask' | 'read-only' | string
+  approvedVersion?: number
+  pendingApproval?: ApprovalRequest
+  deviceId?: string
+  clientHostname?: string
+  parentTaskId?: string
+  orchDepth?: number
+  orchLabel?: string
+  orchAutoReturn?: boolean
+  orchRound?: number
+  orchMaxRounds?: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface DiscoveredRepo {
+  name: string
+  path: string
+  baseBranch: string
+}
+
+export interface AgentTasksResponse {
+  tasks: AgentTask[]
+  total: number
+  clientCount: number
+  clientHostname?: string
+  availableRepos?: string[]
+  customProjects?: string[]
+  repoDetails?: Record<string, DiscoveredRepo>
+}
+
+export interface AgentStatusResponse {
+  bound?: boolean
+  active: boolean
+  clientCount: number
+  user?: string
+  sessionId?: string
+  devices?: PairedDeviceInfo[]
+}
+
+export const getAgentStatus = (): Promise<AgentStatusResponse> => agentApi.get('/agent/status')
+export const postAgentClaim = (input: string, agent?: string, repo?: string, attachments?: any[], model?: string, env?: string, taskId?: string, deviceId?: string, approvalMode?: string): Promise<{ message: string; actionId: string; taskId?: string; status: string; deviceId?: string }> =>
+  agentApi.post('/agent/claim', { input, agent, repo, attachments, model, env, taskId, deviceId, approvalMode })
+export const getAgentTasks = (refresh?: boolean, deviceId?: string): Promise<AgentTasksResponse> =>
+  agentApi.get('/agent/tasks', { params: { refresh: refresh ? 'true' : undefined, deviceId } })
+export const getAgentTaskDetail = (id: string, deviceId?: string): Promise<AgentTask> => agentApi.get('/agent/tasks/detail', { params: { id, deviceId } })
+export const postAgentTaskAction = (id: string, action: string, payload?: any, deviceId?: string): Promise<{ message: string; actionId: string; status: string }> =>
+  agentApi.post('/agent/tasks/action', { action, payload }, { params: { id, deviceId } })
+export const deleteAgentTask = (id: string, deviceId?: string): Promise<{ id: string; deleted: boolean; message: string }> =>
+  agentApi.post('/agent/tasks/delete', undefined, { params: { id, deviceId } })
+export const getAgentProjects = (): Promise<{ projects: string[] }> => agentApi.get('/agent/projects')
+export const postAgentProject = (project: string, action: 'add' | 'remove', deviceId?: string): Promise<{ projects: string[] }> =>
+  agentApi.post('/agent/projects', { project, action }, { params: { deviceId } })
+export const getAgentEngines = (refresh = false, engine?: string, deviceId?: string): Promise<{ engines: EngineInfo[]; refreshing?: boolean; online?: boolean }> =>
+  agentApi.get('/agent/engines', { params: { refresh: refresh ? 'true' : undefined, engine, deviceId } })
+
+export interface AssetPresignResponse {
+  uploadUrl: string
+  key: string
+  previewUrl: string
+  name: string
+  type: string
+}
+
+export const postAgentAssetPresign = (taskId: string, name: string, size?: number, type?: string): Promise<AssetPresignResponse> =>
+  agentApi.post('/agent/assets/presign', { taskId, name, size, type })
+
+export const uploadAgentAssetDirect = async (
+  file: File,
+  taskId?: string
+): Promise<{ key: string; url: string; previewUrl: string }> => {
+  const formData = new FormData()
+  formData.append('file', file)
+  if (taskId) formData.append('taskId', taskId)
+  const res: any = await agentApi.post('/agent/assets/upload', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' }
+  })
+  return {
+    key: res.key,
+    url: res.previewUrl || res.url,
+    previewUrl: res.previewUrl || res.url
+  }
+}
+
+export const uploadAgentAsset = async (
+  file: File,
+  taskId?: string
+): Promise<{ key: string; url: string; previewUrl: string }> => {
+  try {
+    const presign = await postAgentAssetPresign(taskId || '', file.name, file.size, file.type)
+    const directRes = await fetch(presign.uploadUrl, {
+      method: 'PUT',
+      body: file
+    })
+    if (!directRes.ok) {
+      throw new Error(`COS 直传失败: HTTP ${directRes.status}`)
+    }
+    return {
+      key: presign.key,
+      url: presign.previewUrl,
+      previewUrl: presign.previewUrl
+    }
+  } catch (err) {
+    console.warn('预签名直传失败，自动平滑降级至服务端中转直传:', err)
+    return await uploadAgentAssetDirect(file, taskId)
+  }
+}
+
+export interface EngineModelOption {
+  label: string
+  value: string
+  desc?: string
+  efforts?: string[]
+  defaultEffort?: string
+  effortMode?: 'suffix' | 'flag' | 'none' | string
+}
+
+export interface EngineInfo {
+  label: string
+  value: string
+  desc: string
+  model?: string
+  account?: string
+  balance?: string
+  balanceType?: 'sufficient' | 'warning' | 'empty' | 'insufficient'
+  available?: boolean
+  models?: EngineModelOption[]
+  modelsSource?: string
+  quotaDetails?: string
+  checkedAt?: string
+  balanceSource?: string
+  scopedQuotaRefresh?: boolean
+}
+
+export interface ZentaoBugItem {
+  id: number
+  title: string
+  severity: number
+  pri: number
+  status: string
+  openedBy: string
+  assignedDate: string
+  steps: string
+  product?: number
+  productName?: string
+  url?: string
+  files?: string[]
+}
+
+export interface FeishuMentionItem {
+  messageId: string
+  chatId: string
+  senderName: string
+  senderId: string
+  createTime: number
+  content: string
+  msgType: string
+  mentions?: string[]
+  imageKeys?: string[]
+  attachments?: Array<{
+    name: string
+    size?: number
+    type?: string
+    previewUrl?: string
+    key?: string
+    url?: string
+    path?: string
+  }>
+}
+
+export const getAgentZentaoBugs = (
+  refresh = false,
+  days = 7
+): Promise<{ bugs: ZentaoBugItem[]; count: number; totalCount?: number; days?: number; source: string }> =>
+  agentApi.get('/agent/sources/zentao/bugs', {
+    params: {
+      refresh: refresh ? '1' : undefined,
+      days
+    }
+  })
+
+export const getAgentZentaoBugDetail = (id: number): Promise<ZentaoBugItem> =>
+  agentApi.get('/agent/sources/zentao/bug', { params: { id } })
+
+export const getAgentFeishuMessages = (
+  chatId?: string,
+  limit = 5,
+  user?: string
+): Promise<{ messages: FeishuMentionItem[]; chatId: string; chatName?: string; allowedChats?: string[]; message?: string; targetUser?: string }> =>
+  agentApi.get('/agent/sources/feishu/messages', {
+    params: {
+      chat_id: chatId,
+      limit,
+      user: user || undefined
+    }
+  })
+
+export interface DoctorCheckItem {
+  key: string
+  title: string
+  status: 'ok' | 'warn' | 'error' | 'info'
+  message: string
+  action?: string
+}
+
+export interface DoctorCheckCategory {
+  key: string
+  title: string
+  icon: string
+  status: 'ok' | 'warn' | 'error' | 'info'
+  items: DoctorCheckItem[]
+}
+
+export interface DoctorReport {
+  timestamp: number
+  deviceId: string
+  hostname: string
+  version: string
+  overallStatus: 'ok' | 'warn' | 'error'
+  summary: string
+  categories: DoctorCheckCategory[]
+  rawOutput?: string
+}
+
+export interface AgentDoctorResponse {
+  isOnline: boolean
+  clientCount: number
+  hostname: string
+  message?: string
+  tip?: string
+  report?: DoctorReport
+}
+
+export const getAgentDoctor = (deviceId: string): Promise<AgentDoctorResponse> =>
+  agentApi.get('/agent/doctor', { params: { deviceId } })
+
+export const postRefreshAgentDoctor = (deviceId: string): Promise<{ message: string; actionId: string; refreshed: boolean }> =>
+  agentApi.post('/agent/doctor/refresh', undefined, { params: { deviceId } })

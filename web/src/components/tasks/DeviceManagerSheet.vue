@@ -1,0 +1,419 @@
+<template>
+  <div class="platform-sheet-mask" @click.self="close" @keydown.esc.prevent="close">
+    <section class="platform-sheet-content device-manager" role="dialog" aria-modal="true" aria-labelledby="device-manager-title">
+      <div class="sheet-indicator-bar"></div>
+      <header class="sheet-header">
+        <h2 id="device-manager-title" ref="heading" tabindex="-1" class="sheet-title">
+          {{ editor ? editorTitles[editor.action] : 'Devices & Access' }}
+        </h2>
+        <div v-if="!editor" class="device-manager-header-actions">
+          <button type="button" class="device-manager-action" @click="openSync">Sync</button>
+          <button type="button" class="device-manager-action" @click="emit('pair')">+ Add Device</button>
+        </div>
+      </header>
+      <div v-if="editor?.action === 'sync'" class="device-editor">
+        <p class="device-sync-desc">
+          Scan the QR code, enter the code below, or open the sync link in another browser or Dock web app to sync all {{ syncInfo?.deviceCount || agentAuth.devices.length }} bound device(s) without re-pairing in terminal.
+        </p>
+        <div v-if="syncLoading" class="device-sync-loading">Generating one-time sync code...</div>
+        <div v-else-if="syncInfo" class="device-sync-panel">
+          <img v-if="syncInfo.qrDataUrl" :src="syncInfo.qrDataUrl" alt="Browser sync QR code" class="device-sync-qr" />
+          <div class="device-sync-code-box">
+            <span class="device-sync-code-label">One-time sync code ({{ syncRemainingText }})</span>
+            <button type="button" class="device-sync-code-btn font-mono" @click="copyText(syncInfo.shortCode, 'Sync code copied')">
+              <span>{{ syncInfo.shortCode }}</span>
+              <span class="device-sync-copy-tag">Copy</span>
+            </button>
+          </div>
+          <div v-if="syncInfo.deviceNames?.length" class="device-sync-devices">
+            Devices: {{ syncInfo.deviceNames.join(' · ') }}
+          </div>
+          <div class="device-editor-actions">
+            <button type="button" class="device-manager-action" @click="close">Close</button>
+            <button type="button" class="device-manager-action" @click="generateSyncCode">Refresh</button>
+            <button
+              v-if="syncInfo.syncUrl"
+              type="button"
+              class="device-manager-action is-primary"
+              @click="copyText(syncInfo.syncUrl, 'Sync link copied')"
+            >Copy Link</button>
+          </div>
+        </div>
+        <p v-if="error" role="alert" class="device-manager-error">{{ error }}</p>
+      </div>
+      <form v-else-if="editor" class="device-editor" @submit.prevent="submit">
+        <template v-if="editor.action === 'rename'">
+          <label for="device-name-input">Display Name</label>
+          <input id="device-name-input" ref="nameInput" v-model="name" :placeholder="editor.device.hostname" :disabled="saving" />
+          <small>Leave blank to restore hostname</small>
+        </template>
+        <template v-else-if="editor.action === 'update'">
+          <p>"{{ deviceDisplayName(editor.device) }}" will restart after installing and briefly disconnect.</p>
+          <p v-if="updateStatus?.revision">Current build <code>{{ updateStatus.revision.slice(0, 12) }}</code></p>
+          <p role="status" aria-live="polite">{{ updateMessage }}</p>
+        </template>
+        <template v-else-if="editor.action === 'revokeBrowser'">
+          <p>Revoke access for "{{ editor.session.label || 'Web Console' }}"? This browser will need to sync or pair again to access the devices it shares with this console.</p>
+          <p class="session-peer-meta font-mono">Active {{ formatSessionTime(editor.session.lastActiveAt) }} · {{ editor.session.deviceIds?.length || 1 }} device(s)</p>
+        </template>
+        <p v-else>Unbinding "{{ deviceDisplayName(editor.device) }}" will remove its sessions and tasks from this console.</p>
+        <p v-if="error" role="alert" class="device-manager-error">{{ error }}</p>
+        <div class="device-editor-actions">
+          <button type="button" class="device-manager-action" :disabled="saving" @click="close">{{ editor.action === 'update' ? 'Close' : 'Cancel' }}</button>
+          <button
+            type="submit"
+            class="device-manager-action"
+            :class="{ danger: editor.action === 'unbind' || editor.action === 'revokeBrowser' }"
+            :disabled="saving || (editor.action === 'update' && !canUpdate)"
+          >
+            {{ editorSubmitLabels[editor.action] }}
+          </button>
+        </div>
+      </form>
+      <div v-else class="sheet-options-list">
+        <div v-for="device in agentAuth.devices" :key="device.deviceId" class="device-option">
+          <button
+            type="button"
+            class="sheet-option-item"
+            :aria-pressed="device.deviceId === agentAuth.selectedDeviceId"
+            @click="emit('select', device.deviceId)"
+          >
+            <span class="opt-info">
+              <span class="opt-label">{{ deviceDisplayName(device) }}</span>
+              <span class="opt-desc">
+                {{ device.online ? 'Online' : 'Offline' }}{{ device.name && device.hostname ? ` · ${device.hostname}` : '' }}
+                <span v-if="device.revision" class="device-rev-tag font-mono"> · {{ device.revision.slice(0, 7) }}</span>
+              </span>
+            </span>
+            <svg v-if="device.deviceId === agentAuth.selectedDeviceId" class="check-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+              <polyline points="20 6 9 17 4 12" />
+            </svg>
+          </button>
+          <div class="device-option-actions">
+            <button
+              type="button"
+              class="device-manager-action"
+              :class="{ 'has-update': device.updateAvailable }"
+              @click="edit({ action: 'update', device })"
+            >
+              <span v-if="device.updateAvailable" class="update-dot" aria-hidden="true"></span>
+              <span>{{ device.updateAvailable ? 'Update Available' : 'Update' }}</span>
+            </button>
+            <button type="button" class="device-manager-action" @click="edit({ action: 'rename', device })">Rename</button>
+            <button type="button" class="device-manager-action danger" @click="edit({ action: 'unbind', device })">Unbind</button>
+          </div>
+        </div>
+
+        <div v-if="alertsSupported" class="authorized-sessions-section">
+          <div class="session-peer-row">
+            <div class="session-peer-info">
+              <div class="session-peer-title">Task Completion Alerts</div>
+              <div class="session-peer-meta">
+                {{ alertsStatusText }}
+              </div>
+            </div>
+            <button
+              type="button"
+              class="device-manager-action"
+              :class="{ 'is-primary': alertsEffectiveOn }"
+              @click="toggleAlerts"
+            >
+              {{ alertsEffectiveOn ? 'On' : 'Enable' }}
+            </button>
+          </div>
+        </div>
+
+        <div class="authorized-sessions-section">
+          <div class="authorized-sessions-head">
+            <span class="authorized-sessions-title">Authorized Browsers ({{ peerSessions.length }})</span>
+            <button type="button" class="btn-sessions-refresh" :disabled="sessionsLoading" @click="loadPeerSessions">
+              {{ sessionsLoading ? 'Loading...' : 'Refresh' }}
+            </button>
+          </div>
+          <div v-if="peerSessions.length === 0 && !sessionsLoading" class="authorized-sessions-empty">
+            No active browser sessions
+          </div>
+          <div v-for="sess in peerSessions" :key="sess.sessionId" class="session-peer-row">
+            <div class="session-peer-info">
+              <div class="session-peer-title">
+                <span>{{ sess.label || 'Web Console' }}</span>
+                <span v-if="sess.current" class="session-current-badge">Current</span>
+              </div>
+              <div class="session-peer-meta font-mono">
+                Active {{ formatSessionTime(sess.lastActiveAt) }} · {{ sess.deviceIds?.length || 1 }} device(s)
+              </div>
+            </div>
+            <button
+              v-if="!sess.current"
+              type="button"
+              class="device-manager-action danger"
+              :disabled="sessionsLoading || !sess.sessionId"
+              @click="edit({ action: 'revokeBrowser', session: sess })"
+            >Revoke</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import {
+  getAgentPairSessions,
+  getAgentUpdateStatus,
+  requestAgentUpdate,
+  revokeAgentPair,
+  startAgentPairSync,
+  type AgentUpdateStatus,
+  type PairedDeviceInfo,
+  type PairedSessionSummary,
+  type PairSyncStartResponse
+} from '@agent/api/agent'
+import { deviceDisplayName, useAgentAuthStore } from '@agent/stores/agentAuth'
+import { toast } from '@agent/utils/toast'
+import {
+  canUseBrowserNotifications,
+  getNotificationPermission,
+  setTaskAlertsEnabled,
+  taskAlertsEnabled
+} from '@agent/utils/notifications'
+
+const emit = defineEmits<{
+  close: []
+  pair: []
+  select: [deviceId: string]
+}>()
+
+const agentAuth = useAgentAuthStore()
+const heading = ref<HTMLHeadingElement>()
+const nameInput = ref<HTMLInputElement>()
+const editorTitles = { rename: 'Rename Device', unbind: 'Unbind Device', update: 'Update Agent', sync: 'Sync to New Browser', revokeBrowser: 'Revoke Browser Access' }
+const editorSubmitLabels = { rename: 'Save', unbind: 'Unbind', update: 'Update & Restart', revokeBrowser: 'Revoke' }
+type DeviceEditor =
+  | { action: 'rename' | 'unbind' | 'update'; device: PairedDeviceInfo }
+  | { action: 'revokeBrowser'; session: PairedSessionSummary }
+const editor = ref<DeviceEditor | { action: 'sync' }>()
+const name = ref('')
+const saving = ref(false)
+const error = ref('')
+let editTrigger: HTMLElement | null = null
+const updateStatus = ref<AgentUpdateStatus>()
+const syncInfo = ref<PairSyncStartResponse | null>(null)
+const syncLoading = ref(false)
+const peerSessions = ref<PairedSessionSummary[]>([])
+const sessionsLoading = ref(false)
+const nowSec = ref(Math.floor(Date.now() / 1000))
+let syncClock: number | null = null
+const alertsSupported = canUseBrowserNotifications()
+const alertPermission = ref(getNotificationPermission())
+const alertsEffectiveOn = computed(() => alertsSupported && taskAlertsEnabled.value && alertPermission.value === 'granted')
+const alertsStatusText = computed(() => {
+  if (!alertsSupported) return 'Not supported in this browser'
+  if (alertPermission.value === 'denied') return 'Blocked in browser site settings'
+  if (alertsEffectiveOn.value) return 'Notify when background tasks finish or fail'
+  return 'Notify on task completion while tab is in background'
+})
+async function toggleAlerts() {
+  const next = !alertsEffectiveOn.value
+  const res = await setTaskAlertsEnabled(next)
+  alertPermission.value = res.permission
+  if (res.ok) {
+    toast.success(next ? 'Completion alerts enabled' : 'Completion alerts disabled')
+  } else if (res.permission === 'denied') {
+    toast.warning('Notifications blocked by browser settings')
+  } else if (res.permission === 'unsupported') {
+    toast.warning('Browser notifications are not supported here')
+  }
+}
+const syncRemainingText = computed(() => {
+  if (!syncInfo.value?.expiresAt) return ''
+  const left = Math.max(0, syncInfo.value.expiresAt - nowSec.value)
+  return left > 0 ? `expires in ${left}s` : 'expired'
+})
+const updateInProgress = computed(() => ['queued', 'updating', 'restarting'].includes(updateStatus.value?.status || ''))
+const canUpdate = computed(() => Boolean(
+  updateStatus.value?.online && updateStatus.value.supported && !updateInProgress.value &&
+  updateStatus.value.status !== 'up_to_date'
+))
+const updateMessage = computed(() => {
+  const status = updateStatus.value
+  switch (status?.status) {
+    case 'queued': return 'Queued, waiting for device pickup.'
+    case 'updating': return 'Downloading and verifying update on device.'
+    case 'restarting': return 'Installed, waiting for restarted agent to come online.'
+    case 'succeeded': return `Updated to ${status.targetRevision?.slice(0, 12) || 'new build'} and back online.`
+    case 'failed': return status.error || 'Update did not complete. Please try again.'
+    case 'up_to_date': return 'Already running the published build.'
+  }
+  if (!status) return 'Loading device version...'
+  if (!status.online) return 'Device offline. Update when online.'
+  if (!status.supported) return 'Run `gov agent update` on this machine first to enable remote updates.'
+  return 'Confirm to update to the latest published build.'
+})
+
+onMounted(() => {
+  heading.value?.focus()
+  alertPermission.value = getNotificationPermission()
+  void loadPeerSessions()
+})
+
+async function loadPeerSessions() {
+  sessionsLoading.value = true
+  try {
+    const res = await getAgentPairSessions()
+    peerSessions.value = Array.isArray(res?.sessions) ? res.sessions : []
+  } catch {
+  } finally {
+    sessionsLoading.value = false
+  }
+}
+
+async function revokePeerSession(sess: PairedSessionSummary) {
+  const res = await revokeAgentPair({ sessionId: sess.sessionId })
+  if (Array.isArray(res?.sessions)) {
+    peerSessions.value = res.sessions
+  } else {
+    peerSessions.value = peerSessions.value.filter(s => s.sessionId !== sess.sessionId)
+  }
+  toast.success(`Revoked "${sess.label || 'Web Console'}"`)
+}
+
+function formatSessionTime(unixSec?: number): string {
+  if (!unixSec) return '-'
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - unixSec)
+  if (diff < 60) return 'just now'
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`
+  return `${Math.floor(diff / 86400)}d ago`
+}
+
+watch(editor, (item, _, onCleanup) => {
+  updateStatus.value = undefined
+  if (item?.action !== 'update') return
+  const targetDeviceId = item.device.deviceId
+  let closed = false
+  let reading = false
+  async function loadStatus() {
+    if (reading || saving.value) return
+    reading = true
+    try {
+      const result = await getAgentUpdateStatus(targetDeviceId)
+      if (!closed && !saving.value) {
+        if (!updateStatus.value) error.value = ''
+        updateStatus.value = result
+      }
+    } catch (err) {
+      if (!closed && !updateStatus.value) error.value = err instanceof Error ? err.message : 'Failed to load device build'
+    } finally {
+      reading = false
+    }
+  }
+  void loadStatus()
+  const timer = window.setInterval(() => {
+    if (!updateStatus.value || updateInProgress.value) void loadStatus()
+  }, 2000)
+  onCleanup(() => {
+    closed = true
+    window.clearInterval(timer)
+  })
+})
+
+onUnmounted(() => {
+  if (syncClock !== null) {
+    window.clearInterval(syncClock)
+    syncClock = null
+  }
+})
+
+async function generateSyncCode() {
+  syncLoading.value = true
+  error.value = ''
+  try {
+    syncInfo.value = await startAgentPairSync()
+    nowSec.value = Math.floor(Date.now() / 1000)
+    if (syncClock === null) {
+      syncClock = window.setInterval(() => {
+        nowSec.value = Math.floor(Date.now() / 1000)
+      }, 1000)
+    }
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : 'Failed to generate sync code'
+  } finally {
+    syncLoading.value = false
+  }
+}
+
+async function openSync() {
+  editTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  editor.value = { action: 'sync' }
+  await nextTick()
+  heading.value?.focus()
+  await generateSyncCode()
+}
+
+function copyText(text: string, okMsg: string) {
+  navigator.clipboard?.writeText(text).then(() => {
+    toast.success(okMsg)
+  }).catch(() => {
+    toast.error('Copy failed. Please select and copy manually.')
+  })
+}
+
+async function edit(item: DeviceEditor) {
+  editTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  editor.value = item
+  name.value = item.action === 'rename' ? item.device.name || '' : ''
+  error.value = ''
+  await nextTick()
+  if (item.action === 'rename') nameInput.value?.focus()
+  else heading.value?.focus()
+}
+
+async function close() {
+  if (saving.value) return
+  if (!editor.value) {
+    emit('close')
+    return
+  }
+  editor.value = undefined
+  syncInfo.value = null
+  if (syncClock !== null) {
+    window.clearInterval(syncClock)
+    syncClock = null
+  }
+  await nextTick()
+  if (editTrigger?.isConnected) editTrigger.focus()
+  else heading.value?.focus()
+}
+
+async function submit() {
+  const item = editor.value
+  if (!item || item.action === 'sync' || saving.value) return
+  const { action } = item
+  if (action === 'update' && !canUpdate.value) return
+  const cleanName = name.value.trim()
+  if (action === 'rename' && Array.from(cleanName).length > 40) {
+    error.value = 'Device name must be 40 characters or fewer'
+    return
+  }
+  saving.value = true
+  error.value = ''
+  try {
+    if (action === 'update') {
+      updateStatus.value = await requestAgentUpdate(item.device.deviceId)
+      return
+    }
+    if (action === 'revokeBrowser') await revokePeerSession(item.session)
+    else if (action === 'rename') await agentAuth.renameDevice(item.device.deviceId, cleanName)
+    else await agentAuth.revokeDevice(item.device.deviceId)
+    editor.value = undefined
+    await nextTick()
+    heading.value?.focus()
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : action === 'revokeBrowser' ? 'Failed to revoke session' : 'Device action failed'
+  } finally {
+    saving.value = false
+  }
+}
+</script>
