@@ -96,6 +96,21 @@ You can set a global default in `~/.airhelm/config.yaml` (`approval_mode`) or to
 
 ---
 
+## Local Source Plugins (`~/.airhelm/plugins/`)
+
+Connect any issue tracker, alert inbox, or team chat (GitHub Issues, Linear, Jira, Sentry, or private internal tools) **without modifying the relay server or exposing private tokens to the cloud**.
+
+Drop a `plugin.yaml` + executable script into `~/.airhelm/plugins/<id>/`:
+
+```bash
+mkdir -p ~/.airhelm/plugins
+cp -r examples/plugins/github-issues ~/.airhelm/plugins/github-issues
+```
+
+Your local daemon discovers plugins automatically and surfaces them in the Web/mobile **Sources** drawer so you can pull items and dispatch them straight to any coding agent. See [docs/plugins.md](docs/plugins.md) for the full plugin contract.
+
+---
+
 ## Quick Start (One Command)
 
 ### Install & Launch (`airhelm up`)

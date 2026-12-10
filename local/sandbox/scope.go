@@ -25,10 +25,6 @@ var sensitiveEnvPrefixes = []string{
 	"AIRHELM_TOKEN=",
 	"AIRHELM_PROD_DATA_TOKEN=",
 	"AIRHELM_CREDS_DIR=",
-	"ZENTAO_PASSWORD_HASH=",
-	"ZENTAO_SID=",
-	"FEISHU_APP_SECRET=",
-	"FEISHU_TOKEN=",
 	"GITLAB_TOKEN=",
 	"GLAB_TOKEN=",
 	"GH_TOKEN=",
@@ -53,17 +49,17 @@ func ResolvePolicy(task *model.Task, nativeContinuation bool) Policy {
 
 	allowed := []string{"relay"}
 	hasRepo := strings.TrimSpace(task.RepoPath) != "" || strings.TrimSpace(task.RepoName) != ""
-	combinedText := strings.ToLower(task.Title + "\n" + task.RawContent + "\n" + task.CurrentPrompt)
+	srcType := strings.ToLower(strings.TrimSpace(task.SourceType))
 
 	if nativeContinuation {
-		// 原生会话续聊：允许常用工具，但仍严格隔离 prod 权限和禁止无人值守自动合并 MR
-		allowed = []string{"relay", "zentao", "feishu", "gitlab"}
-	} else {
-		if task.SourceType == "zentao" || task.BugID > 0 || strings.Contains(combinedText, "zentao") || strings.Contains(combinedText, "禅道") || strings.Contains(combinedText, "bug") {
-			allowed = append(allowed, "zentao")
+		// 原生会话续聊：允许常规受控工具，但仍严格隔离 prod 权限和禁止无人值守自动合并 MR
+		allowed = []string{"relay", "gitlab"}
+		if srcType != "" && srcType != "chat" && !slices.Contains(allowed, srcType) {
+			allowed = append(allowed, srcType)
 		}
-		if task.SourceType == "feishu" || strings.Contains(combinedText, "feishu") || strings.Contains(combinedText, "飞书") || strings.Contains(combinedText, "docx") || strings.Contains(combinedText, "wiki") {
-			allowed = append(allowed, "feishu")
+	} else {
+		if srcType != "" && srcType != "chat" && !slices.Contains(allowed, srcType) {
+			allowed = append(allowed, srcType)
 		}
 		if hasRepo {
 			allowed = append(allowed, "gitlab")
@@ -107,29 +103,26 @@ func PrepareScopedCredsDir(home, taskID string, policy Policy) (string, func(), 
 		writeScopedJSON(filepath.Join(scopedDir, "relay.json"), relayCopy)
 	}
 
-	// 2. ZenTao 凭据：仅当任务允许 zentao 时注入，且不透传明文/哈希密码（保留会话 SID 即可）
-	if slices.Contains(policy.AllowedMCPs, "zentao") && len(all.Zentao) > 0 {
-		ztCopy := make(map[string]any, len(all.Zentao))
-		for k, v := range all.Zentao {
+	// 2. 插件/外部 Provider 凭据：仅注入当前任务作用域允许的 provider，且剥离明文密码/高敏 Secret
+	for providerName, data := range all.Providers {
+		if !slices.Contains(policy.AllowedMCPs, providerName) || len(data) == 0 {
+			continue
+		}
+		copyObj := make(map[string]any, len(data))
+		hasToken, _ := data["tenantAccessToken"].(string)
+		if strings.TrimSpace(hasToken) == "" {
+			hasToken, _ = data["accessToken"].(string)
+		}
+		for k, v := range data {
 			if k == "password" || k == "passwordHash" {
 				continue
 			}
-			ztCopy[k] = v
-		}
-		writeScopedJSON(filepath.Join(scopedDir, "zentao.json"), ztCopy)
-	}
-
-	// 3. Feishu 凭据：仅当任务允许 feishu 时注入，优先只给活跃 tenantAccessToken，避免暴露 appSecret
-	if slices.Contains(policy.AllowedMCPs, "feishu") && len(all.Feishu) > 0 {
-		fsCopy := make(map[string]any, len(all.Feishu))
-		hasToken, _ := all.Feishu["tenantAccessToken"].(string)
-		for k, v := range all.Feishu {
-			if k == "appSecret" && strings.TrimSpace(hasToken) != "" {
+			if (k == "appSecret" || k == "clientSecret") && strings.TrimSpace(hasToken) != "" {
 				continue
 			}
-			fsCopy[k] = v
+			copyObj[k] = v
 		}
-		writeScopedJSON(filepath.Join(scopedDir, "feishu.json"), fsCopy)
+		writeScopedJSON(filepath.Join(scopedDir, providerName+".json"), copyObj)
 	}
 
 	cleanup := func() {

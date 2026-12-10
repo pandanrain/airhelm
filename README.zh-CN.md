@@ -94,6 +94,19 @@ https://github.com/user-attachments/assets/c6cd5a76-5ef3-4184-b602-6e39d590deae
 
 ---
 
+## 本地数据源插件（`~/.airhelm/plugins/`）
+
+Airhelm 核心保持完全中立，不硬编码任何特定公司的缺陷库或 IM 工具。通过本地插件目录，你可以在**不部署中心中继、凭据全程不离开本机**的前提下，接入 GitHub Issues、Linear、Jira 或公司内部工具：
+
+```bash
+mkdir -p ~/.airhelm/plugins
+cp -r examples/plugins/github-issues ~/.airhelm/plugins/github-issues
+```
+
+本地守护进程会自动发现 `~/.airhelm/plugins/*/plugin.yaml` 并在 Web/手机端顶栏呈现 **Sources 抽屉**，支持一键拉取清单、展开详情并直接带入 Agent 发单框。完整开发协议见 [docs/plugins.md](docs/plugins.md)。
+
+---
+
 ## 快速开始（一条命令启动）
 
 ### 安装并启动（`airhelm up`）

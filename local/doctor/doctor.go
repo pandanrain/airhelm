@@ -20,6 +20,7 @@ import (
 	"github.com/pandanrain/airhelm/local/daemonipc"
 	"github.com/pandanrain/airhelm/local/deepseekclient"
 	"github.com/pandanrain/airhelm/local/paths"
+	"github.com/pandanrain/airhelm/local/plugins"
 	"github.com/pandanrain/airhelm/proto"
 
 	"gopkg.in/yaml.v3"
@@ -62,21 +63,19 @@ type DoctorReport = proto.DoctorReport
 
 // UnifiedAuthData 全局统一授权凭据
 type UnifiedAuthData struct {
-	Version   int            `json:"version"`
-	UpdatedAt string         `json:"updatedAt"`
-	Relay     map[string]any `json:"relay"`
-	Zentao    map[string]any `json:"zentao"`
-	Feishu    map[string]any `json:"feishu"`
+	Version   int                       `json:"version"`
+	UpdatedAt string                    `json:"updatedAt"`
+	Relay     map[string]any            `json:"relay"`
+	Providers map[string]map[string]any `json:"providers,omitempty"`
 }
 
 // LoadAndMigrateUnifiedAuth 从隔离凭据目录 ~/.airhelm/creds/<provider>.json 加载凭据
 func LoadAndMigrateUnifiedAuth(home string) (UnifiedAuthData, string) {
 	all := creds.LoadAll(home)
 	return UnifiedAuthData{
-		Version: 1,
-		Relay:   all.Relay,
-		Zentao:  all.Zentao,
-		Feishu:  all.Feishu,
+		Version:   1,
+		Relay:     all.Relay,
+		Providers: all.Providers,
 	}, creds.Dir(home)
 }
 
@@ -250,26 +249,15 @@ func RunDoctor(appVersion string) *DoctorReport {
 		fmt.Fprintf(&rawBuf, "  - 设备配对凭据: ⚠️ 尚未绑定中继设备，请执行 `airhelm pair --server <url>`\n")
 	}
 
-	// 禅道凭据 (可选)
-	if auth.Zentao != nil && auth.Zentao["account"] != nil && auth.Zentao["account"] != "" {
+	// 可选插件凭据 (~/.airhelm/creds/<provider>.json)
+	for name := range auth.Providers {
 		cat1.Items = append(cat1.Items, CheckItem{
-			Key:     "auth_zentao",
-			Title:   "禅道敏捷系统",
+			Key:     "auth_" + name,
+			Title:   fmt.Sprintf("插件凭据 (%s)", name),
 			Status:  StatusOk,
-			Message: fmt.Sprintf("凭据就绪 (账号: %v)", auth.Zentao["account"]),
+			Message: "凭据就绪",
 		})
-		fmt.Fprintf(&rawBuf, "  - 禅道敏捷系统: ✓ 凭据就绪 (账号: %v)\n", auth.Zentao["account"])
-	}
-
-	// 飞书凭据 (可选)
-	if auth.Feishu != nil && auth.Feishu["appId"] != nil && auth.Feishu["appId"] != "" {
-		cat1.Items = append(cat1.Items, CheckItem{
-			Key:     "auth_feishu",
-			Title:   "飞书开放平台",
-			Status:  StatusOk,
-			Message: fmt.Sprintf("凭据就绪 (应用: %v)", auth.Feishu["appId"]),
-		})
-		fmt.Fprintf(&rawBuf, "  - 飞书开放平台: ✓ 凭据就绪 (自建应用: %v)\n", auth.Feishu["appId"])
+		fmt.Fprintf(&rawBuf, "  - 插件凭据 (%s): ✓ 就绪\n", name)
 	}
 
 	// GitLab 权限检测
@@ -313,35 +301,27 @@ func RunDoctor(appVersion string) *DoctorReport {
 	}
 	fmt.Fprintf(&rawBuf, "\n🔌 [2/4] 受控 MCP 协议与 IDE 配置 (自适应):\n")
 
-	// 检查受控核心 MCP 脚本是否存在于 ~/.airhelm/mcp/
-	mcpDir := paths.MCPDir(home)
-	mcpScripts := []string{"relay_mcp.mjs", "zentao_mcp.mjs", "feishu_mcp.mjs", "gitlab_mcp.mjs", "code_mcp.mjs"}
-	readyScriptCount := 0
-	for _, s := range mcpScripts {
-		if _, err := os.Stat(filepath.Join(mcpDir, s)); err == nil {
-			readyScriptCount++
+	// 检查本地数据源插件 (~/.airhelm/plugins/*/plugin.yaml)
+	if installedPlugins := plugins.NewManager(home, "").DiscoverManifests(); len(installedPlugins) > 0 {
+		names := make([]string, 0, len(installedPlugins))
+		for _, p := range installedPlugins {
+			names = append(names, p.ID)
 		}
-	}
-
-	if readyScriptCount == len(mcpScripts) {
 		cat2.Items = append(cat2.Items, CheckItem{
-			Key:     "mcp_scripts",
-			Title:   "核心 MCP 脚本",
+			Key:     "source_plugins",
+			Title:   "本地数据源插件",
 			Status:  StatusOk,
-			Message: fmt.Sprintf("%d/%d 个协议脚本就绪 (~/.airhelm/mcp/*.mjs)", readyScriptCount, len(mcpScripts)),
+			Message: fmt.Sprintf("已加载 %d 个插件: %s", len(installedPlugins), strings.Join(names, ", ")),
 		})
-		fmt.Fprintf(&rawBuf, "  - 核心协议脚本: ✓ %d/%d 个核心 MCP 脚本就绪 (~/.airhelm/mcp/*.mjs)\n", readyScriptCount, len(mcpScripts))
+		fmt.Fprintf(&rawBuf, "  - 本地数据源插件: ✓ 已加载 %d 个 (%s)\n", len(installedPlugins), strings.Join(names, ", "))
 	} else {
 		cat2.Items = append(cat2.Items, CheckItem{
-			Key:     "mcp_scripts",
-			Title:   "核心 MCP 脚本",
-			Status:  StatusWarn,
-			Message: fmt.Sprintf("%d/%d 缺失核心脚本，请执行 gov mcp update", readyScriptCount, len(mcpScripts)),
-			Action:  "gov mcp update",
+			Key:     "source_plugins",
+			Title:   "本地数据源插件",
+			Status:  StatusInfo,
+			Message: "未安装可选插件 (可在 ~/.airhelm/plugins/ 添加)",
 		})
-		cat2.Status = StatusWarn
-		hasWarn = true
-		fmt.Fprintf(&rawBuf, "  - 核心协议脚本: ⚠️ %d/%d 个就绪，执行 `gov mcp update` 补齐\n", readyScriptCount, len(mcpScripts))
+		fmt.Fprintf(&rawBuf, "  - 本地数据源插件: ℹ️ 未安装可选插件 (~/.airhelm/plugins/)\n")
 	}
 
 	// 动态检测本机已安装的 IDE 并检查其 MCP 注入状态
@@ -378,11 +358,10 @@ func RunDoctor(appVersion string) *DoctorReport {
 			cat2.Items = append(cat2.Items, CheckItem{
 				Key:     "ide_antigravity",
 				Title:   "Antigravity",
-				Status:  StatusWarn,
-				Message: "已安装但未注入 MCP，请执行 gov mcp install",
-				Action:  "gov mcp install",
+				Status:  StatusInfo,
+				Message: "已安装（未检测到自定义 MCP 配置）",
 			})
-			fmt.Fprintf(&rawBuf, "  - Antigravity:  ⚠️ 已安装但未注入 MCP 配置 (执行 `gov mcp install` 自动注入)\n")
+			fmt.Fprintf(&rawBuf, "  - Antigravity:  ℹ️ 已安装（未检测到自定义 MCP 配置）\n")
 		}
 	}
 
@@ -408,11 +387,10 @@ func RunDoctor(appVersion string) *DoctorReport {
 			cat2.Items = append(cat2.Items, CheckItem{
 				Key:     "ide_cursor",
 				Title:   "Cursor",
-				Status:  StatusWarn,
-				Message: "已安装但未注入 MCP，请执行 gov mcp install",
-				Action:  "gov mcp install",
+				Status:  StatusInfo,
+				Message: "已安装（未检测到自定义 MCP 配置）",
 			})
-			fmt.Fprintf(&rawBuf, "  - Cursor:       ⚠️ 已安装但未注入 MCP 配置 (执行 `gov mcp install` 自动注入)\n")
+			fmt.Fprintf(&rawBuf, "  - Cursor:       ℹ️ 已安装（未检测到自定义 MCP 配置）\n")
 		}
 	}
 

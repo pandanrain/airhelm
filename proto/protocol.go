@@ -81,11 +81,12 @@ type HeartbeatRequest struct {
 	Timestamp        int64               `json:"timestamp"`
 	Tasks            []*Task             `json:"tasks"`
 	CompletedActions []ActionACK         `json:"completedActions,omitempty"`
-	AvailableRepos   []string            `json:"availableRepos,omitempty"`
-	RepoDetails      []RepoSummary       `json:"repoDetails,omitempty"`
-	ZentaoBugs       []ZentaoBugItem     `json:"zentaoBugs,omitempty"`
-	FeishuMentions   []FeishuMentionItem `json:"feishuMentions,omitempty"`
-	Engines          []EngineInfo        `json:"engines,omitempty"`
+	AvailableRepos   []string                      `json:"availableRepos,omitempty"`
+	RepoDetails      []RepoSummary                 `json:"repoDetails,omitempty"`
+	SourcePlugins    []SourcePluginDescriptor      `json:"sourcePlugins,omitempty"`
+	SourceItems      map[string][]SourceItem       `json:"sourceItems,omitempty"`
+	SourceResults    []SourceQueryResult           `json:"sourceResults,omitempty"`
+	Engines          []EngineInfo                  `json:"engines,omitempty"`
 	DoctorReport     *DoctorReport       `json:"doctorReport,omitempty"`
 }
 

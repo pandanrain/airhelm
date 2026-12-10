@@ -12,9 +12,28 @@ import (
 	"github.com/pandanrain/airhelm/proto"
 )
 
-const defaultZentaoBugDays = 7
+func (s *Server) resolveSourceTargetDevice(sess *SessionRecord, requestedDeviceID string) (string, bool) {
+	reqDev := strings.TrimSpace(requestedDeviceID)
+	b := s.broker
+	b.mu.RLock()
+	defer b.mu.RUnlock()
 
-func (s *Server) HandleGetZentaoBugs(w http.ResponseWriter, r *http.Request) {
+	if reqDev != "" && sess.OwnsDevice(reqDev) {
+		online, _, _ := b.deviceStatusLocked(reqDev)
+		return reqDev, online
+	}
+	for _, devID := range sess.DeviceIDs {
+		if online, _, _ := b.deviceStatusLocked(devID); online {
+			return devID, true
+		}
+	}
+	if len(sess.DeviceIDs) > 0 {
+		return sess.DeviceIDs[0], false
+	}
+	return "", false
+}
+
+func (s *Server) HandleGetSourcePlugins(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -24,122 +43,66 @@ func (s *Server) HandleGetZentaoBugs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	isRefresh := r.URL.Query().Get("refresh") == "1"
-	days := parseZentaoDaysParam(r.URL.Query().Get("days"))
-
+	targetDevice, online := s.resolveSourceTargetDevice(sess, r.URL.Query().Get("deviceId"))
 	b := s.broker
 	b.mu.RLock()
-	targetDevice := ""
-	var cachedBugs []proto.ZentaoBugItem
-	for _, devID := range sess.DeviceIDs {
-		if lastTime, ok := b.lastHeartbeat[devID]; ok && time.Since(lastTime) < 35*time.Second {
-			targetDevice = devID
-			cachedBugs = b.clientZentaoBugs[devID]
-			break
-		}
+	var plugins []proto.SourcePluginDescriptor
+	if targetDevice != "" {
+		plugins = append([]proto.SourcePluginDescriptor(nil), b.clientSourcePlugins[targetDevice]...)
 	}
 	b.mu.RUnlock()
 
-	if isRefresh || len(cachedBugs) == 0 {
-		if s.cfg.SourceProvider != nil {
-			if freshBugs, err := s.cfg.SourceProvider.FetchAssignedZentaoBugs(); err == nil {
-				cachedBugs = freshBugs
-				if targetDevice != "" {
-					b.mu.Lock()
-					b.clientZentaoBugs[targetDevice] = freshBugs
-					b.mu.Unlock()
-				}
-			}
-		}
-		if targetDevice != "" {
-			b.mu.Lock()
-			refreshCmd := &proto.ActionCommand{
-				ID:        fmt.Sprintf("act-refresh-zt-%d", time.Now().UnixNano()),
-				Action:    "refresh_zentao",
-				Status:    "pending",
-				CreatedAt: time.Now(),
-			}
-			b.pendingActions[targetDevice] = append(b.pendingActions[targetDevice], refreshCmd)
-			b.NotifyDeviceAction(targetDevice)
-			b.mu.Unlock()
-		}
-	}
-
-	if targetDevice == "" && len(cachedBugs) == 0 {
-		writeSuccess(w, map[string]any{
-			"bugs":       []proto.ZentaoBugItem{},
-			"count":      0,
-			"totalCount": 0,
-			"days":       days,
-			"source":     "client_cache",
-			"message":    "当前已绑定设备未上报禅道待办缺陷",
-		})
-		return
-	}
-
-	filteredBugs := filterZentaoBugsByDays(cachedBugs, days, time.Now())
-	if filteredBugs == nil {
-		filteredBugs = []proto.ZentaoBugItem{}
+	if plugins == nil {
+		plugins = []proto.SourcePluginDescriptor{}
 	}
 	writeSuccess(w, map[string]any{
-		"bugs":       filteredBugs,
-		"count":      len(filteredBugs),
-		"totalCount": len(cachedBugs),
-		"days":       days,
-		"source":     "client_cache",
+		"deviceId": targetDevice,
+		"online":   online,
+		"plugins":  plugins,
 	})
 }
 
-func parseZentaoDaysParam(raw string) int {
-	val := strings.TrimSpace(strings.ToLower(raw))
-	if val == "" {
-		return defaultZentaoBugDays
+func (s *Server) dispatchSourceRequest(r *http.Request, targetDevice, action string, payload map[string]any, timeout time.Duration) (proto.SourceQueryResult, bool) {
+	reqID := fmt.Sprintf("src-%d", time.Now().UnixNano())
+	payload["requestId"] = reqID
+
+	waiter := make(chan proto.SourceQueryResult, 1)
+	cmd := &proto.ActionCommand{
+		ID:        reqID,
+		Action:    action,
+		Payload:   payload,
+		Status:    "pending",
+		CreatedAt: time.Now(),
 	}
-	if val == "all" || val == "0" {
-		return 0
+
+	b := s.broker
+	b.mu.Lock()
+	b.sourceWaiters[reqID] = waiter
+	b.pendingActions[targetDevice] = append(b.pendingActions[targetDevice], cmd)
+	b.actionHistory[cmd.ID] = cmd
+	b.mu.Unlock()
+	b.NotifyDeviceAction(targetDevice)
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case res := <-waiter:
+		return res, true
+	case <-timer.C:
+		b.mu.Lock()
+		delete(b.sourceWaiters, reqID)
+		b.mu.Unlock()
+		return proto.SourceQueryResult{}, false
+	case <-r.Context().Done():
+		b.mu.Lock()
+		delete(b.sourceWaiters, reqID)
+		b.mu.Unlock()
+		return proto.SourceQueryResult{}, false
 	}
-	n, err := strconv.Atoi(val)
-	if err != nil || n < 0 {
-		return defaultZentaoBugDays
-	}
-	return n
 }
 
-func parseZentaoAssignedTime(raw string) (time.Time, bool) {
-	s := strings.TrimSpace(raw)
-	if s == "" || strings.HasPrefix(s, "0000-00-00") {
-		return time.Time{}, false
-	}
-	layouts := []string{
-		time.RFC3339,
-		"2006-01-02 15:04:05",
-		"2006-01-02 15:04",
-		"2006-01-02",
-	}
-	for _, layout := range layouts {
-		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
-			return t, true
-		}
-	}
-	return time.Time{}, false
-}
-
-func filterZentaoBugsByDays(bugs []proto.ZentaoBugItem, days int, now time.Time) []proto.ZentaoBugItem {
-	if days <= 0 || len(bugs) == 0 {
-		return bugs
-	}
-	cutoff := now.Add(-time.Duration(days) * 24 * time.Hour)
-	filtered := make([]proto.ZentaoBugItem, 0, len(bugs))
-	for _, bug := range bugs {
-		t, ok := parseZentaoAssignedTime(bug.AssignedDate)
-		if !ok || !t.Before(cutoff) {
-			filtered = append(filtered, bug)
-		}
-	}
-	return filtered
-}
-
-func (s *Server) HandleGetZentaoBugDetail(w http.ResponseWriter, r *http.Request) {
+func (s *Server) HandleGetSourceItems(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -148,111 +111,117 @@ func (s *Server) HandleGetZentaoBugDetail(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	idStr := r.URL.Query().Get("id")
-	bugID, err := strconv.Atoi(idStr)
-	if err != nil || bugID <= 0 {
-		writeError(w, http.StatusBadRequest, "无效的 bug id")
+
+	pluginID := strings.TrimSpace(r.URL.Query().Get("pluginId"))
+	if pluginID == "" {
+		writeError(w, http.StatusBadRequest, "missing pluginId")
+		return
+	}
+	query := strings.TrimSpace(r.URL.Query().Get("query"))
+	isRefresh := r.URL.Query().Get("refresh") == "1"
+	limit := 20
+	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
+		if n, err := strconv.Atoi(rawLimit); err == nil && n > 0 && n <= 100 {
+			limit = n
+		}
+	}
+
+	targetDevice, online := s.resolveSourceTargetDevice(sess, r.URL.Query().Get("deviceId"))
+	if targetDevice == "" {
+		writeSuccess(w, map[string]any{"pluginId": pluginID, "items": []proto.SourceItem{}, "online": false})
 		return
 	}
 
-	s.broker.mu.RLock()
-	for _, devID := range sess.DeviceIDs {
-		for _, bug := range s.broker.clientZentaoBugs[devID] {
-			if bug.ID == bugID {
-				s.broker.mu.RUnlock()
-				writeSuccess(w, bug)
+	b := s.broker
+	b.mu.RLock()
+	var cached []proto.SourceItem
+	if byPlugin := b.clientSourceItems[targetDevice]; byPlugin != nil {
+		cached = append([]proto.SourceItem(nil), byPlugin[pluginID]...)
+	}
+	b.mu.RUnlock()
+
+	if online && (isRefresh || query != "" || len(cached) == 0) {
+		res, got := s.dispatchSourceRequest(r, targetDevice, "refresh_source", map[string]any{
+			"pluginId": pluginID,
+			"query":    query,
+			"limit":    limit,
+		}, 12*time.Second)
+		if got {
+			if res.Error != "" {
+				writeError(w, http.StatusBadGateway, res.Error)
 				return
 			}
-		}
-	}
-	s.broker.mu.RUnlock()
-
-	if s.cfg.SourceProvider != nil {
-		bug, err := s.cfg.SourceProvider.FetchZentaoBugDetail(bugID)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		writeSuccess(w, bug)
-		return
-	}
-	writeError(w, http.StatusNotFound, "未在已绑定设备缓存中找到该 Bug 详情")
-}
-
-func (s *Server) HandleGetFeishuMessages(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-	sess, ok := s.requireSession(w, r)
-	if !ok {
-		return
-	}
-
-	chatID := strings.TrimSpace(r.URL.Query().Get("chat_id"))
-	targetUser := strings.TrimSpace(r.URL.Query().Get("user"))
-	limit := 5
-	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 {
-		limit = l
-	}
-
-	var providerErr error
-	if s.cfg.SourceProvider != nil {
-		topics, chatName, allowedChats, err := s.cfg.SourceProvider.FetchFeishuTopics(chatID, limit, targetUser)
-		if err == nil {
-			if topics == nil {
-				topics = []proto.FeishuIssueTopic{}
-			}
-			msgs := make([]proto.FeishuMentionItem, 0, len(topics))
-			for _, t := range topics {
-				msgs = append(msgs, proto.FeishuMentionItem{
-					MessageID:   t.AnchorMsgID,
-					ChatID:      t.ChatID,
-					SenderName:  t.SenderName,
-					SenderID:    t.SenderID,
-					CreateTime:  t.CreateTime,
-					Content:     t.Summary,
-					MsgType:     "topic",
-					Mentions:    t.Mentions,
-					Attachments: t.Attachments,
-				})
+			items := res.Items
+			if items == nil {
+				items = []proto.SourceItem{}
 			}
 			writeSuccess(w, map[string]any{
-				"topics":       topics,
-				"messages":     msgs,
-				"chatId":       chatID,
-				"chatName":     chatName,
-				"allowedChats": allowedChats,
-				"targetUser":   targetUser,
+				"deviceId": targetDevice,
+				"pluginId": pluginID,
+				"query":    query,
+				"items":    items,
+				"online":   true,
 			})
 			return
 		}
-		providerErr = err
 	}
 
-	s.broker.mu.RLock()
-	msgs := make([]proto.FeishuMentionItem, 0)
-	for _, devID := range sess.DeviceIDs {
-		for _, item := range s.broker.clientFeishuMentions[devID] {
-			if chatID == "" || item.ChatID == chatID {
-				msgs = append(msgs, item)
-			}
-		}
-	}
-	s.broker.mu.RUnlock()
-	if len(msgs) == 0 && providerErr != nil {
-		writeError(w, http.StatusInternalServerError, providerErr.Error())
-		return
-	}
-	if limit > 0 && len(msgs) > limit {
-		msgs = msgs[:limit]
+	if cached == nil {
+		cached = []proto.SourceItem{}
 	}
 	writeSuccess(w, map[string]any{
-		"topics":       []proto.FeishuIssueTopic{},
-		"messages":     msgs,
-		"chatId":       chatID,
-		"allowedChats": []string{},
-		"targetUser":   targetUser,
+		"deviceId": targetDevice,
+		"pluginId": pluginID,
+		"query":    query,
+		"items":    cached,
+		"online":   online,
+		"cached":   true,
+	})
+}
+
+func (s *Server) HandleGetSourceDetail(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	sess, ok := s.requireSession(w, r)
+	if !ok {
+		return
+	}
+
+	pluginID := strings.TrimSpace(r.URL.Query().Get("pluginId"))
+	itemID := strings.TrimSpace(r.URL.Query().Get("id"))
+	if pluginID == "" || itemID == "" {
+		writeError(w, http.StatusBadRequest, "missing pluginId or id")
+		return
+	}
+
+	targetDevice, online := s.resolveSourceTargetDevice(sess, r.URL.Query().Get("deviceId"))
+	if targetDevice == "" || !online {
+		writeError(w, http.StatusServiceUnavailable, "target device is offline")
+		return
+	}
+
+	res, got := s.dispatchSourceRequest(r, targetDevice, "fetch_source_detail", map[string]any{
+		"pluginId": pluginID,
+		"id":       itemID,
+	}, 12*time.Second)
+	if !got {
+		writeError(w, http.StatusGatewayTimeout, "timed out waiting for source plugin detail")
+		return
+	}
+	if res.Error != "" {
+		writeError(w, http.StatusBadGateway, res.Error)
+		return
+	}
+	if res.Item == nil {
+		writeError(w, http.StatusNotFound, "source item not found")
+		return
+	}
+	writeSuccess(w, map[string]any{
+		"deviceId": targetDevice,
+		"pluginId": pluginID,
+		"item":     res.Item,
 	})
 }
 
@@ -338,9 +307,9 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/agent/tasks/delete", s.HandleDeleteTask)
 	mux.HandleFunc("/api/agent/projects", s.HandleProjects)
 	mux.HandleFunc("/api/agent/engines", s.HandleGetEngines)
-	mux.HandleFunc("/api/agent/sources/zentao/bugs", s.HandleGetZentaoBugs)
-	mux.HandleFunc("/api/agent/sources/zentao/bug", s.HandleGetZentaoBugDetail)
-	mux.HandleFunc("/api/agent/sources/feishu/messages", s.HandleGetFeishuMessages)
+	mux.HandleFunc("/api/agent/sources/plugins", s.HandleGetSourcePlugins)
+	mux.HandleFunc("/api/agent/sources/items", s.HandleGetSourceItems)
+	mux.HandleFunc("/api/agent/sources/detail", s.HandleGetSourceDetail)
 	mux.HandleFunc("/api/agent/doctor", s.HandleGetDoctor)
 	mux.HandleFunc("/api/agent/doctor/refresh", s.HandlePostDoctorRefresh)
 	mux.HandleFunc("/api/agent/assets/presign", s.HandlePostAssetPresign)

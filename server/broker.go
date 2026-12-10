@@ -79,10 +79,11 @@ type Broker struct {
 	clientHostname       map[string]string                       // deviceId -> hostname
 	clientRepos          map[string][]string                     // deviceId -> available repos
 	clientRepoDetails    map[string]map[string]proto.RepoSummary // deviceId -> repoName -> summary
-	clientEngines        map[string][]proto.EngineInfo           // deviceId -> engines
-	clientZentaoBugs     map[string][]proto.ZentaoBugItem        // deviceId -> bugs
-	clientFeishuMentions map[string][]proto.FeishuMentionItem    // deviceId -> messages
-	clientDoctor         map[string]*proto.DoctorReport          // deviceId -> doctor report
+	clientEngines       map[string][]proto.EngineInfo                  // deviceId -> engines
+	clientSourcePlugins map[string][]proto.SourcePluginDescriptor      // deviceId -> installed source plugins
+	clientSourceItems   map[string]map[string][]proto.SourceItem       // deviceId -> pluginId -> items
+	sourceWaiters       map[string]chan proto.SourceQueryResult        // requestId -> waiter channel
+	clientDoctor        map[string]*proto.DoctorReport                 // deviceId -> doctor report
 	lastHeartbeat        map[string]time.Time                    // deviceId -> last heartbeat
 	pendingActions       map[string][]*proto.ActionCommand       // deviceId -> pending actions
 	actionHistory        map[string]*proto.ActionCommand         // actionId -> action
@@ -140,10 +141,11 @@ func New(cfg Config) *Server {
 		clientHostname:       make(map[string]string),
 		clientRepos:          make(map[string][]string),
 		clientRepoDetails:    make(map[string]map[string]proto.RepoSummary),
-		clientEngines:        make(map[string][]proto.EngineInfo),
-		clientZentaoBugs:     make(map[string][]proto.ZentaoBugItem),
-		clientFeishuMentions: make(map[string][]proto.FeishuMentionItem),
-		clientDoctor:         make(map[string]*proto.DoctorReport),
+		clientEngines:       make(map[string][]proto.EngineInfo),
+		clientSourcePlugins: make(map[string][]proto.SourcePluginDescriptor),
+		clientSourceItems:   make(map[string]map[string][]proto.SourceItem),
+		sourceWaiters:       make(map[string]chan proto.SourceQueryResult),
+		clientDoctor:        make(map[string]*proto.DoctorReport),
 		lastHeartbeat:        make(map[string]time.Time),
 		pendingActions:       make(map[string][]*proto.ActionCommand),
 		actionHistory:        make(map[string]*proto.ActionCommand),
@@ -492,9 +494,6 @@ func (b *Broker) canSessionAccessAssetLocked(key string, sess *SessionRecord) bo
 	targetTaskID := b.assetTasks[key]
 	b.subscribersMu.RUnlock()
 
-	if strings.Contains(key, "feishu_") || strings.HasPrefix(targetTaskID, "om_") {
-		return true
-	}
 	if targetTaskID == "" {
 		parts := strings.Split(strings.Trim(key, "/"), "/")
 		if len(parts) >= 2 {
@@ -549,9 +548,6 @@ func (b *Broker) CanDeviceAccessAsset(key, deviceID string) bool {
 	targetTaskID := b.assetTasks[key]
 	b.subscribersMu.RUnlock()
 
-	if strings.Contains(key, "feishu_") || strings.HasPrefix(targetTaskID, "om_") {
-		return true
-	}
 	if targetTaskID != "" && b.GetTaskDevice(targetTaskID) == deviceID {
 		return true
 	}

@@ -14,8 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/pandanrain/airhelm/proto"
 )
 
 var ErrPresignUnsupported = errors.New("presigned upload unsupported by local asset store")
@@ -30,19 +28,11 @@ type AssetStore interface {
 	DeleteTaskAssets(ctx context.Context, taskID string) error
 }
 
-// SourceProvider 为可选的远端数据源回退适配器 (如未注入则仅使用设备心跳上报的数据源)
-type SourceProvider interface {
-	FetchAssignedZentaoBugs() ([]proto.ZentaoBugItem, error)
-	FetchZentaoBugDetail(bugID int) (*proto.ZentaoBugItem, error)
-	FetchFeishuTopics(chatID string, limit int, targetUser string) (topics []proto.FeishuIssueTopic, chatName string, allowedChats []string, err error)
-}
-
 // Config 定义 agentserver 的外部依赖与目录配置
 type Config struct {
-	DataDir        string
-	BinDir         string
-	AssetStore     AssetStore
-	SourceProvider SourceProvider
+	DataDir    string
+	BinDir     string
+	AssetStore AssetStore
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

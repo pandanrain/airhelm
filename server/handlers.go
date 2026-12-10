@@ -809,11 +809,33 @@ func (s *Server) HandleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		}
 		b.clientRepoDetails[deviceID] = rdMap
 	}
-	if req.ZentaoBugs != nil {
-		b.clientZentaoBugs[deviceID] = req.ZentaoBugs
+	if req.SourcePlugins != nil {
+		b.clientSourcePlugins[deviceID] = req.SourcePlugins
 	}
-	if len(req.FeishuMentions) > 0 {
-		b.clientFeishuMentions[deviceID] = req.FeishuMentions
+	if len(req.SourceItems) > 0 {
+		if b.clientSourceItems[deviceID] == nil {
+			b.clientSourceItems[deviceID] = make(map[string][]proto.SourceItem)
+		}
+		for pluginID, items := range req.SourceItems {
+			b.clientSourceItems[deviceID][pluginID] = items
+		}
+	}
+	for _, res := range req.SourceResults {
+		if res.PluginID != "" && len(res.Items) > 0 && res.Error == "" {
+			if b.clientSourceItems[deviceID] == nil {
+				b.clientSourceItems[deviceID] = make(map[string][]proto.SourceItem)
+			}
+			b.clientSourceItems[deviceID][res.PluginID] = res.Items
+		}
+		if res.RequestID != "" {
+			if ch, ok := b.sourceWaiters[res.RequestID]; ok {
+				select {
+				case ch <- res:
+				default:
+				}
+				delete(b.sourceWaiters, res.RequestID)
+			}
+		}
 	}
 	if len(req.Engines) > 0 {
 		b.clientEngines[deviceID] = req.Engines

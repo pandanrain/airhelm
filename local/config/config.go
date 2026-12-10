@@ -31,18 +31,6 @@ type RepoConfig struct {
 	TestCmd    string `yaml:"test_cmd" json:"test_cmd"`
 }
 
-type ZentaoConfig struct {
-	PollEnabled       bool `yaml:"poll_enabled" json:"poll_enabled"`
-	PollIntervalSec   int  `yaml:"poll_interval_sec" json:"poll_interval_sec"`
-	AutoSetInProgress bool `yaml:"auto_set_in_progress" json:"auto_set_in_progress"`
-}
-
-type FeishuConfig struct {
-	Enabled         bool     `yaml:"enabled" json:"enabled"`
-	AllowedChatIDs  []string `yaml:"allowed_chat_ids" json:"allowed_chat_ids"`
-	TriggerKeywords []string `yaml:"trigger_keywords" json:"trigger_keywords"`
-}
-
 type RemoteControlConfig struct {
 	ServerURL          string `yaml:"server_url" json:"server_url"`
 	SyncIntervalSec    int    `yaml:"sync_interval_sec" json:"sync_interval_sec"`
@@ -61,8 +49,6 @@ type AgentConfig struct {
 	HeadlessTimeoutSec   int                   `yaml:"headless_timeout_sec" json:"headless_timeout_sec"`
 	EngineModels         map[string]string     `yaml:"engine_models" json:"engine_models"`
 	EngineBalances       map[string]string     `yaml:"engine_balances" json:"engine_balances"`
-	Zentao               ZentaoConfig          `yaml:"zentao" json:"zentao"`
-	Feishu               FeishuConfig          `yaml:"feishu" json:"feishu"`
 	Repos                map[string]RepoConfig `yaml:"repos" json:"repos"`
 	ProductRepoMap       map[int]string        `yaml:"product_repo_map" json:"product_repo_map"`
 	KeywordRepoMap       map[string]string     `yaml:"keyword_repo_map" json:"keyword_repo_map"`
@@ -103,16 +89,6 @@ func DefaultConfig() *AgentConfig {
 			"claude":      "claude-sonnet-4-6",
 		},
 		EngineBalances: map[string]string{},
-		Zentao: ZentaoConfig{
-			PollEnabled:       false,
-			PollIntervalSec:   120,
-			AutoSetInProgress: true,
-		},
-		Feishu: FeishuConfig{
-			Enabled:         false,
-			AllowedChatIDs:  []string{},
-			TriggerKeywords: []string{},
-		},
 		Repos:          map[string]RepoConfig{},
 		ProductRepoMap: map[int]string{},
 		KeywordRepoMap: map[string]string{},

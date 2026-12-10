@@ -16,16 +16,13 @@ import (
 
 const (
 	ProviderRelay       = "relay"
-	ProviderZentao      = "zentao"
-	ProviderFeishu      = "feishu"
 	ProviderAgentDevice = "agent-device"
 )
 
 // AllCreds 按 provider 作用域隔离后的全局凭据视图
 type AllCreds struct {
-	Relay  map[string]any
-	Zentao map[string]any
-	Feishu map[string]any
+	Relay     map[string]any
+	Providers map[string]map[string]any
 }
 
 func resolveHome(home string) string {
@@ -97,16 +94,28 @@ func DeleteProvider(home, provider string) error {
 	return err
 }
 
-// LoadAll 加载全部已知 provider 的凭据视图
+// LoadAll 加载全部 provider 的凭据视图（relay + 任意插件凭据 ~/.airhelm/creds/<provider>.json）
 func LoadAll(home string) AllCreds {
 	home = resolveHome(home)
 	relay, _ := readJSONObject(ProviderPath(home, ProviderRelay))
-	zt, _ := readJSONObject(ProviderPath(home, ProviderZentao))
-	fs, _ := readJSONObject(ProviderPath(home, ProviderFeishu))
+	providers := make(map[string]map[string]any)
+	if entries, err := os.ReadDir(Dir(home)); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+				continue
+			}
+			name := strings.TrimSuffix(entry.Name(), ".json")
+			if name == "" || name == ProviderRelay || name == ProviderAgentDevice {
+				continue
+			}
+			if obj, ok := readJSONObject(filepath.Join(Dir(home), entry.Name())); ok {
+				providers[name] = obj
+			}
+		}
+	}
 	return AllCreds{
-		Relay:  relay,
-		Zentao: zt,
-		Feishu: fs,
+		Relay:     relay,
+		Providers: providers,
 	}
 }
 

@@ -392,66 +392,68 @@ export interface EngineInfo {
   scopedQuotaRefresh?: boolean
 }
 
-export interface ZentaoBugItem {
-  id: number
+export interface SourcePluginDescriptor {
+  id: string
+  name: string
+  description?: string
+  icon?: string
+  queryLabel?: string
+  queryPlaceholder?: string
+  supportsQuery?: boolean
+  hasDetail?: boolean
+  promptTemplate?: string
+  defaultLimit?: number
+  itemCount?: number
+}
+
+export interface SourceItem {
+  id: string
   title: string
-  severity: number
-  pri: number
-  status: string
-  openedBy: string
-  assignedDate: string
-  steps: string
-  product?: number
-  productName?: string
+  summary?: string
+  body?: string
+  author?: string
+  severity?: string
+  status?: string
   url?: string
-  files?: string[]
+  tags?: string[]
+  createdAt?: string
+  updatedAt?: string
+  extra?: Record<string, string>
 }
 
-export interface FeishuMentionItem {
-  messageId: string
-  chatId: string
-  senderName: string
-  senderId: string
-  createTime: number
-  content: string
-  msgType: string
-  mentions?: string[]
-  imageKeys?: string[]
-  attachments?: Array<{
-    name: string
-    size?: number
-    type?: string
-    previewUrl?: string
-    key?: string
-    url?: string
-    path?: string
-  }>
-}
-
-export const getAgentZentaoBugs = (
-  refresh = false,
-  days = 7
-): Promise<{ bugs: ZentaoBugItem[]; count: number; totalCount?: number; days?: number; source: string }> =>
-  agentApi.get('/agent/sources/zentao/bugs', {
+export const getAgentSourcePlugins = (
+  deviceId?: string
+): Promise<{ plugins: SourcePluginDescriptor[]; count: number; deviceId?: string }> =>
+  agentApi.get('/agent/sources/plugins', {
     params: {
-      refresh: refresh ? '1' : undefined,
-      days
+      deviceId: deviceId || undefined
     }
   })
 
-export const getAgentZentaoBugDetail = (id: number): Promise<ZentaoBugItem> =>
-  agentApi.get('/agent/sources/zentao/bug', { params: { id } })
-
-export const getAgentFeishuMessages = (
-  chatId?: string,
-  limit = 5,
-  user?: string
-): Promise<{ messages: FeishuMentionItem[]; chatId: string; chatName?: string; allowedChats?: string[]; message?: string; targetUser?: string }> =>
-  agentApi.get('/agent/sources/feishu/messages', {
+export const getAgentSourceItems = (
+  pluginId: string,
+  opts?: { query?: string; limit?: number; refresh?: boolean; deviceId?: string }
+): Promise<{ plugin: SourcePluginDescriptor; items: SourceItem[]; count: number; cached?: boolean }> =>
+  agentApi.get('/agent/sources/items', {
     params: {
-      chat_id: chatId,
-      limit,
-      user: user || undefined
+      plugin: pluginId,
+      query: opts?.query || undefined,
+      limit: opts?.limit || undefined,
+      refresh: opts?.refresh ? '1' : undefined,
+      deviceId: opts?.deviceId || undefined
+    }
+  })
+
+export const getAgentSourceDetail = (
+  pluginId: string,
+  id: string,
+  deviceId?: string
+): Promise<{ plugin: SourcePluginDescriptor; item: SourceItem }> =>
+  agentApi.get('/agent/sources/detail', {
+    params: {
+      plugin: pluginId,
+      id,
+      deviceId: deviceId || undefined
     }
   })
 

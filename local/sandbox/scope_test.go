@@ -15,7 +15,7 @@ func TestResolvePolicy_TestTaskBlocksProdAndMerge(t *testing.T) {
 	task := &model.Task{
 		ID:         "T-101",
 		Env:        "test",
-		SourceType: "feishu",
+		SourceType: "chatops",
 		RepoName:   "backend-api",
 		RepoPath:   "/tmp/backend-api",
 		Title:      "排查测试环境充值回调",
@@ -25,11 +25,11 @@ func TestResolvePolicy_TestTaskBlocksProdAndMerge(t *testing.T) {
 	if p.AllowProdRead {
 		t.Fatal("test task must not allow prod read")
 	}
-	if !slices.Contains(p.AllowedMCPs, "relay") || !slices.Contains(p.AllowedMCPs, "feishu") || !slices.Contains(p.AllowedMCPs, "gitlab") {
+	if !slices.Contains(p.AllowedMCPs, "relay") || !slices.Contains(p.AllowedMCPs, "chatops") || !slices.Contains(p.AllowedMCPs, "gitlab") {
 		t.Fatalf("unexpected allowed MCPs: %v", p.AllowedMCPs)
 	}
-	if slices.Contains(p.AllowedMCPs, "zentao") {
-		t.Fatalf("zentao should not be enabled for pure feishu task: %v", p.AllowedMCPs)
+	if slices.Contains(p.AllowedMCPs, "tracker") {
+		t.Fatalf("tracker should not be enabled for pure chatops task: %v", p.AllowedMCPs)
 	}
 	if !slices.Contains(p.BlockedTools, "merge_merge_request") {
 		t.Fatalf("merge_merge_request must be blocked: %v", p.BlockedTools)
@@ -40,7 +40,7 @@ func TestResolvePolicy_ProdTaskBlocksProtocolSend(t *testing.T) {
 	task := &model.Task{
 		ID:         "T-102",
 		Env:        "prod",
-		SourceType: "zentao",
+		SourceType: "tracker",
 		BugID:      1042,
 		Title:      "线上问题排查",
 	}
@@ -61,21 +61,21 @@ func TestPrepareScopedCredsDirAndBuildChildEnv(t *testing.T) {
 		"token":         "session-tok",
 		"prodDataToken": "prod-secret-tok",
 	})
-	_ = creds.WriteProvider(home, creds.ProviderZentao, map[string]any{
+	_ = creds.WriteProvider(home, "tracker", map[string]any{
 		"account":      "alice",
 		"passwordHash": "md5secret",
-		"zentaosid":    "sid-ok",
+		"sessionId":    "sid-ok",
 	})
-	_ = creds.WriteProvider(home, creds.ProviderFeishu, map[string]any{
+	_ = creds.WriteProvider(home, "chatops", map[string]any{
 		"appId":             "cli_1",
-		"appSecret":         "fs-secret",
-		"tenantAccessToken": "fs-tok",
+		"appSecret":         "secret-1",
+		"tenantAccessToken": "tok-1",
 	})
 
 	task := &model.Task{
 		ID:         "T-103",
 		Env:        "test",
-		SourceType: "zentao",
+		SourceType: "tracker",
 		BugID:      42,
 		RepoPath:   "/tmp/repo",
 	}
@@ -94,27 +94,27 @@ func TestPrepareScopedCredsDirAndBuildChildEnv(t *testing.T) {
 		t.Fatal("test task scoped relay.json must strip prodDataToken")
 	}
 
-	ztData, err := os.ReadFile(filepath.Join(scopedDir, "zentao.json"))
+	trData, err := os.ReadFile(filepath.Join(scopedDir, "tracker.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(ztData), "passwordHash") || !strings.Contains(string(ztData), "sid-ok") {
-		t.Fatalf("zentao.json should strip passwordHash and keep zentaosid, got: %s", string(ztData))
+	if strings.Contains(string(trData), "passwordHash") || !strings.Contains(string(trData), "sid-ok") {
+		t.Fatalf("tracker.json should strip passwordHash and keep sessionId, got: %s", string(trData))
 	}
 
-	if _, err := os.Stat(filepath.Join(scopedDir, "feishu.json")); !os.IsNotExist(err) {
-		t.Fatal("feishu.json should not be provisioned when feishu is out of task scope")
+	if _, err := os.Stat(filepath.Join(scopedDir, "chatops.json")); !os.IsNotExist(err) {
+		t.Fatal("chatops.json should not be provisioned when chatops is out of task scope")
 	}
 
 	env := BuildChildEnv([]string{
 		"PATH=/usr/bin",
 		"AIRHELM_TOKEN=raw-secret",
 		"AIRHELM_PROD_DATA_TOKEN=raw-prod",
-		"FEISHU_APP_SECRET=raw-fs",
+		"GITHUB_TOKEN=raw-gh",
 	}, scopedDir, p)
 
 	joined := strings.Join(env, "\n")
-	if strings.Contains(joined, "raw-secret") || strings.Contains(joined, "raw-prod") || strings.Contains(joined, "raw-fs") {
+	if strings.Contains(joined, "raw-secret") || strings.Contains(joined, "raw-prod") || strings.Contains(joined, "raw-gh") {
 		t.Fatalf("sensitive env vars leaked into child env:\n%s", joined)
 	}
 	if !strings.Contains(joined, "AIRHELM_CREDS_DIR="+scopedDir) || !strings.Contains(joined, "AIRHELM_ALLOW_PROD_READ=0") {

@@ -2,7 +2,7 @@ package model
 
 import "github.com/pandanrain/airhelm/proto"
 
-// ExtractSmartTitle 从用户输入或飞书/禅道提示词中智能提炼高辨识度的问题标题
+// ExtractSmartTitle 从用户输入或插件提示词中智能提炼高辨识度的问题标题
 func ExtractSmartTitle(input string) string {
 	return proto.ExtractSmartTitle(input)
 }
@@ -23,9 +23,9 @@ type ActionSummary = proto.ActionSummary
 type ActionCommand = proto.ActionCommand
 type ActionACK = proto.ActionACK
 type ApprovalRequest = proto.ApprovalRequest
-type ZentaoBugItem = proto.ZentaoBugItem
-type FeishuMentionItem = proto.FeishuMentionItem
-type FeishuIssueTopic = proto.FeishuIssueTopic
+type SourcePluginDescriptor = proto.SourcePluginDescriptor
+type SourceItem = proto.SourceItem
+type SourceQueryResult = proto.SourceQueryResult
 
 const (
 	StatusCreated     = proto.StatusCreated

@@ -138,12 +138,8 @@
   box-shadow: 0 0 0 1.5px #ffffff;
 }
 
-.nav-badge.is-feishu {
-  background: #4f46e5;
-}
-
-.nav-badge.is-zentao {
-  background: #d97706;
+.nav-badge.is-source {
+  background: #2563eb;
 }
 
 /* 2. 状态指示横条 (Pills) */

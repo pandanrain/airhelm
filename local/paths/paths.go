@@ -47,6 +47,11 @@ func MCPDir(home string) string {
 	return filepath.Join(RootDir(home), "mcp")
 }
 
+// PluginsDir 返回本地数据源插件存放目录 ~/.airhelm/plugins
+func PluginsDir(home string) string {
+	return filepath.Join(RootDir(home), "plugins")
+}
+
 // StateDir 返回 Agent 持久化状态目录 ~/.airhelm/state
 func StateDir(home string) string {
 	return filepath.Join(RootDir(home), "state")

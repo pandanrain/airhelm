@@ -33,6 +33,7 @@ import (
 	"github.com/pandanrain/airhelm/local/paths"
 	"github.com/pandanrain/airhelm/local/hubclient"
 	"github.com/pandanrain/airhelm/local/ingress"
+	"github.com/pandanrain/airhelm/local/plugins"
 	"github.com/pandanrain/airhelm/local/model"
 	"github.com/pandanrain/airhelm/local/orch"
 	"github.com/pandanrain/airhelm/local/safego"
@@ -170,11 +171,12 @@ type BrokerClient struct {
 	heartbeatMu  sync.Mutex
 	lastMRChecks map[string]time.Time
 
-	// 研发线索源 (禅道/飞书) 轻量级缓存
-	sourcesMu       sync.Mutex
-	lastSourcesPoll time.Time
-	cachedBugs      []model.ZentaoBugItem
-	cachedMentions  []model.FeishuMentionItem
+	// 本地数据源插件 (~/.airhelm/plugins) 轻量级缓存与实时响应
+	sourcesMu            sync.Mutex
+	lastPluginsScan      time.Time
+	cachedSourcePlugins  []model.SourcePluginDescriptor
+	cachedSourceItems    map[string][]model.SourceItem
+	pendingSourceResults []model.SourceQueryResult
 
 	// 本地健康体检 (airhelm doctor) 缓存
 	doctorMu        sync.RWMutex
@@ -925,36 +927,22 @@ func (c *BrokerClient) SendHeartbeatOnce() ([]*model.ActionCommand, error) {
 	}
 	c.hasRunningNativeTask = hasRunningNative
 
-	// 定期 (每 60 秒) 仅在对应线索源已启用时缓存同步禅道 Bug 列表与飞书线索
+	// 定期 (每 30 秒) 扫描 ~/.airhelm/plugins 下的本地数据源插件描述
 	c.sourcesMu.Lock()
-	if (c.cfg.Zentao.PollEnabled || (c.cfg.Feishu.Enabled && len(c.cfg.Feishu.AllowedChatIDs) > 0)) &&
-		(time.Since(c.lastSourcesPoll) > 60*time.Second || c.lastSourcesPoll.IsZero()) {
-		c.lastSourcesPoll = time.Now()
-		zentaoEnabled := c.cfg.Zentao.PollEnabled
-		feishuEnabled := c.cfg.Feishu.Enabled && len(c.cfg.Feishu.AllowedChatIDs) > 0
-		var feishuChatID string
-		if feishuEnabled {
-			feishuChatID = c.cfg.Feishu.AllowedChatIDs[0]
-		}
-		safego.Go(func() {
-			if zentaoEnabled {
-				if bugs, err := ingress.FetchAssignedZentaoBugs(); err == nil {
-					c.sourcesMu.Lock()
-					c.cachedBugs = bugs
-					c.sourcesMu.Unlock()
-				}
-			}
-			if feishuEnabled && feishuChatID != "" {
-				if msgs, err := ingress.FetchFeishuMessages(feishuChatID, 5, "", false); err == nil {
-					c.sourcesMu.Lock()
-					c.cachedMentions = msgs
-					c.sourcesMu.Unlock()
-				}
-			}
-		})
+	if time.Since(c.lastPluginsScan) > 30*time.Second || c.lastPluginsScan.IsZero() {
+		c.lastPluginsScan = time.Now()
+		c.cachedSourcePlugins = plugins.NewManager("", c.cfg.WorkspaceRoot).DiscoverDescriptors()
 	}
-	bugsSnapshot := c.cachedBugs
-	mentionsSnapshot := c.cachedMentions
+	sourcePluginsSnapshot := append([]model.SourcePluginDescriptor(nil), c.cachedSourcePlugins...)
+	var sourceItemsSnapshot map[string][]model.SourceItem
+	if len(c.cachedSourceItems) > 0 {
+		sourceItemsSnapshot = make(map[string][]model.SourceItem, len(c.cachedSourceItems))
+		for k, v := range c.cachedSourceItems {
+			sourceItemsSnapshot[k] = append([]model.SourceItem(nil), v...)
+		}
+	}
+	sourceResultsSnapshot := append([]model.SourceQueryResult(nil), c.pendingSourceResults...)
+	c.pendingSourceResults = nil
 	c.sourcesMu.Unlock()
 
 	availRepos := c.cfg.DiscoverAllRepos()
@@ -963,17 +951,15 @@ func (c *BrokerClient) SendHeartbeatOnce() ([]*model.ActionCommand, error) {
 	doctorRep := c.GetOrRefreshDoctor(false)
 
 	metaBytes, _ := json.Marshal(struct {
-		AvailableRepos []string                 `json:"availableRepos,omitempty"`
-		RepoDetails    []config.RepoSummary     `json:"repoDetails,omitempty"`
-		ZentaoBugs     []model.ZentaoBugItem    `json:"zentaoBugs,omitempty"`
-		FeishuMentions []model.FeishuMentionItem `json:"feishuMentions,omitempty"`
-		Engines        []config.EngineInfo      `json:"engines,omitempty"`
-		DoctorReport   *doctor.DoctorReport     `json:"doctorReport,omitempty"`
+		AvailableRepos []string                       `json:"availableRepos,omitempty"`
+		RepoDetails    []config.RepoSummary           `json:"repoDetails,omitempty"`
+		SourcePlugins  []model.SourcePluginDescriptor `json:"sourcePlugins,omitempty"`
+		Engines        []config.EngineInfo            `json:"engines,omitempty"`
+		DoctorReport   *doctor.DoctorReport           `json:"doctorReport,omitempty"`
 	}{
 		AvailableRepos: availRepos,
 		RepoDetails:    repoDetails,
-		ZentaoBugs:     bugsSnapshot,
-		FeishuMentions: mentionsSnapshot,
+		SourcePlugins:  sourcePluginsSnapshot,
 		Engines:        engines,
 		DoctorReport:   doctorRep,
 	})
@@ -990,12 +976,13 @@ func (c *BrokerClient) SendHeartbeatOnce() ([]*model.ActionCommand, error) {
 		Timestamp:        time.Now().Unix(),
 		Tasks:            sanitizedTasks,
 		CompletedActions: pendingACKs,
+		SourceResults:    sourceResultsSnapshot,
 	}
 	if sendMeta {
 		reqBody.AvailableRepos = availRepos
 		reqBody.RepoDetails = repoDetails
-		reqBody.ZentaoBugs = bugsSnapshot
-		reqBody.FeishuMentions = mentionsSnapshot
+		reqBody.SourcePlugins = sourcePluginsSnapshot
+		reqBody.SourceItems = sourceItemsSnapshot
 		reqBody.Engines = engines
 		reqBody.DoctorReport = doctorRep
 	}
@@ -1367,17 +1354,47 @@ func (c *BrokerClient) executeActionAsync(act *model.ActionCommand) {
 		return
 	}
 
-	if act.Action == "refresh_zentao" || act.Action == "refresh_sources" {
-		c.sourcesMu.Lock()
-		c.lastSourcesPoll = time.Time{}
-		c.sourcesMu.Unlock()
+	if act.Action == "refresh_source" || act.Action == "fetch_source_detail" {
+		reqID, _ := act.Payload["requestId"].(string)
+		pluginID, _ := act.Payload["pluginId"].(string)
+		query, _ := act.Payload["query"].(string)
+		itemID, _ := act.Payload["id"].(string)
+		limit := 20
+		if f, ok := act.Payload["limit"].(float64); ok && int(f) > 0 {
+			limit = int(f)
+		}
+		actionType := act.Action
 		safego.Go(func() {
-			if bugs, err := ingress.FetchAssignedZentaoBugs(); err == nil {
-				c.sourcesMu.Lock()
-				c.cachedBugs = bugs
-				c.sourcesMu.Unlock()
-				c.TriggerFastSync()
+			mgr := plugins.NewManager("", c.cfg.WorkspaceRoot)
+			res := model.SourceQueryResult{
+				RequestID: reqID,
+				PluginID:  pluginID,
 			}
+			if actionType == "fetch_source_detail" {
+				item, err := mgr.GetDetail(context.Background(), pluginID, itemID)
+				if err != nil {
+					res.Error = err.Error()
+				} else {
+					res.Item = item
+				}
+			} else {
+				items, err := mgr.ListItems(context.Background(), pluginID, query, limit)
+				if err != nil {
+					res.Error = err.Error()
+				} else {
+					res.Items = items
+					c.sourcesMu.Lock()
+					if c.cachedSourceItems == nil {
+						c.cachedSourceItems = make(map[string][]model.SourceItem)
+					}
+					c.cachedSourceItems[pluginID] = items
+					c.sourcesMu.Unlock()
+				}
+			}
+			c.sourcesMu.Lock()
+			c.pendingSourceResults = append(c.pendingSourceResults, res)
+			c.sourcesMu.Unlock()
+			c.TriggerFastSync()
 		})
 		c.recordACK(act.ID, "", act.Action, "ACKED", "")
 		return

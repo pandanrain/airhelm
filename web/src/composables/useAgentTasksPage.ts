@@ -7,17 +7,15 @@ import {
   postAgentProject,
   postAgentTaskAction,
   deleteAgentTask,
-  getAgentZentaoBugs,
-  getAgentZentaoBugDetail,
-  getAgentFeishuMessages,
+  getAgentSourcePlugins,
   postAgentAssetPresign,
   uploadAgentAsset,
   type EngineInfo,
   type AgentTask,
   type PairedDeviceInfo,
   type DiscoveredRepo,
-  type ZentaoBugItem,
-  type FeishuMentionItem
+  type SourcePluginDescriptor,
+  type SourceItem
 } from '@agent/api/agent'
 import { useAgentAuthStore } from '@agent/stores/agentAuth'
 import {
@@ -42,12 +40,6 @@ import {
   TASK_UPDATED_EVENT,
   TASK_DELETED_EVENT
 } from '@agent/utils/tasksCache'
-
-export interface FeishuChatHistoryItem {
-  chatId: string
-  chatName: string
-  lastUsed: number
-}
 
 export interface AttachedFile {
   id?: string
@@ -416,288 +408,41 @@ const allRepos = computed(() => {
   return Array.from(s).filter(repo => !hiddenProjects.value.includes(repo))
 })
 
-// ==================== 禅道待办缺陷 (ZenTao Bugs) ====================
-const showZentaoDrawer = ref(false)
-const isLoadingZentao = ref(false)
-const zentaoBugs = ref<ZentaoBugItem[]>([])
-const selectedBug = ref<ZentaoBugItem | null>(null)
+// ==================== 本地数据源插件 (Local Source Plugins) ====================
+const showSourceDrawer = ref(false)
+const activeSourcePluginId = ref('')
+const sourcePlugins = ref<SourcePluginDescriptor[]>([])
 
-async function fetchZentaoBugs(refresh = false) {
-  if (!agentAuth.authenticated) {
-    zentaoBugs.value = []
+async function fetchSourcePlugins() {
+  if (!agentAuth.authenticated || !selectedDeviceId.value) {
+    sourcePlugins.value = []
     return
   }
-  isLoadingZentao.value = true
   try {
-    const res = await getAgentZentaoBugs(refresh, 7)
-    if (res && Array.isArray(res.bugs)) {
-      zentaoBugs.value = res.bugs
-    } else {
-      zentaoBugs.value = []
-    }
-  } catch (err: any) {
-    zentaoBugs.value = []
-    if (refresh) {
-      toast.error(err?.response?.data?.message || err?.message || '拉取禅道缺陷失败')
-    }
-  } finally {
-    isLoadingZentao.value = false
-  }
-}
-
-function openZentaoDrawer() {
-  showZentaoDrawer.value = true
-  if (zentaoBugs.value.length === 0) {
-    fetchZentaoBugs(false)
-  }
-}
-
-function selectBugForView(bug: ZentaoBugItem) {
-  if (selectedBug.value?.id === bug.id) {
-    selectedBug.value = null
-  } else {
-    selectedBug.value = bug
-  }
-}
-
-function formatBugSeverity(sev: number): string {
-  switch (sev) {
-    case 1: return '🔴 致命'
-    case 2: return '🟠 严重'
-    case 3: return '🟡 一般'
-    case 4: return '⚪ 轻微'
-    default: return `S${sev}`
-  }
-}
-
-function formatRelativeDate(dateStr?: string): string {
-  if (!dateStr) return ''
-  const m = dateStr.match(/^\d{4}-(\d{2}-\d{2}\s+\d{2}:\d{2})/)
-  return m ? m[1] : dateStr
-}
-
-function cleanHtmlToMarkdown(html?: string): string {
-  if (!html) return ''
-  return html
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/p>/gi, '\n')
-    .replace(/<p[^>]*>/gi, '')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&amp;/gi, '&')
-    .replace(/<[^>]+>/gi, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-}
-
-// ==================== 飞书 @我 消息 (Feishu Mentions) ====================
-
-
-const RECENT_FEISHU_CHATS_KEY = 'agent_feishu_recent_chats'
-
-function loadRecentFeishuChats(): FeishuChatHistoryItem[] {
-  try {
-    const raw = localStorage.getItem(RECENT_FEISHU_CHATS_KEY)
-    if (raw) {
-      const list = JSON.parse(raw)
-      if (Array.isArray(list)) return list
-    }
-  } catch {}
-  return []
-}
-
-function saveRecentFeishuChats(list: FeishuChatHistoryItem[]) {
-  try {
-    localStorage.setItem(RECENT_FEISHU_CHATS_KEY, JSON.stringify(list))
-  } catch {}
-}
-
-const showFeishuDrawer = ref(false)
-const isLoadingFeishu = ref(false)
-const feishuChatIdInput = ref(localStorage.getItem('agent_feishu_chat_id') || '')
-const feishuChatInputText = ref(localStorage.getItem('agent_feishu_chat_id') || '')
-const isChatInputFocused = ref(false)
-const feishuAllowedChats = ref<string[]>([])
-const feishuMessages = ref<FeishuMentionItem[]>([])
-
-const recentFeishuChats = ref<FeishuChatHistoryItem[]>(loadRecentFeishuChats())
-const currentFeishuChatName = ref<string>('')
-const showChatDropdown = ref(false)
-
-function formatShortChatId(id: string): string {
-  if (!id) return ''
-  if (id.length <= 14) return id
-  return id.slice(0, 6) + '...' + id.slice(-4)
-}
-
-function copyChatId(id: string) {
-  if (!id) return
-  try {
-    navigator.clipboard.writeText(id)
-    toast.success(`已复制 Chat ID: ${id}`)
+    const res = await getAgentSourcePlugins(selectedDeviceId.value)
+    sourcePlugins.value = Array.isArray(res?.plugins) ? res.plugins : []
   } catch {
-    toast.info(`Chat ID: ${id}`)
+    sourcePlugins.value = []
   }
 }
 
-// 合并历史访问群与后端配置群
-const allAvailableFeishuChats = computed<FeishuChatHistoryItem[]>(() => {
-  const list = [...recentFeishuChats.value]
-  const seen = new Set(list.map(c => c.chatId))
-  for (const cid of feishuAllowedChats.value) {
-    if (cid && !seen.has(cid)) {
-      list.push({
-        chatId: cid,
-        chatName: '配置群聊',
-        lastUsed: 0
-      })
-      seen.add(cid)
-    }
+function openSourceDrawer(pluginId?: string) {
+  if (pluginId) {
+    activeSourcePluginId.value = pluginId
+  } else if (!activeSourcePluginId.value && sourcePlugins.value.length > 0) {
+    activeSourcePluginId.value = sourcePlugins.value[0].id
   }
-  return list
-})
-
-function isAllowedConfigChat(cid: string): boolean {
-  return feishuAllowedChats.value.includes(cid)
+  showSourceDrawer.value = true
 }
 
-function selectHistoryChat(item: FeishuChatHistoryItem) {
-  feishuChatIdInput.value = item.chatId
-  currentFeishuChatName.value = item.chatName || ''
-  feishuChatInputText.value = item.chatName || item.chatId
-  showChatDropdown.value = false
-  fetchFeishuMessages()
-}
-
-function removeChatHistory(chatId: string) {
-  recentFeishuChats.value = recentFeishuChats.value.filter(c => c.chatId !== chatId)
-  saveRecentFeishuChats(recentFeishuChats.value)
-}
-
-// 消息多选状态
-const selectedFeishuMsgIds = ref<string[]>([])
-
-const isAllFeishuSelected = computed(() => {
-  return feishuMessages.value.length > 0 && selectedFeishuMsgIds.value.length === feishuMessages.value.length
-})
-
-function toggleSelectFeishuMsg(msgId: string) {
-  const idx = selectedFeishuMsgIds.value.indexOf(msgId)
-  if (idx !== -1) {
-    selectedFeishuMsgIds.value.splice(idx, 1)
-  } else {
-    selectedFeishuMsgIds.value.push(msgId)
-  }
-}
-
-function toggleSelectAllFeishu() {
-  if (isAllFeishuSelected.value) {
-    selectedFeishuMsgIds.value = []
-  } else {
-    selectedFeishuMsgIds.value = feishuMessages.value.map(m => m.messageId)
-  }
-}
-
-const selectedFeishuMessages = computed(() => {
-  return feishuMessages.value.filter(m => selectedFeishuMsgIds.value.includes(m.messageId))
-})
-
-async function fetchFeishuMessages() {
-  // 解析出待请求的真实 Chat ID
-  let targetChatId = feishuChatInputText.value.trim()
-
-  // 1. 如果输入框为空，尝试使用已保存的 chatId
-  if (!targetChatId) {
-    targetChatId = feishuChatIdInput.value.trim()
-  }
-
-  // 2. 如果输入框当前显示的是群名称（如 "BUG反馈群"），从已知历史列表反查出对应的真实 Chat ID
-  if (!targetChatId.startsWith('oc_')) {
-    const matched = allAvailableFeishuChats.value.find(c => c.chatName && c.chatName === targetChatId)
-    if (matched) {
-      targetChatId = matched.chatId
-    } else if (currentFeishuChatName.value === targetChatId && feishuChatIdInput.value.startsWith('oc_')) {
-      targetChatId = feishuChatIdInput.value
-    } else {
-      const found = recentFeishuChats.value.find(c => c.chatName === targetChatId || c.chatId === targetChatId)
-      if (found) {
-        targetChatId = found.chatId
-      }
-    }
-  }
-
-  if (!targetChatId || !targetChatId.startsWith('oc_')) {
-    toast.warning('请输入有效的群 Chat ID (如 oc_xxx)')
-    return
-  }
-
-  feishuChatIdInput.value = targetChatId
-  localStorage.setItem('agent_feishu_chat_id', targetChatId)
-  isLoadingFeishu.value = true
-  showChatDropdown.value = false
-
-  try {
-    const operator = localStorage.getItem('airhelm_feishu_operator') || ''
-    const res = await getAgentFeishuMessages(targetChatId, 10, operator)
-    if (res) {
-      feishuMessages.value = res.messages || []
-      if (res.allowedChats) {
-        feishuAllowedChats.value = res.allowedChats
-      }
-
-      // 同步更新群名称并把输入框文本同步更新为群名称
-      if (res.chatName) {
-        currentFeishuChatName.value = res.chatName
-        feishuChatInputText.value = res.chatName
-      } else {
-        const found = recentFeishuChats.value.find(c => c.chatId === targetChatId)
-        if (found?.chatName) {
-          currentFeishuChatName.value = found.chatName
-          feishuChatInputText.value = found.chatName
-        } else {
-          feishuChatInputText.value = targetChatId
-        }
-      }
-
-      // 更新历史记录并置顶当前群
-      const existingIdx = recentFeishuChats.value.findIndex(c => c.chatId === targetChatId)
-      const newName = res.chatName || currentFeishuChatName.value || ''
-      if (existingIdx !== -1) {
-        const item = recentFeishuChats.value[existingIdx]
-        item.lastUsed = Date.now()
-        if (newName) item.chatName = newName
-        recentFeishuChats.value.splice(existingIdx, 1)
-        recentFeishuChats.value.unshift(item)
-      } else {
-        recentFeishuChats.value.unshift({
-          chatId: targetChatId,
-          chatName: newName,
-          lastUsed: Date.now()
-        })
-      }
-      if (recentFeishuChats.value.length > 20) {
-        recentFeishuChats.value = recentFeishuChats.value.slice(0, 20)
-      }
-      saveRecentFeishuChats(recentFeishuChats.value)
-
-      // 默认选中第一条最新反馈
-      if (feishuMessages.value.length > 0) {
-        selectedFeishuMsgIds.value = [feishuMessages.value[0].messageId]
-      } else {
-        selectedFeishuMsgIds.value = []
-        if (res.message) {
-          toast.info(res.message)
-        } else if (operator) {
-          toast.info(`群聊最近消息中暂未检测到 @${operator} 的反馈`)
-        }
-      }
-    }
-  } catch (err: any) {
-    toast.error(err?.response?.data?.message || err?.message || '拉取飞书消息失败')
-  } finally {
-    isLoadingFeishu.value = false
-  }
+function applySourceToComposer(payload: { plugin: SourcePluginDescriptor; items: SourceItem[]; prompt: string }) {
+  showSourceDrawer.value = false
+  claimInput.value = payload.prompt
+  nextTick(() => {
+    claimTextareaRef.value?.focus()
+    const inputEl = document.querySelector('.m-codex-input-container')
+    inputEl?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+  })
 }
 
 function hydrateCachedDeviceData(deviceId = selectedDeviceId.value) {
@@ -744,23 +489,23 @@ watch(
   ([sessionId, deviceId], [previousSessionId]) => {
     hydrateCachedDeviceData(deviceId)
     activeProjectFilter.value = ''
-    debugTargetRepo.value = ''
     showRepoPickerSheet.value = false
     showProjectSettingModal.value = false
     showAddProjectModal.value = false
     if (!agentAuth.authenticated) showDevicesSheet.value = false
     if (sessionId !== previousSessionId) {
-      zentaoBugs.value = []
-      feishuMessages.value = []
-      selectedFeishuMsgIds.value = []
-      if (deviceId) void fetchZentaoBugs()
+      sourcePlugins.value = []
+      showSourceDrawer.value = false
     }
     if (deviceId) {
       void hydrateSessionPrefs(sessionId, deviceId, sessionId !== previousSessionId).then((prefs) => {
         if (prefs) applyHydratedPrefs(prefs)
       })
       void fetchTasks()
+      void fetchSourcePlugins()
       void loadEngines()
+    } else {
+      sourcePlugins.value = []
     }
   }
 )
@@ -769,70 +514,6 @@ watch(showDevicesSheet, (open) => {
   if (open) void refreshVisibleState()
 })
 
-function openFeishuDrawer() {
-  showFeishuDrawer.value = true
-  showChatDropdown.value = false
-  const found = recentFeishuChats.value.find(c => c.chatId === feishuChatIdInput.value)
-  if (found?.chatName) {
-    currentFeishuChatName.value = found.chatName
-    feishuChatInputText.value = found.chatName
-  } else {
-    feishuChatInputText.value = feishuChatIdInput.value
-  }
-  if (feishuChatIdInput.value && feishuMessages.value.length === 0) {
-    fetchFeishuMessages()
-  }
-}
-
-function selectFeishuChat(cid: string) {
-  feishuChatIdInput.value = cid
-  const found = recentFeishuChats.value.find(c => c.chatId === cid)
-  if (found?.chatName) {
-    currentFeishuChatName.value = found.chatName
-    feishuChatInputText.value = found.chatName
-  } else {
-    feishuChatInputText.value = cid
-  }
-  fetchFeishuMessages()
-}
-
-function formatMsgTime(ts: number | string): string {
-  if (!ts) return ''
-  let ms = typeof ts === 'string' ? parseInt(ts, 10) : ts
-  if (isNaN(ms) || ms <= 0) return ''
-  if (ms < 10000000000) {
-    ms *= 1000
-  }
-  const d = new Date(ms)
-  const now = new Date()
-  const pad = (n: number) => (n < 10 ? '0' + n : String(n))
-  const hours = pad(d.getHours())
-  const minutes = pad(d.getMinutes())
-
-  const isToday = d.getFullYear() === now.getFullYear() &&
-                  d.getMonth() === now.getMonth() &&
-                  d.getDate() === now.getDate()
-  if (isToday) {
-    return `${hours}:${minutes}`
-  }
-
-  const yesterday = new Date(now)
-  yesterday.setDate(yesterday.getDate() - 1)
-  const isYesterday = d.getFullYear() === yesterday.getFullYear() &&
-                      d.getMonth() === yesterday.getMonth() &&
-                      d.getDate() === yesterday.getDate()
-  if (isYesterday) {
-    return `昨天 ${hours}:${minutes}`
-  }
-
-  if (d.getFullYear() === now.getFullYear()) {
-    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hours}:${minutes}`
-  }
-
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hours}:${minutes}`
-}
-
-// ==================== 排障启动调试调度 (Debug Launch Modal) ====================
 // 图片全屏预览灯箱 (Lightbox)
 const previewImageUrl = ref<string | null>(null)
 const previewImageTitle = ref<string>('')
@@ -848,27 +529,12 @@ function closeImagePreview() {
   previewImageTitle.value = ''
 }
 
-const showDebugModal = ref(false)
 const showRepoPickerSheet = ref(false)
-const isLaunchingDebug = ref(false)
-const debugSourceType = ref<'zentao' | 'feishu'>('zentao')
-const debugContextTitle = ref('')
-const debugTargetRepo = ref('')
-const debugEnv = ref<'test' | 'prod'>('test')
-const debugEngine = ref('antigravity')
-const debugPrompt = ref('')
-const selectedFeishuMsgs = ref<FeishuMentionItem[]>([])
-const debugAttachments = ref<any[]>([])
 
 function getRepoBaseBranch(repo: string): string {
   if (!repo) return 'main'
   const lower = repo.toLowerCase()
   return KNOWN_BASE_BRANCHES[lower] || repoDetails.value[repo]?.baseBranch || 'main'
-}
-
-function selectDebugTargetRepo(repo: string) {
-  debugTargetRepo.value = repo
-  showRepoPickerSheet.value = false
 }
 
 const availableEngines = computed(() =>
@@ -878,172 +544,6 @@ const availableEngines = computed(() =>
     tag: formatModelDisplayName(eng.value, eng.model || eng.models?.[0]?.value, engineOptions.value)
   }))
 )
-
-function formatDebugRepoScope(repo: string): { cleanRepo: string; repoScope: string } {
-  const cleanRepo = (repo && repo !== '未指定仓库') ? repo.trim() : ''
-  return {
-    cleanRepo,
-    repoScope: cleanRepo ? `当前代码仓库 (${cleanRepo})` : '手动选择的目标代码仓库'
-  }
-}
-
-function buildZentaoPrompt(bug: ZentaoBugItem, repo: string, env?: 'test' | 'prod'): string {
-  const bugUrl = bug.url || `#${bug.id}`
-  const envLine = env ? `\n- 运行环境: ${env === 'prod' ? '生产环境 (prod)' : '测试环境 (test)'}` : ''
-  const { cleanRepo, repoScope } = formatDebugRepoScope(repo)
-  const projectLine = cleanRepo ? `\n- 目标项目: ${cleanRepo}` : ''
-
-  return `请协助排查并修复禅道缺陷 Bug #${bug.id}: ${bug.title}${projectLine}${envLine}
-- 缺陷链接: ${bugUrl}
-
-【排查要求】
-请结合${repoScope}，自主读取上述缺陷详情与现场上下文，定位根因并输出修复代码与回归验证方案。`
-}
-
-function buildFeishuPrompt(msgs: FeishuMentionItem[], repo: string): string {
-  if (msgs.length === 0) return ''
-  const { repoScope } = formatDebugRepoScope(repo)
-  if (msgs.length === 1) {
-    const cleanContent = (msgs[0].content || '').trim()
-    return `【反馈内容】
-${cleanContent}
-
-【排查要求】
-请结合${repoScope}，排查并定位问题原因即可，无需提供修复方案。`
-  }
-
-  // 多条消息按时间正序排序 (由早到晚，还原对话时间线)
-  const sorted = [...msgs].sort((a, b) => a.createTime - b.createTime)
-  const lines = sorted.map((m, idx) => {
-    const sender = m.senderName || '用户'
-    const time = formatMsgTime(m.createTime)
-    const content = (m.content || '').trim()
-    return `--- [反馈记录 ${idx + 1}] (${sender} ${time}) ---\n${content}`
-  }).join('\n\n')
-
-  return `【反馈上下文 (共 ${sorted.length} 条相关沟通记录)】
-${lines}
-
-【排查要求】
-上述记录为飞书群内相关的连续反馈与沟通现场，请结合${repoScope}，全面综合排查并定位问题原因即可，无需提供修复方案。`
-}
-
-const claimDraftSource = ref<'zentao' | 'feishu' | null>(null)
-const claimDraftBug = ref<ZentaoBugItem | null>(null)
-const claimDraftFeishuMsgs = ref<FeishuMentionItem[]>([])
-const lastGeneratedClaimPrompt = ref('')
-
-function openDebugFromBug(bug: ZentaoBugItem) {
-  showZentaoDrawer.value = false
-  const targetRepo = (selectedRepo.value && selectedRepo.value !== '未指定仓库') ? selectedRepo.value : ''
-  if (targetRepo) selectedEnv.value = 'prod'
-  debugEnv.value = 'prod'
-
-  // 用户规范：bug 和飞书发起排障默认切到 antigravity 当前主推模型（High 档位）
-  selectedEngine.value = 'antigravity'
-  debugEngine.value = 'antigravity'
-  const defaultAg = buildSelectedModelValue(
-    engineOptions.value,
-    'antigravity',
-    resolveValidModelForEngine(engineOptions.value, 'antigravity', ''),
-    'high'
-  )
-  selectModelForEngine('antigravity', defaultAg.model)
-  localStorage.setItem('airhelm_preferred_engine', 'antigravity')
-  localStorage.setItem('airhelm_preferred_model_antigravity', defaultAg.model)
-  localStorage.setItem('airhelm_model_antigravity', defaultAg.model)
-  if (defaultAg.effort) {
-    localStorage.setItem('airhelm_preferred_effort_antigravity', defaultAg.effort)
-  }
-
-  const generated = buildZentaoPrompt(bug, targetRepo)
-  claimDraftSource.value = 'zentao'
-  claimDraftBug.value = bug
-  lastGeneratedClaimPrompt.value = generated
-  claimInput.value = generated
-  selectedFiles.value = []
-
-  nextTick(() => {
-    claimTextareaRef.value?.focus()
-    const inputEl = document.querySelector('.m-codex-input-container')
-    inputEl?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  })
-}
-
-function openDebugFromSelectedFeishu(passedMsgs?: any[]) {
-  showFeishuDrawer.value = false
-  const msgs = (passedMsgs && passedMsgs.length > 0) ? passedMsgs : selectedFeishuMessages.value
-  if (msgs.length === 0) {
-    toast.warning('请至少勾选一条需要排障的反馈消息')
-    return
-  }
-
-  // 1. 合并所有选中消息的图片附件材料 (去重并带入输入框附件列表)
-  const newFiles: any[] = []
-  const seenAttKeys = new Set<string>()
-  for (const m of msgs) {
-    if (m.attachments) {
-      for (const att of m.attachments) {
-        const key = att.name || att.url || att.previewUrl || ''
-        if (key && !seenAttKeys.has(key)) {
-          seenAttKeys.add(key)
-          newFiles.push({
-            name: att.name || '飞书图片附件',
-            size: att.size || 0,
-            type: att.type || 'image/png',
-            previewUrl: att.previewUrl || att.url || (att.key ? ('/api/agent/assets/view?key=' + encodeURIComponent(att.key)) : ''),
-            url: att.url || att.previewUrl || '',
-            key: att.key || ''
-          })
-        }
-      }
-    }
-  }
-  selectedFiles.value = newFiles
-
-  // 2. 沿用用户当前手动选择的目标仓库（不做猜测覆盖）
-  const targetRepo = (selectedRepo.value && selectedRepo.value !== '未指定仓库') ? selectedRepo.value : ''
-  if (targetRepo) selectedEnv.value = 'prod'
-  debugEnv.value = 'prod'
-
-  // 用户规范：bug 和飞书发起排障默认切到 antigravity 当前主推模型（High 档位）
-  selectedEngine.value = 'antigravity'
-  debugEngine.value = 'antigravity'
-  const defaultAg = buildSelectedModelValue(
-    engineOptions.value,
-    'antigravity',
-    resolveValidModelForEngine(engineOptions.value, 'antigravity', ''),
-    'high'
-  )
-  selectModelForEngine('antigravity', defaultAg.model)
-  localStorage.setItem('airhelm_preferred_engine', 'antigravity')
-  localStorage.setItem('airhelm_preferred_model_antigravity', defaultAg.model)
-  localStorage.setItem('airhelm_model_antigravity', defaultAg.model)
-  if (defaultAg.effort) {
-    localStorage.setItem('airhelm_preferred_effort_antigravity', defaultAg.effort)
-  }
-
-  const generated = buildFeishuPrompt(msgs, targetRepo)
-  claimDraftSource.value = 'feishu'
-  claimDraftFeishuMsgs.value = msgs
-  lastGeneratedClaimPrompt.value = generated
-  claimInput.value = generated
-
-  nextTick(() => {
-    claimTextareaRef.value?.focus()
-    const inputEl = document.querySelector('.m-codex-input-container')
-    inputEl?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  })
-}
-
-// 监听环境和仓库变动，智能同步调整 prompt 头部环境描述与排查要求
-watch([debugEnv, debugTargetRepo], ([newEnv, newRepo]) => {
-  if (debugSourceType.value === 'zentao' && selectedBug.value) {
-    debugPrompt.value = buildZentaoPrompt(selectedBug.value, newRepo, newEnv)
-  } else if (debugSourceType.value === 'feishu' && selectedFeishuMsgs.value.length > 0) {
-    debugPrompt.value = buildFeishuPrompt(selectedFeishuMsgs.value, newRepo)
-  }
-})
 
 function injectOptimisticSession(opts: {
   taskId: string
@@ -1104,76 +604,6 @@ function injectOptimisticSession(opts: {
     } catch {}
   }
   return optTask
-}
-
-async function confirmLaunchDebug() {
-  if (!debugPrompt.value.trim()) {
-    toast.warning('排障指令内容不能为空')
-    return
-  }
-  if (!debugTargetRepo.value) {
-    toast.warning('请选择目标代码仓库')
-    return
-  }
-
-  isLaunchingDebug.value = true
-  try {
-    // 发送时保底：强制将顶栏 platformFilter 设为新任务的引擎平台，确保退回列表时 100% 能在第一行看到新创建的会话
-    const debugTargetPlatform = mapEngineToPlatform(debugEngine.value)
-    if (platformFilter.value !== debugTargetPlatform) {
-      setPlatformFilter(debugTargetPlatform)
-    }
-
-    const chosenModel = getSelectedModelForEngine(debugEngine.value)
-    const attachments = (debugSourceType.value === 'feishu' && debugAttachments.value.length > 0)
-      ? debugAttachments.value
-      : undefined
-    const deviceId = selectedDeviceId.value
-    if (!deviceId) return
-    const res = await postAgentClaim(
-      debugPrompt.value.trim(),
-      debugEngine.value,
-      debugTargetRepo.value,
-      attachments,
-      chosenModel,
-      debugEnv.value,
-      undefined,
-      deviceId
-    )
-    // 移除 toast 提示，直接进入会话详情 (用户要求发起会话不要弹顶部toast)
-    showDebugModal.value = false
-    showZentaoDrawer.value = false
-    showFeishuDrawer.value = false
-
-    if (res.taskId) {
-      injectOptimisticSession({
-        taskId: res.taskId,
-        deviceId: res.deviceId || deviceId,
-        input: debugPrompt.value.trim(),
-        repo: debugTargetRepo.value,
-        env: debugEnv.value,
-        engine: debugEngine.value,
-        model: chosenModel,
-        attachments
-      })
-      router.push({
-        name: 'agent-detail',
-        params: { id: res.taskId },
-        query: { deviceId: res.deviceId || deviceId },
-        state: {
-          taskTitle: debugPrompt.value.trim().slice(0, 30),
-          taskRepo: debugTargetRepo.value,
-          taskEngine: debugEngine.value
-        }
-      })
-    } else {
-      await fetchTasks()
-    }
-  } catch (err: any) {
-    toast.error(err?.response?.data?.message || err?.message || '发起排障失败')
-  } finally {
-    isLaunchingDebug.value = false
-  }
 }
 
 const claimInputRef = ref<HTMLInputElement | null>(null)
@@ -1274,19 +704,6 @@ function cycleApprovalMode() {
   selectedApprovalMode.value = next
   try { localStorage.setItem(preferredApprovalModeKey, next) } catch {}
 }
-
-watch(selectedRepo, (repo) => {
-  if (!claimDraftSource.value || claimInput.value !== lastGeneratedClaimPrompt.value) return
-  let nextPrompt = ''
-  if (claimDraftSource.value === 'zentao' && claimDraftBug.value) {
-    nextPrompt = buildZentaoPrompt(claimDraftBug.value, repo)
-  } else if (claimDraftSource.value === 'feishu' && claimDraftFeishuMsgs.value.length > 0) {
-    nextPrompt = buildFeishuPrompt(claimDraftFeishuMsgs.value, repo)
-  }
-  if (!nextPrompt) return
-  lastGeneratedClaimPrompt.value = nextPrompt
-  claimInput.value = nextPrompt
-})
 
 function setSelectedEnv(env: typeof selectedEnv.value) {
   selectedEnv.value = env
@@ -2717,10 +2134,6 @@ async function handleClaim() {
     const targetTaskId = pendingTaskId.value || undefined
     const res = await postAgentClaim(input, selectedEngine.value, targetRepo || undefined, attachmentsPayload, chosenModel, targetEnv, targetTaskId, deviceId, selectedApprovalMode.value)
     claimInput.value = ''
-    claimDraftSource.value = null
-    claimDraftBug.value = null
-    claimDraftFeishuMsgs.value = []
-    lastGeneratedClaimPrompt.value = ''
     try { localStorage.removeItem(DRAFT_CLAIM_KEY) } catch {}
     selectedFiles.value.forEach(f => {
       if (f.previewUrl?.startsWith('blob:')) {
@@ -2902,7 +2315,7 @@ onMounted(async () => {
 
   if (selectedDeviceId.value && wasInitialized) {
     void fetchTasks()
-    void fetchZentaoBugs()
+    void fetchSourcePlugins()
     void loadEngines()
   }
   connectHomeSse()
@@ -2978,12 +2391,8 @@ onUnmounted(() => {
     claimInput, claimInputRef, claimTextareaRef, isInputFocused, onInputFocus, onInputBlur, handleClaim, submitting,
     selectedRepo, selectedEnv, toggleSelectedEnv, setSelectedEnv, selectedApprovalMode, cycleApprovalMode, selectedFiles, pendingTaskId, fileInputRef, triggerFileInput, onFilesSelected, onClaimPaste, removeFile, retryUploadClaimFile,
     selectedEngine, engineOptions, availableEngines, showEngineSheet, currentEngineLabel, selectEngine, selectModelForEngine, getSelectedModelForEngine, getSortedModels, loadEngines, refreshingEngine, engineStatusMessage,
-    showZentaoDrawer, isLoadingZentao, zentaoBugs, selectedBug, openZentaoDrawer, fetchZentaoBugs, selectBugForView, formatBugSeverity, formatRelativeDate, cleanHtmlToMarkdown, openDebugFromBug,
-    showFeishuDrawer, isLoadingFeishu, feishuMessages, selectedFeishuMsgIds, feishuChatIdInput, feishuChatInputText, isChatInputFocused,
-    openFeishuDrawer, fetchFeishuMessages, formatShortChatId, copyChatId, selectHistoryChat, removeChatHistory, showChatDropdown, allAvailableFeishuChats, isAllowedConfigChat,
-    toggleSelectFeishuMsg, toggleSelectAllFeishu, isAllFeishuSelected, formatMsgTime, openDebugFromSelectedFeishu,
-    showDebugModal, debugSourceType, debugContextTitle, debugTargetRepo, debugEnv, debugEngine, debugPrompt, debugAttachments,
-    confirmLaunchDebug, isLaunchingDebug, showRepoPickerSheet, selectDebugTargetRepo,
+    sourcePlugins, showSourceDrawer, activeSourcePluginId, fetchSourcePlugins, openSourceDrawer, applySourceToComposer,
+    showRepoPickerSheet,
     previewImageUrl, previewImageTitle, openImagePreview, closeImagePreview
   }
 }

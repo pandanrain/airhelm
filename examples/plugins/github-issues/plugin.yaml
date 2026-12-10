@@ -1,0 +1,20 @@
+id: github-issues
+name: GitHub Issues
+description: Pull open issues via local gh CLI and dispatch to your coding agent
+icon: "🐙"
+command:
+  - node
+  - run.mjs
+has_detail: true
+supports_query: true
+query_label: Repository (owner/repo)
+query_placeholder: "owner/repo (optional, defaults to current repo)"
+timeout_sec: 20
+prompt_template: |
+  Investigate and fix GitHub Issue #{{id}}: {{title}}
+  - URL: {{url}}
+  - Author: {{author}}
+
+  {{body}}
+
+  Please locate the root cause in the selected repository, implement a clean fix, and verify with tests.

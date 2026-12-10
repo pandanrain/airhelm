@@ -297,48 +297,6 @@ type ActionACK struct {
 	Timestamp int64  `json:"timestamp"`
 }
 
-type ZentaoBugItem struct {
-	ID           int      `json:"id"`
-	Title        string   `json:"title"`
-	Severity     int      `json:"severity"`
-	Pri          int      `json:"pri"`
-	Status       string   `json:"status"`
-	OpenedBy     string   `json:"openedBy"`
-	AssignedDate string   `json:"assignedDate"`
-	Steps        string   `json:"steps"`
-	Product      int      `json:"product"`
-	ProductName  string   `json:"productName"`
-	URL          string   `json:"url"`
-	Files        []string `json:"files,omitempty"`
-}
-
-type FeishuMentionItem struct {
-	MessageID   string           `json:"messageId"`
-	ChatID      string           `json:"chatId"`
-	SenderName  string           `json:"senderName"`
-	SenderID    string           `json:"senderId"`
-	CreateTime  int64            `json:"createTime"`
-	Content     string           `json:"content"`
-	MsgType     string           `json:"msgType"`
-	Mentions    []string         `json:"mentions,omitempty"`
-	ImageKeys   []string         `json:"imageKeys,omitempty"`
-	Attachments []TaskAttachment `json:"attachments,omitempty"`
-}
-
-type FeishuIssueTopic struct {
-	TopicID      string              `json:"topicId"`
-	AnchorMsgID  string              `json:"anchorMsgId"`
-	ChatID       string              `json:"chatId"`
-	SenderName   string              `json:"senderName"`
-	SenderID     string              `json:"senderId"`
-	CreateTime   int64               `json:"createTime"`
-	Summary      string              `json:"summary"`
-	Mentions     []string            `json:"mentions,omitempty"`
-	Messages     []FeishuMentionItem `json:"messages"`
-	Attachments  []TaskAttachment    `json:"attachments,omitempty"`
-	ContextCount int                 `json:"contextCount"`
-}
-
 func IsNativePromptAction(action string) bool {
 	switch action {
 	case "prompt", "chat", "correct", "steer":

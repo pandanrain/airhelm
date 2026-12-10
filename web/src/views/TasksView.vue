@@ -13,28 +13,28 @@
           </svg>
         </button>
 
-        <!-- 可选外部线索快捷入口 (仅在服务端/设备配置了对应数据源时显示) -->
-        <div v-if="agentAuth.authenticated && (feishuMessages.length > 0 || zentaoBugs.length > 0)" class="navbar-right">
+        <!-- 本地数据源插件入口 (仅当当前设备安装了 ~/.airhelm/plugins/ 插件时显示) -->
+        <div v-if="agentAuth.authenticated && sourcePlugins.length > 0" class="navbar-right">
           <button
-            v-if="feishuMessages.length > 0"
+            v-for="plugin in sourcePlugins.slice(0, 3)"
+            :key="plugin.id"
             type="button"
             class="btn-nav-action"
-            title="查看飞书反馈消息"
-            @click="openFeishuDrawer"
+            :title="plugin.description || plugin.name"
+            @click="openSourceDrawer(plugin.id)"
           >
-            <span class="nav-action-emoji">💬</span>
-            <span v-if="feishuMessages.length > 0" class="nav-badge is-feishu">{{ feishuMessages.length }}</span>
+            <span class="nav-action-emoji">{{ plugin.icon || '🔌' }}</span>
+            <span v-if="plugin.itemCount && plugin.itemCount > 0" class="nav-badge is-source">{{ plugin.itemCount }}</span>
           </button>
-
           <button
-            v-if="zentaoBugs.length > 0"
+            v-if="sourcePlugins.length > 3"
             type="button"
             class="btn-nav-action"
-            title="查看禅道待办 Bug"
-            @click="openZentaoDrawer"
+            title="All Source Plugins"
+            @click="openSourceDrawer()"
           >
-            <span class="nav-action-emoji">🐛</span>
-            <span v-if="zentaoBugs.length > 0" class="nav-badge is-zentao">{{ zentaoBugs.length }}</span>
+            <span class="nav-action-emoji">🔌</span>
+            <span class="nav-badge is-source">{{ sourcePlugins.length }}</span>
           </button>
         </div>
       </div>
@@ -526,17 +526,12 @@
       @select="chooseRepo"
     />
 
-    <ZentaoBugDrawer
-      v-model:visible="showZentaoDrawer"
-      @open-debug="openDebugFromBug"
-      @count-change="(count) => { if (count >= 0) zentaoBugs = new Array(count) }"
-    />
-
-    <FeishuNoticeDrawer
-      v-model:visible="showFeishuDrawer"
-      @open-debug="openDebugFromSelectedFeishu"
-      @preview-image="openImagePreview"
-      @count-change="(count) => { if (count >= 0) feishuMessages = new Array(count) }"
+    <SourceInboxDrawer
+      v-model:visible="showSourceDrawer"
+      :plugins="sourcePlugins"
+      :initial-plugin-id="activeSourcePluginId"
+      :device-id="selectedDeviceId"
+      @dispatch="applySourceToComposer"
     />
 
     <DeviceDoctorDrawer
@@ -692,8 +687,7 @@ defineOptions({ name: 'TasksView' })
 const route = useRoute()
 const router = useRouter()
 
-import ZentaoBugDrawer from '@agent/components/tasks/ZentaoBugDrawer.vue'
-import FeishuNoticeDrawer from '@agent/components/tasks/FeishuNoticeDrawer.vue'
+import SourceInboxDrawer from '@agent/components/tasks/SourceInboxDrawer.vue'
 import DeviceDoctorDrawer from '@agent/components/tasks/DeviceDoctorDrawer.vue'
 import DeviceManagerSheet from '@agent/components/tasks/DeviceManagerSheet.vue'
 import AgentThemeToggle from '@agent/components/common/AgentThemeToggle.vue'
@@ -726,8 +720,7 @@ const {
   claimInput, claimTextareaRef, isInputFocused, handleClaim, submitting,
   selectedRepo, selectedEnv, toggleSelectedEnv, setSelectedEnv, selectedApprovalMode, cycleApprovalMode, selectedFiles, pendingTaskId, removeFile,
   selectedEngine, engineOptions, showEngineSheet, currentEngineLabel, selectEngine, selectModelForEngine, loadEngines, refreshingEngine, engineStatusMessage,
-  showZentaoDrawer, zentaoBugs, openZentaoDrawer, openDebugFromBug,
-  showFeishuDrawer, feishuMessages, openFeishuDrawer, openDebugFromSelectedFeishu,
+  sourcePlugins, showSourceDrawer, activeSourcePluginId, openSourceDrawer, applySourceToComposer,
   showRepoPickerSheet, previewImageUrl, previewImageTitle, openImagePreview, closeImagePreview
 } = useAgentTasksPage()
 
