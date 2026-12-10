@@ -377,20 +377,34 @@ func detectLANIPv4() string {
 	return ""
 }
 
+func runCommandWithTimeout(timeout time.Duration, name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	configureKillableCommand(cmd)
+	return cmd.CombinedOutput()
+}
+
+func resolveTailscaleBinary() (string, error) {
+	// On macOS, /usr/local/bin/tailscale is a #!/bin/sh wrapper without exec; prefer the real binary directly
+	// so process management and output capture never orphan a grandchild.
+	const macAppBin = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+	if info, err := os.Stat(macAppBin); err == nil && !info.IsDir() {
+		return macAppBin, nil
+	}
+	return exec.LookPath("tailscale")
+}
+
 func startTunnel(mode, localURL string) (string, *exec.Cmd, error) {
 	m := strings.ToLower(strings.TrimSpace(mode))
 	if m == "off" || m == "none" {
 		return "", nil, fmt.Errorf("tunnel disabled")
 	}
 	if m == "tailscale" || m == "auto" {
-		if tsBin, err := exec.LookPath("tailscale"); err == nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			out, tsErr := exec.CommandContext(ctx, tsBin, "serve", "--bg", localURL).CombinedOutput()
-			cancel()
+		if tsBin, err := resolveTailscaleBinary(); err == nil {
+			out, tsErr := runCommandWithTimeout(5*time.Second, tsBin, "serve", "--bg", localURL)
 			if tsErr == nil {
-				ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
-				stOut, _ := exec.CommandContext(ctx2, tsBin, "status", "--json").Output()
-				cancel2()
+				stOut, _ := runCommandWithTimeout(5*time.Second, tsBin, "status", "--json")
 				var st struct {
 					Self struct {
 						DNSName string `json:"DNSName"`
@@ -400,7 +414,23 @@ func startTunnel(mode, localURL string) (string, *exec.Cmd, error) {
 					return "https://" + strings.TrimSuffix(st.Self.DNSName, "."), nil, nil
 				}
 			} else if m == "tailscale" {
-				return "", nil, fmt.Errorf("tailscale serve: %s", strings.TrimSpace(string(out)))
+				msg := strings.TrimSpace(string(out))
+				if msg == "" {
+					msg = tsErr.Error()
+				}
+				// Even if Tailscale Serve HTTPS isn't enabled yet on the tailnet, fall back to direct Tailscale IP
+				// while still surfacing the Tailscale Serve enable URL to the user.
+				if stOut, stErr := runCommandWithTimeout(3*time.Second, tsBin, "status", "--json"); stErr == nil {
+					var st struct {
+						TailscaleIPs []string `json:"TailscaleIPs"`
+					}
+					if json.Unmarshal(stOut, &st) == nil && len(st.TailscaleIPs) > 0 {
+						if u, uErr := url.Parse(localURL); uErr == nil && u.Port() != "" {
+							return "", nil, fmt.Errorf("tailscale serve not ready (%s); direct Tailscale URL http://%s:%s is still reachable", msg, st.TailscaleIPs[0], u.Port())
+						}
+					}
+				}
+				return "", nil, fmt.Errorf("tailscale serve: %s", msg)
 			}
 		} else if m == "tailscale" {
 			return "", nil, fmt.Errorf("tailscale binary not found in PATH")

@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/pandanrain/airhelm/local/config"
 )
@@ -76,4 +78,19 @@ func TestShouldUseExternalRelayAndListenPort(t *testing.T) {
 	}))
 	defer ts.Close()
 	waitForRelayReady(ts.URL, 500_000_000)
+}
+
+func TestRunCommandWithTimeoutKillsProcessGroup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix process group test")
+	}
+	start := time.Now()
+	// Mimic macOS /usr/local/bin/tailscale wrapper: /bin/sh spawns a child holding stdout open.
+	_, err := runCommandWithTimeout(200*time.Millisecond, "/bin/sh", "-c", "sleep 30")
+	if err == nil {
+		t.Fatal("expected timeout error")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("runCommandWithTimeout hung for %v waiting on grandchild pipe", elapsed)
+	}
 }
