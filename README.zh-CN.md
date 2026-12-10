@@ -130,9 +130,13 @@ make build
 2. 在单进程内同时拉起 Web/PWA 控制台（`0.0.0.0:6790`）与本地执行守护节点，无需手动另开终端启动 `airhelm-server`。
 3. 终端直接打印本机/局域网访问链接、二维码和 8 位配对码，手机扫码即可使用。
 
-> **需要在外面用 4G/5G 手机访问？** 加上 `--tunnel` 参数（自动探测 `tailscale serve` 或 `cloudflared`）：
+> **想在后台常驻运行（关终端/重启开机自启）+ 手机 4G/5G 随时访问？**
 > ```bash
-> airhelm up --tunnel
+> # 后台常驻一键启动（自动注册 macOS launchd / Linux systemd --user）+ Tailscale HTTPS 穿透：
+> airhelm up -d --tunnel=tailscale
+>
+> # 随时一键停止并移除常驻托管：
+> airhelm down
 > ```
 
 ---

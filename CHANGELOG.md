@@ -4,6 +4,18 @@ All notable changes to **Airhelm** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-10
+
+### Added
+- **Local Source Plugin System (`~/.airhelm/plugins/`)**: Vendor-neutral plugin runtime + relay routes (`/api/agent/sources/{plugins,items,detail}`) and unified Web/mobile **Sources** drawer (`SourceInboxDrawer.vue`). Includes an open-source `examples/plugins/github-issues` plugin and full authoring guide (`docs/plugins.md`).
+- **Always-On Background Mode (`airhelm up -d` & `airhelm down`)**: Converged embedded Web console + daemon + tunnel (`--tunnel=tailscale` / `cloudflared`) into a single command that registers an OS user service (macOS `launchd` / Linux `systemd --user`) for automatic startup on login, prints the pairing QR immediately, and stops cleanly with `airhelm down`.
+
+### Fixed
+- **macOS Tailscale Serve Timeout Handling**: Directly invokes `/Applications/Tailscale.app/Contents/MacOS/Tailscale` and terminates the full process group on timeout so `airhelm up --tunnel=tailscale` never hangs when Tailscale Serve awaits first-time tailnet enablement, surfacing the exact enable URL instead.
+
+### Changed
+- Removed hardcoded business-specific trackers from core Go packages and Vue UI in favor of local Source Plugins.
+
 ## [1.0.0] - 2026-12-10
 
 ### Added

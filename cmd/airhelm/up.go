@@ -69,6 +69,8 @@ func runUpCommand(args []string, out io.Writer) error {
 		tunnelMode string
 		localOnly  bool
 		noPair     bool
+		detach     bool
+		daemonFlag bool
 	)
 	fs.StringVar(&addr, "addr", "0.0.0.0:6790", "embedded relay listen address")
 	fs.StringVar(&serverURL, "server", "", "connect to an existing remote relay URL instead of starting embedded relay")
@@ -78,6 +80,8 @@ func runUpCommand(args []string, out io.Writer) error {
 	fs.StringVar(&tunnelMode, "tunnel", "", "expose HTTPS mobile URL via cloudflared or tailscale (auto|cloudflared|tailscale)")
 	fs.BoolVar(&localOnly, "local-only", false, "bind embedded relay strictly to 127.0.0.1")
 	fs.BoolVar(&noPair, "no-pair", false, "do not print pairing QR/code on startup")
+	fs.BoolVar(&detach, "d", false, "run in background as an always-on user service (launchd / systemd --user)")
+	fs.BoolVar(&daemonFlag, "daemon", false, "alias for -d")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -98,8 +102,12 @@ func runUpCommand(args []string, out io.Writer) error {
 		return err
 	}
 
+	if detach || daemonFlag {
+		return runUpDetached(home, cfg, addr, serverURL, tunnelMode, localOnly, noPair, out)
+	}
+
 	if pid := daemon.GetDaemonPID(); pid > 0 && daemon.NewIPCClient().IsDaemonRunning() {
-		return fmt.Errorf("airhelm daemon is already running (PID: %d); run `airhelm stop` first or `airhelm pair` to add a device", pid)
+		return fmt.Errorf("airhelm daemon is already running (PID: %d); run `airhelm down` first or `airhelm pair` to add a device", pid)
 	}
 
 	// Always start the embedded relay unless the user explicitly points `airhelm up` at a remote `--server`.
@@ -111,6 +119,7 @@ func runUpCommand(args []string, out io.Writer) error {
 		tunnelCmd     *exec.Cmd
 		localRelayURL string
 		mobileURL     string
+		tunnelNote    string
 	)
 
 	if useEmbedded {
@@ -162,6 +171,7 @@ func runUpCommand(args []string, out io.Writer) error {
 				mobileURL = tURL
 				tunnelCmd = cmd
 			} else {
+				tunnelNote = tErr.Error()
 				fmt.Fprintf(out, "⚠️ Tunnel (%s) unavailable: %v (falling back to LAN URL)\n", tunnelMode, tErr)
 			}
 		}
@@ -178,6 +188,7 @@ func runUpCommand(args []string, out io.Writer) error {
 	}
 
 	defer func() {
+		clearUpRuntimeState(home, os.Getpid())
 		if tunnelCmd != nil && tunnelCmd.Process != nil {
 			_ = tunnelCmd.Process.Kill()
 		}
@@ -212,6 +223,15 @@ func runUpCommand(args []string, out io.Writer) error {
 
 	// Wait briefly for first local heartbeat / readiness before starting pair prompt
 	waitForRelayReady(localRelayURL, 3*time.Second)
+
+	_ = saveUpRuntimeState(home, upRuntimeState{
+		PID:        os.Getpid(),
+		WebURL:     localRelayURL,
+		MobileURL:  mobileURL,
+		TunnelMode: tunnelMode,
+		TunnelNote: tunnelNote,
+		UpdatedAt:  time.Now().Format(time.RFC3339),
+	})
 
 	engines := cfg.DiscoverEngines()
 	repos := cfg.DiscoverRepoSummaries(true)
@@ -504,6 +524,10 @@ func printAndAwaitPair(out io.Writer, relayURL, displayBaseURL string, dc *creds
 	}
 	fmt.Fprintf(out, "\n🔗 Pair URL : %s\n", pairURL)
 	fmt.Fprintf(out, "🔑 Pair Code: %s (valid %ds)\n\n", startResp.Data.ShortCode, startResp.Data.ExpiresSec)
+
+	if stopCh == nil {
+		return
+	}
 
 	deadline := time.Unix(startResp.Data.ExpiresAt, 0)
 	ticker := time.NewTicker(1500 * time.Millisecond)

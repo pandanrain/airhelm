@@ -274,7 +274,14 @@ func handleAgentPair(args []string) error {
 		return fmt.Errorf("解析配对响应失败: %s", string(data))
 	}
 
-	pairURL := fmt.Sprintf("%s/?pair=%s", serverURL, url.QueryEscape(startResp.Data.Code))
+	displayURL := serverURL
+	if serverOverride == "" && isLoopbackHost(serverURL) {
+		home, _ := os.UserHomeDir()
+		if upState := loadUpRuntimeState(home); upState != nil && strings.TrimSpace(upState.MobileURL) != "" {
+			displayURL = strings.TrimRight(strings.TrimSpace(upState.MobileURL), "/")
+		}
+	}
+	pairURL := fmt.Sprintf("%s/?pair=%s", displayURL, url.QueryEscape(startResp.Data.Code))
 	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 	fmt.Printf("📱 请用手机系统相机扫码绑定设备: %s (%s)\n", dc.Hostname, dc.DeviceID)
 	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")

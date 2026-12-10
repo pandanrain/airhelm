@@ -31,21 +31,23 @@ const AppVersion = proto.Version
 const daemonRestartWorker = "_restart-worker"
 
 func printAgentUsage() {
-	fmt.Printf(`🤖 Airhelm 本地研发 Agent 守护节点 (airhelm v%s)
+	fmt.Printf(`🤖 Airhelm 本地研发 Agent 控制面与守护节点 (airhelm v%s)
 
 用法:
-  airhelm up                  一键启动（自动初始化 + 内置 Web/PWA 控制台 + 输出扫码配对，推荐）
-  airhelm [status]            查看本地节点运行状态、PID 与通信中枢 (默认)
-  airhelm init                交互式初始化向导（自定义中继地址、工作区、默认引擎与安全门控）
-  airhelm pair                生成二维码与短配对码，供手机扫码直接绑定本机
-  airhelm start               在后台常驻启动守护节点 (配合独立 airhelm-server 使用)
+  airhelm up                  前台一键启动（内置 Web/PWA 控制台 + 本地守护节点 + 扫码配对）
+  airhelm up -d               后台常驻一键启动（自动注册开机自启，支持 --tunnel=tailscale）
+  airhelm down                停止后台服务并移除常驻托管
+  airhelm [status]            查看运行状态、Web/Mobile 地址与 PID (默认)
+  airhelm pair                生成二维码与 8 位短配对码，供手机扫码绑定本机
+  airhelm logs                实时追踪后台运行日志
+  airhelm init                交互式初始化向导（工作区、默认引擎与安全门控）
+  airhelm restart             平滑重启后台服务
   airhelm stop                安全停止后台守护节点
-  airhelm restart             平滑重启后台守护节点
-  airhelm update              独立更新 airhelm 二进制并在运行中时平滑重启
-  airhelm service install     启用开机自启与退出恢复（macOS launchd / Linux systemd --user）
-  airhelm service uninstall   移除系统用户级服务托管
-  airhelm logs                实时追踪本地节点运行日志
-  airhelm run                 在前台阻塞式运行 (调试与前台监控模式)
+  airhelm start               后台启动纯守护节点（配合独立远程 airhelm-server 使用）
+  airhelm update              更新 airhelm 二进制并在运行中时平滑重启
+  airhelm service install     高级：手动注册纯守护节点系统服务
+  airhelm service uninstall   高级：卸载系统用户级服务托管
+  airhelm run                 高级：前台阻塞运行纯守护节点
   airhelm orch                本地多 Agent 互相调用编排 (spawn/send/list/read/stop)
   airhelm version             显示版本信息
 `, AppVersion)
@@ -65,6 +67,10 @@ func main() {
 	switch action {
 	case "up":
 		if err := handleAgentUp(args[1:]); err != nil {
+			log.Fatal(err)
+		}
+	case "down":
+		if err := handleAgentDown(); err != nil {
 			log.Fatal(err)
 		}
 	case "status":
@@ -316,13 +322,27 @@ func handleDaemonStatus() {
 	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 	fmt.Println("🤖 Airhelm 本地守护节点状态 (airhelm)")
 	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-	if localAgentService().installed() {
-		fmt.Println("进程托管: macOS launchd (用户级)")
+	if svc := localAgentService(); svc.installed() {
+		fmt.Printf("进程托管: %s (用户级开机自启)\n", svc.managerLabel())
 	}
 
 	if isRunning {
-		fmt.Printf("运行状态: ● 正在运行 (Running · 已连接云端中继)\n")
+		home, _ := os.UserHomeDir()
+		upState := loadUpRuntimeState(home)
+		modeLabel := "已连接中继"
+		if upState != nil && upState.PID == pid {
+			modeLabel = "内置控制台 + 守护节点一体化"
+		}
+		fmt.Printf("运行状态: ● 正在运行 (Running · %s)\n", modeLabel)
 		fmt.Printf("进程 PID: %d\n", pid)
+		if upState != nil && upState.PID == pid {
+			if upState.WebURL != "" {
+				fmt.Printf("Web UI  : %s\n", upState.WebURL)
+			}
+			if upState.MobileURL != "" && upState.MobileURL != upState.WebURL {
+				fmt.Printf("Mobile  : %s\n", upState.MobileURL)
+			}
+		}
 		fmt.Printf("通信中枢: unix://%s (在线)\n", daemon.GetSocketPath())
 		fmt.Printf("运行日志: %s\n", daemon.GetLogPath())
 
@@ -339,8 +359,8 @@ func handleDaemonStatus() {
 		fmt.Println("\n管理操作:")
 		fmt.Println("  airhelm pair     扫码绑定手机端控制台 (支持 list / revoke)")
 		fmt.Println("  airhelm logs     查看实时运行日志")
-		fmt.Println("  airhelm stop     停止守护节点")
-		fmt.Println("  airhelm restart  平滑重启守护节点")
+		fmt.Println("  airhelm down     停止后台服务并移除自启托管")
+		fmt.Println("  airhelm restart  平滑重启后台服务")
 		fmt.Println("  airhelm update   更新 airhelm 并平滑重启")
 		fmt.Println("  airhelm help     查看全部子命令")
 	} else {
@@ -348,9 +368,9 @@ func handleDaemonStatus() {
 		fmt.Printf("通信中枢: unix://%s (离线)\n", daemon.GetSocketPath())
 		fmt.Printf("运行日志: %s\n", daemon.GetLogPath())
 		fmt.Println("\n常用操作:")
-		fmt.Println("  airhelm start    在后台启动守护节点")
+		fmt.Println("  airhelm up -d    后台常驻一键启动（推荐，支持 --tunnel=tailscale）")
+		fmt.Println("  airhelm up       前台一键启动")
 		fmt.Println("  airhelm pair     扫码绑定手机端控制台")
-		fmt.Println("  airhelm update   更新 airhelm 二进制")
 		fmt.Println("  airhelm help     查看全部子命令")
 	}
 	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")

@@ -134,9 +134,13 @@ make build
 2. Starts the built-in Web/PWA console & relay (`0.0.0.0:6790`) + local daemon inside a single process.
 3. Prints your Desktop/LAN URL, QR code, and 8-character pairing code — scan with your phone and start steering immediately.
 
-> **Need public HTTPS for mobile over cellular?** Pass `--tunnel` (`tailscale serve` / `cloudflared` auto-detected):
+> **Need public HTTPS for mobile over cellular, or want Airhelm running always-on in the background?**
 > ```bash
-> airhelm up --tunnel
+> # Background always-on (auto-registers macOS launchd / Linux systemd --user) + Tailscale HTTPS:
+> airhelm up -d --tunnel=tailscale
+>
+> # Stop and remove background auto-start anytime:
+> airhelm down
 > ```
 
 ---

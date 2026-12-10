@@ -94,3 +94,39 @@ func TestRunCommandWithTimeoutKillsProcessGroup(t *testing.T) {
 		t.Fatalf("runCommandWithTimeout hung for %v waiting on grandchild pipe", elapsed)
 	}
 }
+
+func TestBuildDetachedUpArgsAndRuntimeState(t *testing.T) {
+	args := buildDetachedUpArgs("0.0.0.0:6790", "", "tailscale", false)
+	want := []string{"up", "--no-pair", "--tunnel=tailscale"}
+	if len(args) != len(want) {
+		t.Fatalf("args = %v, want %v", args, want)
+	}
+	for i := range want {
+		if args[i] != want[i] {
+			t.Fatalf("args[%d] = %q, want %q", i, args[i], want[i])
+		}
+	}
+
+	home := t.TempDir()
+	st := upRuntimeState{
+		PID:       4242,
+		WebURL:    "http://127.0.0.1:6790",
+		MobileURL: "https://dev.tailnet.ts.net",
+	}
+	if err := saveUpRuntimeState(home, st); err != nil {
+		t.Fatal(err)
+	}
+	got := loadUpRuntimeState(home)
+	if got == nil || got.PID != 4242 || got.MobileURL != "https://dev.tailnet.ts.net" {
+		t.Fatalf("loadUpRuntimeState = %+v", got)
+	}
+	// Mismatched PID must not clear another process's state.
+	clearUpRuntimeState(home, 9999)
+	if loadUpRuntimeState(home) == nil {
+		t.Fatal("clearUpRuntimeState removed state belonging to a different PID")
+	}
+	clearUpRuntimeState(home, 4242)
+	if loadUpRuntimeState(home) != nil {
+		t.Fatal("expected up-state.json removed for matching PID")
+	}
+}

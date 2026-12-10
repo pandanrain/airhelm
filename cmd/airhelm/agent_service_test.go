@@ -31,6 +31,16 @@ func TestRenderSystemdUnitAndPlist(t *testing.T) {
 	if !strings.Contains(plist, "<string>io.airhelm.agent</string>") || !strings.Contains(plist, "<string>/usr/local/bin/airhelm</string>") {
 		t.Fatalf("plist missing expected entries:\n%s", plist)
 	}
+
+	embeddedSvc := svc.withArgs([]string{"up", "--no-pair", "--tunnel=tailscale"})
+	embeddedUnit := embeddedSvc.renderSystemdUnit("/usr/local/bin/airhelm")
+	if !strings.Contains(embeddedUnit, "ExecStart=/usr/local/bin/airhelm up --no-pair --tunnel=tailscale") {
+		t.Fatalf("embedded systemd unit missing up args:\n%s", embeddedUnit)
+	}
+	embeddedPlist := embeddedSvc.renderPlist("/usr/local/bin/airhelm")
+	if !strings.Contains(embeddedPlist, "<string>up</string><string>--no-pair</string><string>--tunnel=tailscale</string>") {
+		t.Fatalf("embedded plist missing up args:\n%s", embeddedPlist)
+	}
 }
 
 func TestRunInitCommandNonInteractive(t *testing.T) {

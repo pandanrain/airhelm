@@ -27,6 +27,31 @@ type agentService struct {
 	domain      string
 	plist       string
 	systemdUnit string
+	args        []string
+}
+
+func (s agentService) withArgs(args []string) agentService {
+	cp := s
+	cp.args = append([]string(nil), args...)
+	return cp
+}
+
+func (s agentService) effectiveArgs() []string {
+	if len(s.args) > 0 {
+		return s.args
+	}
+	return []string{"run"}
+}
+
+func (s agentService) managerLabel() string {
+	switch runtime.GOOS {
+	case "darwin":
+		return "macOS launchd"
+	case "linux":
+		return "systemd --user"
+	default:
+		return runtime.GOOS
+	}
 }
 
 func localAgentService() agentService {
@@ -135,12 +160,18 @@ func (s agentService) collectServicePATH() []string {
 		"/usr/sbin",
 		"/sbin",
 	}
-	for _, name := range []string{"claude", "codex", "agy", "deepseek", "codebuddy"} {
+	for _, name := range []string{"claude", "codex", "agy", "deepseek", "codebuddy", "node", "git", "tailscale", "cloudflared"} {
 		if path, err := exec.LookPath(name); err == nil && filepath.IsAbs(path) {
 			dir := filepath.Dir(path)
 			if !slices.Contains(paths, dir) {
 				paths = append(paths, dir)
 			}
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		const tsMacDir = "/Applications/Tailscale.app/Contents/MacOS"
+		if info, err := os.Stat(tsMacDir); err == nil && info.IsDir() && !slices.Contains(paths, tsMacDir) {
+			paths = append(paths, tsMacDir)
 		}
 	}
 	return paths
@@ -154,13 +185,22 @@ func (s agentService) renderPlist(bin string) string {
 		_ = xml.EscapeText(&buf, []byte(value))
 		return buf.String()
 	}
+	var argXML strings.Builder
+	argXML.WriteString("<string>")
+	argXML.WriteString(escape(bin))
+	argXML.WriteString("</string>")
+	for _, a := range s.effectiveArgs() {
+		argXML.WriteString("<string>")
+		argXML.WriteString(escape(a))
+		argXML.WriteString("</string>")
+	}
 	workDir := airpaths.RootDir(s.home)
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key><string>%s</string>
-  <key>ProgramArguments</key><array><string>%s</string><string>run</string></array>
+  <key>ProgramArguments</key><array>%s</array>
   <key>KeepAlive</key><true/>
   <key>ExitTimeOut</key><integer>15</integer>
   <key>WorkingDirectory</key><string>%s</string>
@@ -172,12 +212,26 @@ func (s agentService) renderPlist(bin string) string {
   </dict>
 </dict>
 </plist>
-`, agentServiceLabel, escape(bin), escape(workDir), escape(logPath), escape(logPath), escape(s.home), escape(strings.Join(paths, ":")))
+`, agentServiceLabel, argXML.String(), escape(workDir), escape(logPath), escape(logPath), escape(s.home), escape(strings.Join(paths, ":")))
+}
+
+func quoteSystemdArg(arg string) string {
+	if !strings.ContainsAny(arg, " \t\n\"'\\") {
+		return arg
+	}
+	escaped := strings.ReplaceAll(arg, `\`, `\\`)
+	escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+	return `"` + escaped + `"`
 }
 
 func (s agentService) renderSystemdUnit(bin string) string {
 	paths := s.collectServicePATH()
 	workDir := airpaths.RootDir(s.home)
+	cmdParts := make([]string, 0, 1+len(s.effectiveArgs()))
+	cmdParts = append(cmdParts, quoteSystemdArg(bin))
+	for _, a := range s.effectiveArgs() {
+		cmdParts = append(cmdParts, quoteSystemdArg(a))
+	}
 	return fmt.Sprintf(`[Unit]
 Description=Airhelm Local Coding Agent Daemon
 After=network-online.target
@@ -185,7 +239,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%s run
+ExecStart=%s
 WorkingDirectory=%s
 Restart=always
 RestartSec=3
@@ -194,7 +248,7 @@ Environment="PATH=%s"
 
 [Install]
 WantedBy=default.target
-`, bin, workDir, s.home, strings.Join(paths, ":"))
+`, strings.Join(cmdParts, " "), workDir, s.home, strings.Join(paths, ":"))
 }
 
 func (s agentService) ensurePlist() (bool, error) {
@@ -290,8 +344,11 @@ func (s agentService) reload() error {
 
 func (s agentService) start() error {
 	if runtime.GOOS == "linux" {
-		if _, err := s.ensureSystemdUnit(); err != nil {
-			return err
+		if !s.installed() {
+			if _, err := s.ensureSystemdUnit(); err != nil {
+				return err
+			}
+			_ = systemctlUser("daemon-reload")
 		}
 		if daemon.GetDaemonPID() > 0 && systemctlUser("is-active", "--quiet", agentSystemdUnit) != nil {
 			if err := handleDaemonStop(); err != nil {
@@ -303,8 +360,10 @@ func (s agentService) start() error {
 		}
 		return waitForManagedAgent(0)
 	}
-	if _, err := s.ensurePlist(); err != nil {
-		return err
+	if !s.installed() {
+		if _, err := s.ensurePlist(); err != nil {
+			return err
+		}
 	}
 	if err := launchctl("enable", s.target()); err != nil {
 		return err
@@ -342,19 +401,25 @@ func (s agentService) stop() error {
 
 func (s agentService) restart() error {
 	if runtime.GOOS == "linux" {
-		if _, err := s.ensureSystemdUnit(); err != nil {
-			return err
+		if len(s.args) > 0 || !s.installed() {
+			if _, err := s.ensureSystemdUnit(); err != nil {
+				return err
+			}
+			_ = systemctlUser("daemon-reload")
 		}
-		_ = systemctlUser("daemon-reload")
 		pid := daemon.GetDaemonPID()
 		if err := systemctlUser("restart", agentSystemdUnit); err != nil {
 			return err
 		}
 		return waitForManagedAgent(pid)
 	}
-	changed, err := s.ensurePlist()
-	if err != nil {
-		return err
+	changed := false
+	if len(s.args) > 0 || !s.installed() {
+		var err error
+		changed, err = s.ensurePlist()
+		if err != nil {
+			return err
+		}
 	}
 	pid := daemon.GetDaemonPID()
 	if pid == 0 || launchctl("print", s.target()) != nil {
@@ -386,6 +451,25 @@ func waitForManagedAgent(previousPID int) error {
 	return fmt.Errorf("守护节点服务启动超时 (日志: %s)", daemon.GetLogPath())
 }
 
+func (s agentService) uninstall() error {
+	if !s.installed() {
+		return nil
+	}
+	if runtime.GOOS == "linux" {
+		_ = systemctlUser("disable", "--now", agentSystemdUnit)
+		_ = os.Remove(s.systemdUnit)
+		_ = handleDaemonStop()
+		return nil
+	}
+	if err := s.stop(); err != nil {
+		return err
+	}
+	if err := os.Remove(s.plist); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 func handleAgentService(args []string) error {
 	service := localAgentService()
 	if len(args) == 1 {
@@ -393,17 +477,7 @@ func handleAgentService(args []string) error {
 		case "install":
 			return service.install()
 		case "uninstall":
-			if !service.installed() {
-				return nil
-			}
-			if runtime.GOOS == "linux" {
-				_ = systemctlUser("disable", "--now", agentSystemdUnit)
-				return os.Remove(service.systemdUnit)
-			}
-			if err := service.stop(); err != nil {
-				return err
-			}
-			return os.Remove(service.plist)
+			return service.uninstall()
 		}
 	}
 	return fmt.Errorf("用法: airhelm service <install|uninstall>")
