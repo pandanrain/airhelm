@@ -2,7 +2,7 @@ package proto
 
 import "time"
 
-const Version = "1.1.2"
+const Version = "1.1.3"
 
 // RepoSummary 描述仓库名称、本地物理路径与线上正式主干分支
 type RepoSummary struct {

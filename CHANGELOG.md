@@ -4,6 +4,18 @@ All notable changes to **Airhelm** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.3] - 2026-12-11
+
+### Added
+- **Local Plugin Custom UI (`ui: ui.html`)**: Source plugins can ship a self-contained HTML UI inside `~/.airhelm/plugins/<id>/`, relayed via `/api/agent/sources/ui` and rendered in an isolated `PluginUiSandbox` (`sandbox="allow-scripts"`, strict `connect-src 'none'` CSP) with `window.airhelm` SDK (`list`, `detail`, `loadAsset`, `previewImage`, `dispatch`, `getState`/`setState`, `toast`, `openUrl`, `onThemeChange`, `onRefresh`).
+- **List Metadata Passthrough**: Plugins returning `{"items": [...], ...}` preserve extra top-level fields as `meta` in `/api/agent/sources/items`.
+
+### Changed
+- **Bottom-Sheet Sources Drawer**: Converted `SourceInboxDrawer` to a unified bottom-up slide sheet across mobile and desktop, and split the iframe bridge out into `PluginUiSandbox.vue`.
+
+### Fixed
+- **Fallback Input Sizing**: Fixed `.source-query-input` vertical flex squishing and native capsule styling in multi-field plugin forms.
+
 ## [1.1.2] - 2026-12-11
 
 ### Added
