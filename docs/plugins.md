@@ -51,8 +51,9 @@ prompt_template: |
 | `command` | Yes | Executable + args; runs with `cwd` set to the plugin directory. |
 | `description` | No | Subtitle shown in the drawer header. |
 | `icon` | No | Emoji or short badge shown on the navbar button & tab. |
-| `supports_query` | No | Shows a query input bar (with local recent-query chips) in the UI. |
-| `query_label` / `query_placeholder` | No | Hints for the query input bar. |
+| `supports_query` | No | Shows a single query input bar (with local recent-query chips) in the UI. |
+| `query_label` / `query_placeholder` | No | Hints for the single query input bar. |
+| `fields` | No | Optional list of declarative input fields (`key`, `label`, `placeholder`, `default`, `required`). Rendered as multi-field inputs and sent as a single JSON `params` object. |
 | `has_detail` | No | Enables lazy on-demand `detail` fetches when expanding an item. |
 | `prompt_template` | No | Template rendered when clicking **Send to Agent**. Supports `{{id}}`, `{{title}}`, `{{summary}}`, `{{body}}`, `{{author}}`, `{{status}}`, `{{severity}}`, `{{url}}`, `{{plugin}}`. |
 | `timeout_sec` | No | Subprocess timeout in seconds (default `20`, max `60`). |
@@ -76,10 +77,11 @@ Airhelm invokes your `command` with:
 | `AIRHELM_CREDS_DIR` | `~/.airhelm/creds` |
 | `AIRHELM_WORKSPACE_ROOT` | Configured `workspace_root` |
 | `AIRHELM_PLUGIN_QUERY` | Query string entered by the user (if any) |
+| `AIRHELM_PLUGIN_PARAMS` | JSON-encoded object of `fields` values (e.g. `{"chatId":"oc_xxx","user":"alice"}`) |
 | `AIRHELM_PLUGIN_LIMIT` | Requested item limit (default `20`) |
 | `AIRHELM_PLUGIN_ITEM_ID` | Target item ID (for `detail` action) |
 
-The same request payload is also passed on `stdin` as JSON (`{"action":"list","query":"...","limit":20}`).
+The same request payload is also passed on `stdin` as JSON (`{"action":"list","query":"...","params":{...},"limit":20}`).
 
 ### Stdout JSON Schema
 

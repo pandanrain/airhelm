@@ -392,6 +392,14 @@ export interface EngineInfo {
   scopedQuotaRefresh?: boolean
 }
 
+export interface SourcePluginField {
+  key: string
+  label?: string
+  placeholder?: string
+  default?: string
+  required?: boolean
+}
+
 export interface SourcePluginDescriptor {
   id: string
   name: string
@@ -400,6 +408,7 @@ export interface SourcePluginDescriptor {
   queryLabel?: string
   queryPlaceholder?: string
   supportsQuery?: boolean
+  fields?: SourcePluginField[]
   hasDetail?: boolean
   promptTemplate?: string
   defaultLimit?: number
@@ -443,17 +452,26 @@ export const getAgentSourcePlugins = (
 
 export const getAgentSourceItems = (
   pluginId: string,
-  opts?: { query?: string; limit?: number; refresh?: boolean; deviceId?: string }
-): Promise<{ pluginId: string; items: SourceItem[]; count?: number; cached?: boolean }> =>
-  agentApi.get('/agent/sources/items', {
+  opts?: { query?: string; params?: Record<string, string>; limit?: number; refresh?: boolean; deviceId?: string }
+): Promise<{ pluginId: string; items: SourceItem[]; count?: number; cached?: boolean }> => {
+  const cleanParams: Record<string, string> = {}
+  if (opts?.params) {
+    for (const [k, v] of Object.entries(opts.params)) {
+      const trimmed = typeof v === 'string' ? v.trim() : ''
+      if (k && trimmed) cleanParams[k] = trimmed
+    }
+  }
+  return agentApi.get('/agent/sources/items', {
     params: {
       pluginId,
       query: opts?.query || undefined,
+      params: Object.keys(cleanParams).length > 0 ? JSON.stringify(cleanParams) : undefined,
       limit: opts?.limit || undefined,
       refresh: opts?.refresh ? '1' : undefined,
       deviceId: opts?.deviceId || undefined
     }
   })
+}
 
 export const getAgentSourceDetail = (
   pluginId: string,

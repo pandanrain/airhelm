@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -121,6 +122,13 @@ func (s *Server) HandleGetSourceItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := strings.TrimSpace(r.URL.Query().Get("query"))
+	var params map[string]any
+	if rawParams := strings.TrimSpace(r.URL.Query().Get("params")); rawParams != "" {
+		if err := json.Unmarshal([]byte(rawParams), &params); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid params JSON")
+			return
+		}
+	}
 	isRefresh := r.URL.Query().Get("refresh") == "1"
 	limit := 20
 	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
@@ -143,12 +151,16 @@ func (s *Server) HandleGetSourceItems(w http.ResponseWriter, r *http.Request) {
 	}
 	b.mu.RUnlock()
 
-	if online && (isRefresh || query != "" || len(cached) == 0) {
-		res, got := s.dispatchSourceRequest(r, targetDevice, "refresh_source", map[string]any{
+	if online && (isRefresh || query != "" || len(params) > 0 || len(cached) == 0) {
+		payload := map[string]any{
 			"pluginId": pluginID,
 			"query":    query,
 			"limit":    limit,
-		}, 12*time.Second)
+		}
+		if len(params) > 0 {
+			payload["params"] = params
+		}
+		res, got := s.dispatchSourceRequest(r, targetDevice, "refresh_source", payload, 12*time.Second)
 		if got {
 			if res.Error != "" {
 				writeError(w, http.StatusBadGateway, res.Error)

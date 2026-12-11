@@ -67,3 +67,49 @@ fi
 		t.Fatal("expected error for invalid plugin id")
 	}
 }
+
+func TestManagerDeclarativeFieldsAndJSONParams(t *testing.T) {
+	home := t.TempDir()
+	pluginDir := filepath.Join(home, ".airhelm", "plugins", "json-query")
+	if err := os.MkdirAll(pluginDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	manifest := `id: json-query
+name: JSON Query Demo
+command: ["./run.sh"]
+fields:
+  - key: repo
+    label: Repository
+    placeholder: owner/repo
+  - key: assignee
+    label: Assignee
+`
+	if err := os.WriteFile(filepath.Join(pluginDir, "plugin.yaml"), []byte(manifest), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	script := `#!/usr/bin/env sh
+printf '[{"id":"1","title":"Params Check","summary":"%s"}]' "$(printf '%s' "$AIRHELM_PLUGIN_PARAMS" | sed 's/"/\\"/g')"
+`
+	if err := os.WriteFile(filepath.Join(pluginDir, "run.sh"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(home, "")
+	descs := mgr.DiscoverDescriptors()
+	if len(descs) != 1 || len(descs[0].Fields) != 2 || descs[0].Fields[1].Key != "assignee" {
+		t.Fatalf("unexpected fields descriptor: %+v", descs)
+	}
+
+	items, err := mgr.ListItemsWithParams(context.Background(), "json-query", "", map[string]any{
+		"repo":     "pandanrain/Airhelm",
+		"assignee": "alice",
+	}, 10)
+	if err != nil {
+		t.Fatalf("ListItemsWithParams failed: %v", err)
+	}
+	if len(items) != 1 || items[0].Summary != `{"assignee":"alice","repo":"pandanrain/Airhelm"}` {
+		t.Fatalf("unexpected items: %+v", items)
+	}
+}

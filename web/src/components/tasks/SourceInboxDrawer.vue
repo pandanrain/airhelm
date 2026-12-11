@@ -42,7 +42,25 @@
             </button>
           </nav>
 
-          <div v-if="activePlugin?.supportsQuery" class="source-query-bar">
+          <div v-if="hasFields" class="source-fields-form">
+            <div class="source-fields-grid">
+              <label v-for="field in activePlugin!.fields" :key="field.key" class="source-field-item">
+                <span v-if="field.label" class="source-field-label">{{ field.label }}</span>
+                <input
+                  v-model="paramValues[field.key]"
+                  type="text"
+                  class="source-query-input"
+                  :placeholder="field.placeholder || field.label || field.key"
+                  @keydown.enter.prevent="submitQuery"
+                />
+              </label>
+            </div>
+            <button type="button" class="source-query-btn" :disabled="loading" @click="submitQuery">
+              Fetch
+            </button>
+          </div>
+
+          <div v-else-if="activePlugin?.supportsQuery" class="source-query-bar">
             <input
               v-model="queryInput"
               type="text"
@@ -55,17 +73,17 @@
             </button>
           </div>
 
-          <div v-if="activePlugin?.supportsQuery && recentQueries.length > 0" class="source-recent-chips">
+          <div v-if="(hasFields || activePlugin?.supportsQuery) && recentPresets.length > 0" class="source-recent-chips">
             <button
-              v-for="q in recentQueries"
-              :key="q"
+              v-for="(preset, idx) in recentPresets"
+              :key="preset.id || idx"
               type="button"
               class="source-recent-chip"
-              :class="{ 'is-active': q === queryInput }"
-              @click="pickRecentQuery(q)"
+              :class="{ 'is-active': isPresetActive(preset) }"
+              @click="pickRecentPreset(preset)"
             >
-              <span>{{ shortQuery(q) }}</span>
-              <span class="chip-remove" title="Remove" @click.stop="removeRecentQuery(q)">×</span>
+              <span>{{ preset.label }}</span>
+              <span class="chip-remove" title="Remove" @click.stop="removeRecentPreset(preset.id)">×</span>
             </button>
           </div>
 
@@ -87,8 +105,8 @@
 
             <div v-else-if="items.length === 0" class="source-empty-state">
               <p>No items returned.</p>
-              <p v-if="activePlugin.supportsQuery && !queryInput" class="source-empty-hint">
-                Enter {{ activePlugin.queryLabel || 'a query' }} above and click Fetch.
+              <p v-if="(hasFields || activePlugin.supportsQuery) && !hasQueryInput" class="source-empty-hint">
+                Enter {{ activePlugin.queryLabel || 'query parameters' }} above and click Fetch.
               </p>
             </div>
 
@@ -229,13 +247,21 @@ const emit = defineEmits<{
   (e: 'preview-image', url: string, title?: string): void
 }>()
 
+interface QueryPreset {
+  id: string
+  label: string
+  query?: string
+  params?: Record<string, string>
+}
+
 const activePluginId = ref('')
 const items = ref<SourceItem[]>([])
 const loading = ref(false)
 const errorMessage = ref('')
 const queryInput = ref('')
+const paramValues = ref<Record<string, string>>({})
 const currentLimit = ref(15)
-const recentQueries = ref<string[]>([])
+const recentPresets = ref<QueryPreset[]>([])
 const selectedIds = ref<string[]>([])
 const expandedId = ref<string | null>(null)
 const detailLoadingId = ref<string | null>(null)
@@ -246,6 +272,17 @@ const MAX_LIMIT = 50
 const activePlugin = computed<SourcePluginDescriptor | undefined>(() =>
   props.plugins.find(p => p.id === activePluginId.value) || props.plugins[0]
 )
+
+const hasFields = computed(() =>
+  Boolean(activePlugin.value?.fields && activePlugin.value.fields.length > 0)
+)
+
+const hasQueryInput = computed(() => {
+  if (hasFields.value) {
+    return Object.values(paramValues.value).some(v => v && v.trim() !== '')
+  }
+  return queryInput.value.trim() !== ''
+})
 
 const canLoadMore = computed(() =>
   items.value.length >= currentLimit.value && currentLimit.value < MAX_LIMIT
@@ -272,47 +309,114 @@ function openAttachmentPreview(att: SourceAttachment) {
   emit('preview-image', url, att.name || '图片预览')
 }
 
-function loadRecentQueries(pluginId: string): string[] {
+function shortToken(val: string): string {
+  const s = val.trim()
+  if (s.length <= 18) return s
+  return s.slice(0, 8) + '…' + s.slice(-5)
+}
+
+function normalizedParams(plugin?: SourcePluginDescriptor): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (!plugin?.fields) return out
+  for (const f of plugin.fields) {
+    const val = (paramValues.value[f.key] || '').trim()
+    if (val) out[f.key] = val
+  }
+  return out
+}
+
+function formatPresetLabel(plugin: SourcePluginDescriptor, q: string, params: Record<string, string>): string {
+  if (plugin.fields && plugin.fields.length > 0) {
+    const parts = plugin.fields
+      .map(f => (params[f.key] || '').trim())
+      .filter(Boolean)
+      .map(shortToken)
+    return parts.join(' · ')
+  }
+  const spaceIdx = q.indexOf(' ')
+  if (spaceIdx > 16) {
+    return `${shortToken(q.slice(0, spaceIdx))} ${q.slice(spaceIdx + 1)}`
+  }
+  return shortToken(q)
+}
+
+function loadRecentPresets(plugin: SourcePluginDescriptor): QueryPreset[] {
   try {
-    const raw = localStorage.getItem(recentKey(pluginId))
+    const raw = localStorage.getItem(recentKey(plugin.id))
     if (!raw) return []
     const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed.filter((s): s is string => typeof s === 'string' && s.trim() !== '') : []
+    if (!Array.isArray(parsed)) return []
+    const out: QueryPreset[] = []
+    for (const entry of parsed) {
+      if (typeof entry === 'string' && entry.trim()) {
+        // Migrate legacy string history cleanly
+        const q = entry.trim()
+        if (plugin.fields && plugin.fields.length > 0) {
+          const params: Record<string, string> = { [plugin.fields[0].key]: q }
+          out.push({ id: JSON.stringify(params), label: formatPresetLabel(plugin, '', params), params })
+        } else {
+          out.push({ id: q, label: formatPresetLabel(plugin, q, {}), query: q })
+        }
+      } else if (entry && typeof entry === 'object' && typeof entry.id === 'string') {
+        out.push(entry as QueryPreset)
+      }
+    }
+    return out
   } catch {
     return []
   }
 }
 
-function saveRecentQuery(pluginId: string, query: string) {
-  const clean = query.trim()
-  if (!clean) return
-  const next = [clean, ...recentQueries.value.filter(q => q !== clean)].slice(0, 8)
-  recentQueries.value = next
+function saveRecentPreset(plugin: SourcePluginDescriptor, q: string, params: Record<string, string>) {
+  const isFields = Boolean(plugin.fields && plugin.fields.length > 0)
+  const id = isFields ? JSON.stringify(params) : q.trim()
+  if (!id || id === '{}') return
+  const label = formatPresetLabel(plugin, q, params)
+  if (!label) return
+  const preset: QueryPreset = isFields ? { id, label, params } : { id, label, query: q.trim() }
+  const next = [preset, ...recentPresets.value.filter(p => p.id !== id)].slice(0, 8)
+  recentPresets.value = next
   try {
-    localStorage.setItem(recentKey(pluginId), JSON.stringify(next))
+    localStorage.setItem(recentKey(plugin.id), JSON.stringify(next))
   } catch {}
 }
 
-function removeRecentQuery(query: string) {
+function removeRecentPreset(id: string) {
   if (!activePlugin.value) return
-  recentQueries.value = recentQueries.value.filter(q => q !== query)
+  recentPresets.value = recentPresets.value.filter(p => p.id !== id)
   try {
-    localStorage.setItem(recentKey(activePlugin.value.id), JSON.stringify(recentQueries.value))
+    localStorage.setItem(recentKey(activePlugin.value.id), JSON.stringify(recentPresets.value))
   } catch {}
 }
 
-function shortQuery(q: string): string {
-  const spaceIdx = q.indexOf(' ')
-  if (spaceIdx > 16) {
-    const head = q.slice(0, 8) + '…' + q.slice(spaceIdx - 4, spaceIdx)
-    return `${head} ${q.slice(spaceIdx + 1)}`
+function isPresetActive(preset: QueryPreset): boolean {
+  const plugin = activePlugin.value
+  if (!plugin) return false
+  if (plugin.fields && plugin.fields.length > 0) {
+    return JSON.stringify(normalizedParams(plugin)) === preset.id
   }
-  if (q.length <= 22) return q
-  return q.slice(0, 10) + '…' + q.slice(-6)
+  return queryInput.value.trim() === (preset.query || preset.id)
 }
 
-function cacheKey(pluginId: string, query: string, limit: number): string {
-  return `${props.deviceId || ''}::${pluginId}::${query.trim()}::${limit}`
+function initPluginInputs(plugin?: SourcePluginDescriptor) {
+  if (!plugin) return
+  recentPresets.value = loadRecentPresets(plugin)
+  if (plugin.fields && plugin.fields.length > 0) {
+    const next: Record<string, string> = {}
+    const firstPreset = recentPresets.value[0]?.params || {}
+    for (const f of plugin.fields) {
+      next[f.key] = firstPreset[f.key] ?? f.default ?? ''
+    }
+    paramValues.value = next
+    queryInput.value = ''
+  } else {
+    paramValues.value = {}
+    queryInput.value = recentPresets.value[0]?.query || ''
+  }
+}
+
+function cacheKey(pluginId: string, query: string, params: Record<string, string>, limit: number): string {
+  return `${props.deviceId || ''}::${pluginId}::${query.trim()}::${JSON.stringify(params)}::${limit}`
 }
 
 function close() {
@@ -325,19 +429,18 @@ function selectPlugin(pluginId: string) {
   selectedIds.value = []
   expandedId.value = null
   errorMessage.value = ''
-  recentQueries.value = loadRecentQueries(pluginId)
-  queryInput.value = recentQueries.value[0] || ''
   const targetPlugin = props.plugins.find(p => p.id === pluginId)
+  initPluginInputs(targetPlugin)
   currentLimit.value = targetPlugin?.defaultLimit || 15
   void loadItems(false)
 }
 
 function submitQuery() {
-  if (!activePlugin.value) return
-  if (queryInput.value.trim()) {
-    saveRecentQuery(activePlugin.value.id, queryInput.value)
-  }
-  currentLimit.value = activePlugin.value.defaultLimit || 15
+  const plugin = activePlugin.value
+  if (!plugin) return
+  const params = normalizedParams(plugin)
+  saveRecentPreset(plugin, queryInput.value, params)
+  currentLimit.value = plugin.defaultLimit || 15
   void loadItems(true)
 }
 
@@ -346,18 +449,30 @@ function loadMore() {
   void loadItems(true)
 }
 
-function pickRecentQuery(q: string) {
-  queryInput.value = q
-  currentLimit.value = activePlugin.value?.defaultLimit || 15
+function pickRecentPreset(preset: QueryPreset) {
+  const plugin = activePlugin.value
+  if (!plugin) return
+  if (plugin.fields && plugin.fields.length > 0) {
+    const next: Record<string, string> = {}
+    for (const f of plugin.fields) {
+      next[f.key] = preset.params?.[f.key] ?? f.default ?? ''
+    }
+    paramValues.value = next
+  } else {
+    queryInput.value = preset.query || ''
+  }
+  currentLimit.value = plugin.defaultLimit || 15
   void loadItems(true)
 }
 
 async function loadItems(refresh: boolean) {
   const plugin = activePlugin.value
   if (!plugin) return
-  const q = plugin.supportsQuery ? queryInput.value.trim() : ''
+  const useFields = Boolean(plugin.fields && plugin.fields.length > 0)
+  const params = useFields ? normalizedParams(plugin) : {}
+  const q = (!useFields && plugin.supportsQuery) ? queryInput.value.trim() : ''
   const lim = currentLimit.value || plugin.defaultLimit || 15
-  const key = cacheKey(plugin.id, q, lim)
+  const key = cacheKey(plugin.id, q, params, lim)
   if (!refresh && itemCache.has(key)) {
     items.value = itemCache.get(key) || []
     errorMessage.value = ''
@@ -369,6 +484,7 @@ async function loadItems(refresh: boolean) {
   try {
     const res = await getAgentSourceItems(plugin.id, {
       query: q || undefined,
+      params: Object.keys(params).length > 0 ? params : undefined,
       limit: lim,
       refresh,
       deviceId: props.deviceId || undefined
@@ -482,11 +598,8 @@ watch(
           : (props.plugins[0]?.id || '')
     activePluginId.value = targetId
     if (targetId) {
-      recentQueries.value = loadRecentQueries(targetId)
-      if (!queryInput.value && recentQueries.value[0]) {
-        queryInput.value = recentQueries.value[0]
-      }
       const targetPlugin = props.plugins.find(p => p.id === targetId)
+      initPluginInputs(targetPlugin)
       currentLimit.value = targetPlugin?.defaultLimit || 15
       void loadItems(false)
     }
@@ -642,6 +755,34 @@ watch(
   padding: 0 5px;
   border-radius: 999px;
   background: rgba(148, 163, 184, 0.25);
+}
+
+.source-fields-form {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  padding: 10px 16px 6px;
+}
+
+.source-fields-grid {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px;
+}
+
+.source-field-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.source-field-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--agent-text-muted, #64748b);
 }
 
 .source-query-bar {

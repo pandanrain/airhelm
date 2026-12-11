@@ -69,9 +69,13 @@ func TestSourcePluginsListAndLiveQuery(t *testing.T) {
 		for time.Now().Before(deadline) {
 			srv.broker.mu.RLock()
 			var reqID string
+			var gotAssignee string
 			for _, act := range srv.broker.pendingActions[deviceID] {
 				if act != nil && act.Action == "refresh_source" {
 					reqID, _ = act.Payload["requestId"].(string)
+					if pMap, ok := act.Payload["params"].(map[string]any); ok {
+						gotAssignee, _ = pMap["assignee"].(string)
+					}
 					break
 				}
 			}
@@ -85,7 +89,7 @@ func TestSourcePluginsListAndLiveQuery(t *testing.T) {
 							RequestID: reqID,
 							PluginID:  "github-issues",
 							Items: []proto.SourceItem{
-								{ID: "99", PluginID: "github-issues", Title: "Add plugin docs", Severity: "medium"},
+								{ID: "99", PluginID: "github-issues", Title: "Add plugin docs", Author: gotAssignee, Severity: "medium"},
 							},
 						},
 					},
@@ -100,7 +104,7 @@ func TestSourcePluginsListAndLiveQuery(t *testing.T) {
 		}
 	}()
 
-	iReq := httptest.NewRequest(http.MethodGet, "/api/agent/sources/items?pluginId=github-issues&deviceId="+deviceID+"&refresh=1", nil)
+	iReq := httptest.NewRequest(http.MethodGet, `/api/agent/sources/items?pluginId=github-issues&deviceId=`+deviceID+`&params=%7B%22assignee%22%3A%22alice%22%7D`, nil)
 	iReq.AddCookie(&http.Cookie{Name: sessionCookieName, Value: sessToken})
 	iRec := httptest.NewRecorder()
 	srv.HandleGetSourceItems(iRec, iReq)
@@ -112,7 +116,7 @@ func TestSourcePluginsListAndLiveQuery(t *testing.T) {
 			Items []proto.SourceItem `json:"items"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(iRec.Body.Bytes(), &iOut); err != nil || len(iOut.Data.Items) != 1 || iOut.Data.Items[0].ID != "99" {
+	if err := json.Unmarshal(iRec.Body.Bytes(), &iOut); err != nil || len(iOut.Data.Items) != 1 || iOut.Data.Items[0].ID != "99" || iOut.Data.Items[0].Author != "alice" {
 		t.Fatalf("unexpected items response: %s", iRec.Body.String())
 	}
 }
