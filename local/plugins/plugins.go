@@ -24,23 +24,29 @@ var validPluginIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
 
 // Manifest represents a ~/.airhelm/plugins/<id>/plugin.yaml file.
 type Manifest struct {
-	ID               string                    `yaml:"id"`
-	Name             string                    `yaml:"name"`
-	Description      string                    `yaml:"description,omitempty"`
-	Icon             string                    `yaml:"icon,omitempty"`
-	Command          []string                  `yaml:"command"`
-	HasDetail        bool                      `yaml:"has_detail,omitempty"`
-	SupportsQuery    bool                      `yaml:"supports_query,omitempty"`
-	QueryLabel       string                    `yaml:"query_label,omitempty"`
-	QueryPlaceholder string                    `yaml:"query_placeholder,omitempty"`
-	Fields           []proto.SourcePluginField `yaml:"fields,omitempty"`
-	PromptTemplate   string                    `yaml:"prompt_template,omitempty"`
-	TimeoutSec       int                       `yaml:"timeout_sec,omitempty"`
+	ID               string   `yaml:"id"`
+	Name             string   `yaml:"name"`
+	Description      string   `yaml:"description,omitempty"`
+	Icon             string   `yaml:"icon,omitempty"`
+	Command          []string `yaml:"command"`
+	HasDetail        bool     `yaml:"has_detail,omitempty"`
+	SupportsQuery    bool     `yaml:"supports_query,omitempty"`
+	QueryLabel       string   `yaml:"query_label,omitempty"`
+	QueryPlaceholder string   `yaml:"query_placeholder,omitempty"`
+	Fields           any      `yaml:"fields,omitempty"`
+	PromptTemplate   string   `yaml:"prompt_template,omitempty"`
+	TimeoutSec       int      `yaml:"timeout_sec,omitempty"`
 
 	Dir string `yaml:"-"`
 }
 
 func (m Manifest) Descriptor() proto.SourcePluginDescriptor {
+	var rawFields json.RawMessage
+	if m.Fields != nil {
+		if encoded, err := json.Marshal(m.Fields); err == nil && string(encoded) != "null" {
+			rawFields = encoded
+		}
+	}
 	return proto.SourcePluginDescriptor{
 		ID:               m.ID,
 		Name:             m.Name,
@@ -50,7 +56,7 @@ func (m Manifest) Descriptor() proto.SourcePluginDescriptor {
 		SupportsQuery:    m.SupportsQuery,
 		QueryLabel:       m.QueryLabel,
 		QueryPlaceholder: m.QueryPlaceholder,
-		Fields:           append([]proto.SourcePluginField(nil), m.Fields...),
+		Fields:           rawFields,
 		PromptTemplate:   m.PromptTemplate,
 	}
 }
@@ -188,10 +194,8 @@ func (m *Manager) runPlugin(ctx context.Context, mf Manifest, action string, req
 	if q, ok := reqPayload["query"].(string); ok {
 		env = append(env, "AIRHELM_PLUGIN_QUERY="+q)
 	}
-	if pMap, ok := reqPayload["params"].(map[string]any); ok && len(pMap) > 0 {
-		if encoded, mErr := json.Marshal(pMap); mErr == nil {
-			env = append(env, "AIRHELM_PLUGIN_PARAMS="+string(encoded))
-		}
+	if rawParams, ok := reqPayload["params"].(json.RawMessage); ok && len(rawParams) > 0 && json.Valid(rawParams) {
+		env = append(env, "AIRHELM_PLUGIN_PARAMS="+string(rawParams))
 	}
 	if lim, ok := reqPayload["limit"].(int); ok && lim > 0 {
 		env = append(env, "AIRHELM_PLUGIN_LIMIT="+strconv.Itoa(lim))
@@ -220,8 +224,8 @@ func (m *Manager) ListItems(ctx context.Context, pluginID, query string, limit i
 	return m.ListItemsWithParams(ctx, pluginID, query, nil, limit)
 }
 
-// ListItemsWithParams invokes the plugin's `list` action with optional query string and structured JSON params.
-func (m *Manager) ListItemsWithParams(ctx context.Context, pluginID, query string, params map[string]any, limit int) ([]proto.SourceItem, error) {
+// ListItemsWithParams invokes the plugin's `list` action with optional query string and raw JSON params.
+func (m *Manager) ListItemsWithParams(ctx context.Context, pluginID, query string, rawParams json.RawMessage, limit int) ([]proto.SourceItem, error) {
 	mf, err := m.findManifest(pluginID)
 	if err != nil {
 		return nil, err
@@ -234,8 +238,9 @@ func (m *Manager) ListItemsWithParams(ctx context.Context, pluginID, query strin
 		"query":  query,
 		"limit":  limit,
 	}
-	if len(params) > 0 {
-		payload["params"] = params
+	trimmed := bytes.TrimSpace(rawParams)
+	if len(trimmed) > 0 && json.Valid(trimmed) {
+		payload["params"] = json.RawMessage(trimmed)
 	}
 	raw, err := m.runPlugin(ctx, mf, "list", payload, "list")
 	if err != nil {

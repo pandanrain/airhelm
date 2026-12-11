@@ -1358,7 +1358,19 @@ func (c *BrokerClient) executeActionAsync(act *model.ActionCommand) {
 		reqID, _ := act.Payload["requestId"].(string)
 		pluginID, _ := act.Payload["pluginId"].(string)
 		query, _ := act.Payload["query"].(string)
-		params, _ := act.Payload["params"].(map[string]any)
+		var rawParams json.RawMessage
+		if rawVal, ok := act.Payload["params"]; ok && rawVal != nil {
+			switch v := rawVal.(type) {
+			case json.RawMessage:
+				rawParams = v
+			case string:
+				rawParams = json.RawMessage(v)
+			default:
+				if encoded, err := json.Marshal(v); err == nil {
+					rawParams = encoded
+				}
+			}
+		}
 		itemID, _ := act.Payload["id"].(string)
 		limit := 20
 		if f, ok := act.Payload["limit"].(float64); ok && int(f) > 0 {
@@ -1379,7 +1391,7 @@ func (c *BrokerClient) executeActionAsync(act *model.ActionCommand) {
 					res.Item = item
 				}
 			} else {
-				items, err := mgr.ListItemsWithParams(context.Background(), pluginID, query, params, limit)
+				items, err := mgr.ListItemsWithParams(context.Background(), pluginID, query, rawParams, limit)
 				if err != nil {
 					res.Error = err.Error()
 				} else {

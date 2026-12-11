@@ -122,12 +122,10 @@ func (s *Server) HandleGetSourceItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := strings.TrimSpace(r.URL.Query().Get("query"))
-	var params map[string]any
-	if rawParams := strings.TrimSpace(r.URL.Query().Get("params")); rawParams != "" {
-		if err := json.Unmarshal([]byte(rawParams), &params); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid params JSON")
-			return
-		}
+	rawParams := strings.TrimSpace(r.URL.Query().Get("params"))
+	if rawParams != "" && !json.Valid([]byte(rawParams)) {
+		writeError(w, http.StatusBadRequest, "invalid params JSON")
+		return
 	}
 	isRefresh := r.URL.Query().Get("refresh") == "1"
 	limit := 20
@@ -151,14 +149,14 @@ func (s *Server) HandleGetSourceItems(w http.ResponseWriter, r *http.Request) {
 	}
 	b.mu.RUnlock()
 
-	if online && (isRefresh || query != "" || len(params) > 0 || len(cached) == 0) {
+	if online && (isRefresh || query != "" || rawParams != "" || len(cached) == 0) {
 		payload := map[string]any{
 			"pluginId": pluginID,
 			"query":    query,
 			"limit":    limit,
 		}
-		if len(params) > 0 {
-			payload["params"] = params
+		if rawParams != "" {
+			payload["params"] = json.RawMessage(rawParams)
 		}
 		res, got := s.dispatchSourceRequest(r, targetDevice, "refresh_source", payload, 12*time.Second)
 		if got {

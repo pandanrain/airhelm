@@ -73,8 +73,14 @@ func TestSourcePluginsListAndLiveQuery(t *testing.T) {
 			for _, act := range srv.broker.pendingActions[deviceID] {
 				if act != nil && act.Action == "refresh_source" {
 					reqID, _ = act.Payload["requestId"].(string)
-					if pMap, ok := act.Payload["params"].(map[string]any); ok {
-						gotAssignee, _ = pMap["assignee"].(string)
+					switch v := act.Payload["params"].(type) {
+					case json.RawMessage:
+						var pMap map[string]any
+						if json.Unmarshal(v, &pMap) == nil {
+							gotAssignee, _ = pMap["assignee"].(string)
+						}
+					case map[string]any:
+						gotAssignee, _ = v["assignee"].(string)
 					}
 					break
 				}

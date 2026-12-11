@@ -2,8 +2,10 @@ package plugins
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -98,18 +100,16 @@ printf '[{"id":"1","title":"Params Check","summary":"%s"}]' "$(printf '%s' "$AIR
 
 	mgr := NewManager(home, "")
 	descs := mgr.DiscoverDescriptors()
-	if len(descs) != 1 || len(descs[0].Fields) != 2 || descs[0].Fields[1].Key != "assignee" {
-		t.Fatalf("unexpected fields descriptor: %+v", descs)
+	if len(descs) != 1 || !strings.Contains(string(descs[0].Fields), `"assignee"`) || !json.Valid(descs[0].Fields) {
+		t.Fatalf("unexpected raw fields descriptor: %s", string(descs[0].Fields))
 	}
 
-	items, err := mgr.ListItemsWithParams(context.Background(), "json-query", "", map[string]any{
-		"repo":     "pandanrain/Airhelm",
-		"assignee": "alice",
-	}, 10)
+	rawParams := json.RawMessage(`{"repo":"pandanrain/Airhelm","assignee":"alice"}`)
+	items, err := mgr.ListItemsWithParams(context.Background(), "json-query", "", rawParams, 10)
 	if err != nil {
 		t.Fatalf("ListItemsWithParams failed: %v", err)
 	}
-	if len(items) != 1 || items[0].Summary != `{"assignee":"alice","repo":"pandanrain/Airhelm"}` {
+	if len(items) != 1 || items[0].Summary != string(rawParams) {
 		t.Fatalf("unexpected items: %+v", items)
 	}
 }
