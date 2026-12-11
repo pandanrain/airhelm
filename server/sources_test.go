@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -124,5 +125,49 @@ func TestSourcePluginsListAndLiveQuery(t *testing.T) {
 	}
 	if err := json.Unmarshal(iRec.Body.Bytes(), &iOut); err != nil || len(iOut.Data.Items) != 1 || iOut.Data.Items[0].ID != "99" || iOut.Data.Items[0].Author != "alice" {
 		t.Fatalf("unexpected items response: %s", iRec.Body.String())
+	}
+
+	// 5. Simulate device replying to fetch_source_ui
+	go func() {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			srv.broker.mu.RLock()
+			var reqID string
+			for _, act := range srv.broker.pendingActions[deviceID] {
+				if act != nil && act.Action == "fetch_source_ui" {
+					reqID, _ = act.Payload["requestId"].(string)
+					break
+				}
+			}
+			srv.broker.mu.RUnlock()
+			if reqID != "" {
+				replyBody, _ := json.Marshal(proto.HeartbeatRequest{
+					DeviceID: deviceID,
+					Hostname: "mac-src",
+					SourceResults: []proto.SourceQueryResult{
+						{
+							RequestID: reqID,
+							PluginID:  "github-issues",
+							HTML:      "<!doctype html><html><body>custom-ui</body></html>",
+							Hash:      "deadbeef",
+						},
+					},
+				})
+				r2 := httptest.NewRequest(http.MethodPost, "/api/agent/heartbeat", bytes.NewReader(replyBody))
+				r2.Header.Set("X-Agent-Device-ID", deviceID)
+				r2.Header.Set("Authorization", "Bearer "+secret)
+				srv.HandleHeartbeat(httptest.NewRecorder(), r2)
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+
+	uiReq := httptest.NewRequest(http.MethodGet, `/api/agent/sources/ui?pluginId=github-issues&deviceId=`+deviceID, nil)
+	uiReq.AddCookie(&http.Cookie{Name: sessionCookieName, Value: sessToken})
+	uiRec := httptest.NewRecorder()
+	srv.HandleGetSourceUI(uiRec, uiReq)
+	if uiRec.Code != http.StatusOK || !strings.Contains(uiRec.Body.String(), "custom-ui") || !strings.Contains(uiRec.Body.String(), "deadbeef") {
+		t.Fatalf("HandleGetSourceUI status=%d body=%s", uiRec.Code, uiRec.Body.String())
 	}
 }

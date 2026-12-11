@@ -413,6 +413,7 @@ export interface SourcePluginDescriptor {
   promptTemplate?: string
   defaultLimit?: number
   itemCount?: number
+  hasUI?: boolean
 }
 
 export interface SourceAttachment {
@@ -453,7 +454,7 @@ export const getAgentSourcePlugins = (
 export const getAgentSourceItems = (
   pluginId: string,
   opts?: { query?: string; params?: Record<string, string>; limit?: number; refresh?: boolean; deviceId?: string }
-): Promise<{ pluginId: string; items: SourceItem[]; count?: number; cached?: boolean }> => {
+): Promise<{ pluginId: string; items: SourceItem[]; meta?: Record<string, any>; count?: number; cached?: boolean }> => {
   const cleanParams: Record<string, string> = {}
   if (opts?.params) {
     for (const [k, v] of Object.entries(opts.params)) {
@@ -482,6 +483,17 @@ export const getAgentSourceDetail = (
     params: {
       pluginId,
       id,
+      deviceId: deviceId || undefined
+    }
+  })
+
+export const getAgentSourceUI = (
+  pluginId: string,
+  deviceId?: string
+): Promise<{ pluginId: string; html: string; hash?: string }> =>
+  agentApi.get('/agent/sources/ui', {
+    params: {
+      pluginId,
       deviceId: deviceId || undefined
     }
   })

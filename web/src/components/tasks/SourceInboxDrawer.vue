@@ -1,8 +1,9 @@
 <template>
   <Teleport to="body">
-    <Transition name="source-drawer-fade">
+    <Transition name="source-drawer-slide">
       <div v-if="visible" class="source-drawer-overlay" @click.self="close">
         <div class="source-drawer-sheet" role="dialog" aria-modal="true" aria-label="Source Plugins">
+          <div class="sheet-drag-handle"></div>
           <header class="source-drawer-header">
             <div class="source-header-left">
               <span class="source-header-icon">{{ activePlugin?.icon || '🔌' }}</span>
@@ -15,11 +16,11 @@
               <button
                 type="button"
                 class="source-icon-btn"
-                :disabled="loading || !activePlugin"
+                :disabled="loading || uiLoading || !activePlugin"
                 title="Refresh from local plugin"
-                @click="loadItems(true)"
+                @click="refreshActive"
               >
-                <span :class="{ 'is-spinning': loading }">↻</span>
+                <span :class="{ 'is-spinning': loading || uiLoading }">↻</span>
               </button>
               <button type="button" class="source-icon-btn" title="Close" @click="close">✕</button>
             </div>
@@ -42,6 +43,19 @@
             </button>
           </nav>
 
+          <PluginUiSandbox
+            v-if="activePlugin?.hasUI"
+            ref="sandboxRef"
+            :plugin="activePlugin"
+            :device-id="deviceId"
+            :render-prompt="renderPrompt"
+            @loading-change="uiLoading = $event"
+            @dispatch="emit('dispatch', $event)"
+            @preview-image="(url, title) => emit('preview-image', url, title)"
+            @close="close"
+          />
+
+          <template v-else>
           <div v-if="hasFields" class="source-fields-form">
             <div class="source-fields-grid">
               <label v-for="field in activePlugin!.fields" :key="field.key" class="source-field-item">
@@ -219,6 +233,7 @@
               </button>
             </div>
           </footer>
+          </template>
         </div>
       </div>
     </Transition>
@@ -234,6 +249,8 @@ import {
   type SourceAttachment,
   type SourceItem
 } from '@agent/api/agent'
+import { resolveAssetUrl } from '@agent/utils/agentChat'
+import PluginUiSandbox from '@agent/components/tasks/PluginUiSandbox.vue'
 
 const props = defineProps<{
   visible: boolean
@@ -261,7 +278,7 @@ const loading = ref(false)
 const errorMessage = ref('')
 const queryInput = ref('')
 const paramValues = ref<Record<string, string>>({})
-const PAGE_SIZE = 1
+const PAGE_SIZE = 10
 const currentLimit = ref(PAGE_SIZE)
 // 加载更多后数量未增长，说明已到底
 const exhausted = ref(false)
@@ -270,6 +287,9 @@ const selectedIds = ref<string[]>([])
 const expandedId = ref<string | null>(null)
 const detailLoadingId = ref<string | null>(null)
 const itemCache = new Map<string, SourceItem[]>()
+
+const sandboxRef = ref<InstanceType<typeof PluginUiSandbox> | null>(null)
+const uiLoading = ref(false)
 
 const MAX_LIMIT = 50
 
@@ -310,10 +330,7 @@ function recentKey(pluginId: string): string {
 }
 
 function resolveAttachmentUrl(att: SourceAttachment): string {
-  if (att.previewUrl) return att.previewUrl
-  if (att.url) return att.url
-  if (att.key) return `/api/agent/assets/view?key=${encodeURIComponent(att.key)}`
-  return ''
+  return resolveAssetUrl(att)
 }
 
 function openAttachmentPreview(att: SourceAttachment) {
@@ -436,6 +453,16 @@ function close() {
   emit('update:visible', false)
 }
 
+function refreshActive() {
+  const plugin = activePlugin.value
+  if (!plugin) return
+  if (plugin.hasUI) {
+    sandboxRef.value?.refresh()
+    return
+  }
+  void loadItems(true)
+}
+
 function selectPlugin(pluginId: string) {
   if (activePluginId.value === pluginId) return
   activePluginId.value = pluginId
@@ -443,6 +470,7 @@ function selectPlugin(pluginId: string) {
   expandedId.value = null
   errorMessage.value = ''
   const targetPlugin = props.plugins.find(p => p.id === pluginId)
+  if (targetPlugin?.hasUI) return
   initPluginInputs(targetPlugin)
   currentLimit.value = pageSizeOf(targetPlugin)
   exhausted.value = false
@@ -619,6 +647,7 @@ watch(
     activePluginId.value = targetId
     if (targetId) {
       const targetPlugin = props.plugins.find(p => p.id === targetId)
+      if (targetPlugin?.hasUI) return
       initPluginInputs(targetPlugin)
       currentLimit.value = pageSizeOf(targetPlugin)
       exhausted.value = false
@@ -635,43 +664,44 @@ watch(
   z-index: 1200;
   background: rgba(15, 23, 42, 0.45);
   backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
   display: flex;
-  justify-content: flex-end;
+  justify-content: center;
   align-items: flex-end;
 }
 
 .source-drawer-sheet {
   width: 100%;
-  max-width: 520px;
-  height: 85vh;
-  max-height: 760px;
+  max-width: 760px;
+  height: 86vh;
+  max-height: 86vh;
   background: var(--agent-surface, #ffffff);
   color: var(--agent-text, #0f172a);
   border-radius: 18px 18px 0 0;
-  box-shadow: 0 -10px 35px rgba(15, 23, 42, 0.2);
+  box-shadow: 0 -8px 30px rgba(15, 23, 42, 0.22);
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-@media (min-width: 720px) {
-  .source-drawer-overlay {
-    align-items: stretch;
-  }
-  .source-drawer-sheet {
-    height: 100vh;
-    max-height: none;
-    border-radius: 16px 0 0 16px;
-  }
+.sheet-drag-handle {
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--agent-border-strong, #cbd5e1);
+  margin: 10px auto 2px;
+  flex-shrink: 0;
 }
 
 .source-drawer-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 16px;
+  padding: 10px 16px 12px;
   border-bottom: 1px solid var(--agent-border, #e2e8f0);
   gap: 12px;
+  flex-shrink: 0;
 }
 
 .source-header-left {
@@ -744,6 +774,7 @@ watch(
 
 .source-plugin-tabs {
   display: flex;
+  flex-shrink: 0;
   gap: 6px;
   padding: 10px 16px;
   overflow-x: auto;
@@ -892,7 +923,9 @@ watch(
 }
 
 .source-query-input {
-  flex: 1;
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 0 0 auto;
   min-width: 0;
   width: 100%;
   height: 36px;
@@ -907,6 +940,10 @@ watch(
   line-height: 34px;
   outline: none;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.source-query-bar .source-query-input {
+  flex: 1 1 0%;
 }
 
 .source-query-input::placeholder {
@@ -1221,13 +1258,23 @@ watch(
   gap: 8px;
 }
 
-.source-drawer-fade-enter-active,
-.source-drawer-fade-leave-active {
-  transition: opacity 0.18s ease;
+.source-drawer-slide-enter-active,
+.source-drawer-slide-leave-active {
+  transition: opacity 0.2s ease;
 }
 
-.source-drawer-fade-enter-from,
-.source-drawer-fade-leave-to {
+.source-drawer-slide-enter-active .source-drawer-sheet,
+.source-drawer-slide-leave-active .source-drawer-sheet {
+  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.source-drawer-slide-enter-from,
+.source-drawer-slide-leave-to {
   opacity: 0;
+}
+
+.source-drawer-slide-enter-from .source-drawer-sheet,
+.source-drawer-slide-leave-to .source-drawer-sheet {
+  transform: translateY(100%);
 }
 </style>

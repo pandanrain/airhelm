@@ -3,6 +3,8 @@ package plugins
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -35,9 +37,53 @@ type Manifest struct {
 	QueryPlaceholder string   `yaml:"query_placeholder,omitempty"`
 	Fields           any      `yaml:"fields,omitempty"`
 	PromptTemplate   string   `yaml:"prompt_template,omitempty"`
+	UI               string   `yaml:"ui,omitempty"`
 	TimeoutSec       int      `yaml:"timeout_sec,omitempty"`
 
 	Dir string `yaml:"-"`
+}
+
+const maxPluginUIBytes = 1 << 20 // 1 MiB
+
+func (m Manifest) resolveUIFile() (string, error) {
+	uiRel := strings.TrimSpace(m.UI)
+	if uiRel == "" {
+		return "", fmt.Errorf("plugin %q does not declare a ui file", m.ID)
+	}
+	if filepath.IsAbs(uiRel) {
+		return "", fmt.Errorf("plugin %q ui path must be relative", m.ID)
+	}
+	ext := strings.ToLower(filepath.Ext(uiRel))
+	if ext != ".html" && ext != ".htm" {
+		return "", fmt.Errorf("plugin %q ui file must be .html or .htm", m.ID)
+	}
+	baseAbs, err := filepath.EvalSymlinks(m.Dir)
+	if err != nil {
+		baseAbs, err = filepath.Abs(m.Dir)
+		if err != nil {
+			return "", err
+		}
+	}
+	candidate := filepath.Clean(filepath.Join(baseAbs, uiRel))
+	targetAbs, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(baseAbs, targetAbs)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return "", fmt.Errorf("plugin %q ui file escapes plugin directory", m.ID)
+	}
+	info, err := os.Stat(targetAbs)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("plugin %q ui path is not a regular file", m.ID)
+	}
+	if info.Size() > maxPluginUIBytes {
+		return "", fmt.Errorf("plugin %q ui file exceeds %d bytes", m.ID, maxPluginUIBytes)
+	}
+	return targetAbs, nil
 }
 
 func (m Manifest) Descriptor() proto.SourcePluginDescriptor {
@@ -47,6 +93,7 @@ func (m Manifest) Descriptor() proto.SourcePluginDescriptor {
 			rawFields = encoded
 		}
 	}
+	_, uiErr := m.resolveUIFile()
 	return proto.SourcePluginDescriptor{
 		ID:               m.ID,
 		Name:             m.Name,
@@ -58,6 +105,7 @@ func (m Manifest) Descriptor() proto.SourcePluginDescriptor {
 		QueryPlaceholder: m.QueryPlaceholder,
 		Fields:           rawFields,
 		PromptTemplate:   m.PromptTemplate,
+		HasUI:            uiErr == nil,
 	}
 }
 
@@ -226,9 +274,15 @@ func (m *Manager) ListItems(ctx context.Context, pluginID, query string, limit i
 
 // ListItemsWithParams invokes the plugin's `list` action with optional query string and raw JSON params.
 func (m *Manager) ListItemsWithParams(ctx context.Context, pluginID, query string, rawParams json.RawMessage, limit int) ([]proto.SourceItem, error) {
+	items, _, err := m.ListWithMeta(ctx, pluginID, query, rawParams, limit)
+	return items, err
+}
+
+// ListWithMeta invokes the plugin's `list` action and preserves any extra top-level metadata fields returned alongside `items`.
+func (m *Manager) ListWithMeta(ctx context.Context, pluginID, query string, rawParams json.RawMessage, limit int) ([]proto.SourceItem, json.RawMessage, error) {
 	mf, err := m.findManifest(pluginID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if limit <= 0 {
 		limit = 20
@@ -244,32 +298,62 @@ func (m *Manager) ListItemsWithParams(ctx context.Context, pluginID, query strin
 	}
 	raw, err := m.runPlugin(ctx, mf, "list", payload, "list")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(raw) == 0 {
-		return []proto.SourceItem{}, nil
+		return []proto.SourceItem{}, nil, nil
 	}
 
 	var items []proto.SourceItem
+	var meta json.RawMessage
 	if raw[0] == '[' {
 		if err := json.Unmarshal(raw, &items); err != nil {
-			return nil, fmt.Errorf("plugin %s returned invalid JSON array: %w", mf.ID, err)
+			return nil, nil, fmt.Errorf("plugin %s returned invalid JSON array: %w", mf.ID, err)
 		}
 	} else {
-		var wrapped struct {
-			Items []proto.SourceItem `json:"items"`
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return nil, nil, fmt.Errorf("plugin %s returned invalid JSON object: %w", mf.ID, err)
 		}
-		if err := json.Unmarshal(raw, &wrapped); err != nil {
-			return nil, fmt.Errorf("plugin %s returned invalid JSON object: %w", mf.ID, err)
+		if rawItems, ok := obj["items"]; ok && len(bytes.TrimSpace(rawItems)) > 0 && string(bytes.TrimSpace(rawItems)) != "null" {
+			if err := json.Unmarshal(rawItems, &items); err != nil {
+				return nil, nil, fmt.Errorf("plugin %s returned invalid items array: %w", mf.ID, err)
+			}
 		}
-		items = wrapped.Items
+		delete(obj, "items")
+		if len(obj) > 0 {
+			if encoded, err := json.Marshal(obj); err == nil {
+				meta = encoded
+			}
+		}
 	}
 	for i := range items {
 		if items[i].PluginID == "" {
 			items[i].PluginID = mf.ID
 		}
 	}
-	return items, nil
+	return items, meta, nil
+}
+
+// GetUI reads the plugin's declared local HTML UI bundle within its directory and returns the content and short SHA-256 hash.
+func (m *Manager) GetUI(pluginID string) (string, string, error) {
+	mf, err := m.findManifest(pluginID)
+	if err != nil {
+		return "", "", err
+	}
+	target, err := mf.resolveUIFile()
+	if err != nil {
+		return "", "", err
+	}
+	data, err := os.ReadFile(target)
+	if err != nil {
+		return "", "", err
+	}
+	if len(data) > maxPluginUIBytes {
+		return "", "", fmt.Errorf("plugin %q ui file exceeds %d bytes", mf.ID, maxPluginUIBytes)
+	}
+	sum := sha256.Sum256(data)
+	return string(data), hex.EncodeToString(sum[:8]), nil
 }
 
 // GetDetail invokes the plugin's `detail` action for a single item.

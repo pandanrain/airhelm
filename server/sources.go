@@ -168,13 +168,17 @@ func (s *Server) HandleGetSourceItems(w http.ResponseWriter, r *http.Request) {
 			if items == nil {
 				items = []proto.SourceItem{}
 			}
-			writeSuccess(w, map[string]any{
+			resp := map[string]any{
 				"deviceId": targetDevice,
 				"pluginId": pluginID,
 				"query":    query,
 				"items":    items,
 				"online":   true,
-			})
+			}
+			if len(res.Meta) > 0 {
+				resp["meta"] = res.Meta
+			}
+			writeSuccess(w, resp)
 			return
 		}
 	}
@@ -238,6 +242,51 @@ func (s *Server) HandleGetSourceDetail(w http.ResponseWriter, r *http.Request) {
 		"deviceId": targetDevice,
 		"pluginId": pluginID,
 		"item":     res.Item,
+	})
+}
+
+func (s *Server) HandleGetSourceUI(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	sess, ok := s.requireSession(w, r)
+	if !ok {
+		return
+	}
+
+	pluginID := strings.TrimSpace(r.URL.Query().Get("pluginId"))
+	if pluginID == "" {
+		pluginID = strings.TrimSpace(r.URL.Query().Get("plugin"))
+	}
+	if pluginID == "" {
+		writeError(w, http.StatusBadRequest, "missing pluginId")
+		return
+	}
+
+	targetDevice, online := s.resolveSourceTargetDevice(sess, r.URL.Query().Get("deviceId"))
+	if targetDevice == "" || !online {
+		writeError(w, http.StatusServiceUnavailable, "target device is offline")
+		return
+	}
+
+	res, got := s.dispatchSourceRequest(r, targetDevice, "fetch_source_ui", map[string]any{
+		"pluginId": pluginID,
+	}, 10*time.Second)
+	if !got {
+		writeError(w, http.StatusGatewayTimeout, "timed out waiting for source plugin ui")
+		return
+	}
+	if res.Error != "" {
+		writeError(w, http.StatusBadGateway, res.Error)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeSuccess(w, map[string]any{
+		"deviceId": targetDevice,
+		"pluginId": pluginID,
+		"html":     res.HTML,
+		"hash":     res.Hash,
 	})
 }
 
@@ -326,6 +375,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/agent/sources/plugins", s.HandleGetSourcePlugins)
 	mux.HandleFunc("/api/agent/sources/items", s.HandleGetSourceItems)
 	mux.HandleFunc("/api/agent/sources/detail", s.HandleGetSourceDetail)
+	mux.HandleFunc("/api/agent/sources/ui", s.HandleGetSourceUI)
 	mux.HandleFunc("/api/agent/doctor", s.HandleGetDoctor)
 	mux.HandleFunc("/api/agent/doctor/refresh", s.HandlePostDoctorRefresh)
 	mux.HandleFunc("/api/agent/assets/presign", s.HandlePostAssetPresign)

@@ -16,6 +16,7 @@ type SourcePluginDescriptor struct {
 	QueryPlaceholder string          `json:"queryPlaceholder,omitempty" yaml:"query_placeholder,omitempty"`
 	Fields           json.RawMessage `json:"fields,omitempty" yaml:"-"`
 	PromptTemplate   string          `json:"promptTemplate,omitempty" yaml:"prompt_template,omitempty"`
+	HasUI            bool            `json:"hasUI,omitempty" yaml:"-"`
 }
 
 // SourceItem is the unified item format returned by any source plugin.
@@ -37,9 +38,12 @@ type SourceItem struct {
 
 // SourceQueryResult carries a request-correlated plugin response reported back on heartbeat.
 type SourceQueryResult struct {
-	RequestID string       `json:"requestId"`
-	PluginID  string       `json:"pluginId"`
-	Items     []SourceItem `json:"items,omitempty"`
-	Item      *SourceItem  `json:"item,omitempty"`
-	Error     string       `json:"error,omitempty"`
+	RequestID string          `json:"requestId"`
+	PluginID  string          `json:"pluginId"`
+	Items     []SourceItem    `json:"items,omitempty"`
+	Meta      json.RawMessage `json:"meta,omitempty"`
+	Item      *SourceItem     `json:"item,omitempty"`
+	HTML      string          `json:"html,omitempty"`
+	Hash      string          `json:"hash,omitempty"`
+	Error     string          `json:"error,omitempty"`
 }

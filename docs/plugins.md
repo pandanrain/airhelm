@@ -55,6 +55,7 @@ prompt_template: |
 | `query_label` / `query_placeholder` | No | Hints for the single query input bar. |
 | `fields` | No | Optional list of declarative input fields (`key`, `label`, `placeholder`, `default`, `required`). Rendered as multi-field inputs and sent as a single JSON `params` object. |
 | `has_detail` | No | Enables lazy on-demand `detail` fetches when expanding an item. |
+| `ui` | No | Relative path to a self-contained `.html` file inside the plugin directory, rendered inside a strict `sandbox="allow-scripts"` iframe instead of the default card list. |
 | `prompt_template` | No | Template rendered when clicking **Send to Agent**. Supports `{{id}}`, `{{title}}`, `{{summary}}`, `{{body}}`, `{{author}}`, `{{status}}`, `{{severity}}`, `{{url}}`, `{{plugin}}`. |
 | `timeout_sec` | No | Subprocess timeout in seconds (default `20`, max `60`). |
 
@@ -105,6 +106,23 @@ For `list`, print either a JSON array `[...]` or `{"items": [...]}` of `SourceIt
 ```
 
 For `detail`, print a single `SourceItem` JSON object. Non-zero exit codes return `stderr` as the user-visible error message in the drawer.
+
+---
+
+## Custom Local UI (`ui: ui.html`)
+
+Plugins can optionally ship a single-file `.html` UI inside `~/.airhelm/plugins/<id>/` (max 1 MiB). Airhelm relays the file on demand, locks it down with `sandbox="allow-scripts"` (no `allow-same-origin`) and a strict `connect-src 'none'` CSP, and injects `window.airhelm`:
+
+- `airhelm.plugin` — manifest metadata (`id`, `name`, `fields`, `promptTemplate`, ...)
+- `airhelm.theme` / `airhelm.onThemeChange(fn)` — current `'light' | 'dark'` theme & CSS variables
+- `airhelm.onRefresh(fn)` — called when the user clicks the drawer's refresh button
+- `airhelm.list({ query, params, limit, refresh })` → `{ items, meta, cached }` (`meta` carries any extra top-level JSON keys returned alongside `items`)
+- `airhelm.detail(id)` → `{ item }`
+- `airhelm.loadAsset(attachment)` → `blob:` URL fetched via host credentials without exposing session tokens
+- `airhelm.previewImage(attachment, title)` — opens the native Airhelm lightbox
+- `airhelm.dispatch(items, prompt)` — populates the Airhelm composer and closes the drawer
+- `airhelm.getState(key, fallback)` / `airhelm.setState(key, value)` — plugin-scoped persistence
+- `airhelm.toast(level, message)` / `airhelm.openUrl(url)` / `airhelm.close()`
 
 ---
 

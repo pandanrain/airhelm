@@ -1354,7 +1354,7 @@ func (c *BrokerClient) executeActionAsync(act *model.ActionCommand) {
 		return
 	}
 
-	if act.Action == "refresh_source" || act.Action == "fetch_source_detail" {
+	if act.Action == "refresh_source" || act.Action == "fetch_source_detail" || act.Action == "fetch_source_ui" {
 		reqID, _ := act.Payload["requestId"].(string)
 		pluginID, _ := act.Payload["pluginId"].(string)
 		query, _ := act.Payload["query"].(string)
@@ -1383,19 +1383,29 @@ func (c *BrokerClient) executeActionAsync(act *model.ActionCommand) {
 				RequestID: reqID,
 				PluginID:  pluginID,
 			}
-			if actionType == "fetch_source_detail" {
+			switch actionType {
+			case "fetch_source_detail":
 				item, err := mgr.GetDetail(context.Background(), pluginID, itemID)
 				if err != nil {
 					res.Error = err.Error()
 				} else {
 					res.Item = item
 				}
-			} else {
-				items, err := mgr.ListItemsWithParams(context.Background(), pluginID, query, rawParams, limit)
+			case "fetch_source_ui":
+				html, hash, err := mgr.GetUI(pluginID)
+				if err != nil {
+					res.Error = err.Error()
+				} else {
+					res.HTML = html
+					res.Hash = hash
+				}
+			default:
+				items, meta, err := mgr.ListWithMeta(context.Background(), pluginID, query, rawParams, limit)
 				if err != nil {
 					res.Error = err.Error()
 				} else {
 					res.Items = items
+					res.Meta = meta
 					c.sourcesMu.Lock()
 					if c.cachedSourceItems == nil {
 						c.cachedSourceItems = make(map[string][]model.SourceItem)

@@ -113,3 +113,60 @@ printf '[{"id":"1","title":"Params Check","summary":"%s"}]' "$(printf '%s' "$AIR
 		t.Fatalf("unexpected items: %+v", items)
 	}
 }
+
+func TestManagerLocalUIAndListMeta(t *testing.T) {
+	home := t.TempDir()
+	pluginDir := filepath.Join(home, ".airhelm", "plugins", "custom-ui")
+	if err := os.MkdirAll(pluginDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	manifest := `id: custom-ui
+name: Custom UI Demo
+command: ["./run.sh"]
+ui: ui.html
+`
+	if err := os.WriteFile(filepath.Join(pluginDir, "plugin.yaml"), []byte(manifest), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "ui.html"), []byte("<!doctype html><html><body>hello</body></html>"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/usr/bin/env sh
+printf '{"items":[{"id":"1","title":"Item 1"}],"chatName":"BUG Group","hasMore":true}'
+`
+	if err := os.WriteFile(filepath.Join(pluginDir, "run.sh"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(home, "")
+	descs := mgr.DiscoverDescriptors()
+	if len(descs) != 1 || !descs[0].HasUI {
+		t.Fatalf("expected HasUI=true, got %+v", descs)
+	}
+
+	html, hash, err := mgr.GetUI("custom-ui")
+	if err != nil || !strings.Contains(html, "hello") || hash == "" {
+		t.Fatalf("GetUI failed: err=%v hash=%q html=%q", err, hash, html)
+	}
+
+	items, meta, err := mgr.ListWithMeta(context.Background(), "custom-ui", "", nil, 10)
+	if err != nil || len(items) != 1 || !strings.Contains(string(meta), `"chatName":"BUG Group"`) {
+		t.Fatalf("ListWithMeta failed: err=%v items=%+v meta=%s", err, items, string(meta))
+	}
+
+	// Reject path traversal ui declaration
+	escapeDir := filepath.Join(home, ".airhelm", "plugins", "escape-ui")
+	if err := os.MkdirAll(escapeDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".airhelm", "secret.html"), []byte("secret"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(escapeDir, "plugin.yaml"), []byte("id: escape-ui\nname: Escape\ncommand: [\"./run.sh\"]\nui: ../../secret.html\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := mgr.GetUI("escape-ui"); err == nil {
+		t.Fatal("expected error when ui path escapes plugin directory")
+	}
+}
