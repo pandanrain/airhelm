@@ -96,14 +96,34 @@ https://github.com/user-attachments/assets/c6cd5a76-5ef3-4184-b602-6e39d590deae
 
 ## 本地数据源插件（`~/.airhelm/plugins/`）
 
-Airhelm 核心保持完全中立，不硬编码任何特定公司的缺陷库或 IM 工具。通过本地插件目录，你可以在**不部署中心中继、凭据全程不离开本机**的前提下，接入 GitHub Issues、Linear、Jira 或公司内部工具：
+Airhelm 核心保持完全中立，不硬编码任何特定公司的缺陷库或 IM 工具。通过本地插件目录，你可以在**不部署中心中继、凭据全程不离开本机**的前提下，接入 GitHub Issues/PRs、Linear、Jira、Sentry 或公司内部工具：
 
 ```bash
+# 直接体验内置的 GitHub Issues / PRs 示例（带沙箱自定义 ui.html）：
 mkdir -p ~/.airhelm/plugins
 cp -r examples/plugins/github-issues ~/.airhelm/plugins/github-issues
+cp -r examples/plugins/github-prs ~/.airhelm/plugins/github-prs
+
+# 或一条命令创建自定义插件脚手架（plugin.yaml + run.mjs + ui.html）：
+airhelm plugin init my-tracker --name "My Tracker"
 ```
 
-本地守护进程会自动发现 `~/.airhelm/plugins/*/plugin.yaml` 并在 Web/手机端顶栏呈现 **Sources 抽屉**，支持一键拉取清单、展开详情并直接带入 Agent 发单框。完整开发协议见 [docs/plugins.md](docs/plugins.md)。
+本地守护进程会自动发现 `~/.airhelm/plugins/*/plugin.yaml` 并在 Web/手机端呈现底部 **Sources 抽屉**。插件可选自带单文件 `ui.html`，通过严格 CSP（`sandbox="allow-scripts"` + `connect-src 'none'`）与 `window.airhelm` 宿主桥在隔离沙箱中安全运行。完整开发协议见 [docs/plugins.md](docs/plugins.md)。
+
+---
+
+## 任务状态通知钩子（飞书 / Slack / Discord / Webhook）
+
+当任务**完成**、**失败**或**停在 `WAITING_APPROVAL` 等待写操作确认**时，自动推送带直达链接的消息提醒，配好后可执行 `airhelm notify test` 验证连通性：
+
+```yaml
+notifications:
+  webhooks:
+    - name: team-alert
+      url: https://open.feishu.cn/open-apis/bot/v2/hook/xxx # 自动识别飞书 / Slack / Discord / 通用 JSON
+      events: [waiting_approval, failed, completed]          # 留空默认接收全部事件
+      secret: ""                                           # 可选：通用 Webhook 的 HMAC-SHA256 签名密钥
+```
 
 ---
 
@@ -114,8 +134,15 @@ cp -r examples/plugins/github-issues ~/.airhelm/plugins/github-issues
 安装官方构建产物（支持 macOS 与 Linux）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/pandanrain/Airhelm/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/pandanrain/airhelm/main/scripts/install.sh | sh
 airhelm up
+```
+
+也支持直接拉取 GHCR 多架构中继镜像（`linux/amd64`、`linux/arm64`），或在 [GitHub Releases](https://github.com/pandanrain/airhelm/releases) 获取随版本自动生成的 `airhelm.rb` Homebrew Formula：
+
+```bash
+docker run -d --name airhelm-server -p 6790:6790 -v airhelm-data:/data/airhelm-server \
+  ghcr.io/pandanrain/airhelm-server:latest
 ```
 
 或从源码编译运行（需 Go 1.26+ 与 Node.js 22+）：
@@ -153,7 +180,7 @@ docker compose up -d --build
 airhelm up -d --server https://your-relay.example.com --engine claude --mode ask
 ```
 
-> **安全约束**：非本机回环地址的 `--server` 参数必须使用 `https://`（仅 `127.0.0.1` / `localhost` 允许使用 `http://`）。
+> **安全约束**：非本机回环地址的 `--server` 参数必须使用 `https://`（仅 `127.0.0.1` / `localhost` 允许使用 `http://`）。完整安全模型、沙箱隔离边界与 `airhelm doctor` 自检项见 [docs/security.md](docs/security.md)。
 > - **macOS 托管**：`launchd` LaunchAgent（`~/Library/LaunchAgents/io.airhelm.agent.plist`）。
 > - **Linux 托管**：`systemd --user` 单元（`~/.config/systemd/user/airhelm.service`）。
 
@@ -216,6 +243,8 @@ server {
 | `airhelm restart` | 平滑重启后台服务。 |
 | `airhelm update` | 更新 `airhelm` 二进制并平滑重启。 |
 | `airhelm init` | 交互式配置向导（支持 `--yes`、`--server`、`--workspace`、`--engine`、`--mode`）。 |
+| `airhelm plugin` | 管理本地数据源插件（`plugin list` 查看、`plugin init <id>` 生成脚手架）。 |
+| `airhelm notify` | 测试已配置的通知 Webhook（`notify test`）。 |
 | `airhelm version` | 打印版本与平台架构信息。 |
 
 ---
@@ -242,8 +271,8 @@ engine_models:
 
 remote_control:
   server_url: https://airhelm.example.com
-  sync_interval_sec: 5
-  strict_tls: true # 连接公网 HTTPS 中继建议开启
+  sync_interval_sec: 12
+  # tls_ca_file: /path/to/ca.pem  # 可选：内网自签中继的自定义 CA 证书路径
 ```
 
 ### 中继服务端参数与环境变量（`airhelm-server`）

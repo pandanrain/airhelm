@@ -69,16 +69,38 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin || !ownsPath(url.pathname)) return
 
   if (request.mode === 'navigate') {
-    const network = fetch(request, { cache: 'no-store' })
-      .then((response) => {
-        if (!response.ok || !ownsPath(new URL(response.url).pathname)) return response
-        const copy = response.clone()
-        return caches.open(CACHE_NAME)
-          .then((cache) => cache.put(APP_ROOT, copy))
-          .then(() => response)
-      })
+    event.respondWith((async () => {
+      const current = await caches.open(CACHE_NAME)
+      const cached = await current.match(APP_ROOT, { ignoreVary: true })
 
-    event.respondWith(network.catch(async () => (await matchCached(APP_ROOT)) || Response.error()))
+      const revalidate = fetch(request, { cache: 'no-store' })
+        .then(async (response) => {
+          if (!response.ok || !ownsPath(new URL(response.url).pathname)) return response
+          const copy = response.clone()
+          let changed = false
+          if (cached) {
+            try {
+              const [oldHtml, newHtml] = await Promise.all([
+                cached.clone().text(),
+                response.clone().text(),
+              ])
+              changed = oldHtml !== newHtml
+            } catch {}
+          }
+          await current.put(APP_ROOT, copy)
+          if (changed && self.registration && typeof self.registration.update === 'function') {
+            void self.registration.update().catch(() => {})
+          }
+          return response
+        })
+
+      if (cached) {
+        event.waitUntil(revalidate.catch(() => {}))
+        return cached
+      }
+
+      return revalidate.catch(async () => (await matchCached(APP_ROOT)) || Response.error())
+    })())
     return
   }
 

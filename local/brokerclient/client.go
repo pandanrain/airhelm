@@ -219,6 +219,11 @@ type BrokerClient struct {
 	activeSubscribedTasksMu sync.RWMutex
 	hasRunningNativeTask    bool
 	hasRunningManagedTask   bool
+
+	// 外部任务事件通知（Webhook / 飞书 / Slack / Discord）状态变更去重
+	notifyMu       sync.Mutex
+	notifySeeded   bool
+	lastTaskStatus map[string]model.TaskStatus
 }
 
 func (c *BrokerClient) GetActiveSubscribedTaskIDs() []string {
@@ -589,6 +594,19 @@ func NewBrokerClient(cfg *config.AgentConfig) *BrokerClient {
 	if devID == "" {
 		devID = getStableDeviceID()
 	}
+	var relayTLS *tls.Config
+	if cfg != nil {
+		var tlsErr error
+		relayTLS, tlsErr = cfg.RemoteControl.BuildTLSConfig()
+		if tlsErr != nil {
+			log.Printf("[BrokerClient] ⚠️ 加载 tls_ca_file 失败，将使用系统证书池: %v", tlsErr)
+		}
+	} else {
+		relayTLS = &tls.Config{}
+	}
+	if relayTLS != nil && relayTLS.InsecureSkipVerify {
+		log.Printf("[BrokerClient] ⚠️ WARNING: remote_control.insecure_skip_verify is enabled; TLS certificate verification is disabled for %s", serverURL)
+	}
 	client := &BrokerClient{
 		cfg:        cfg,
 		ingressMgr: ingress.NewIngressManager(cfg),
@@ -599,9 +617,7 @@ func NewBrokerClient(cfg *config.AgentConfig) *BrokerClient {
 			Transport: &http.Transport{
 				ForceAttemptHTTP2: false,
 				TLSNextProto:      make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
-				// airhelm 通常运行在内网并通过自签证书访问治理服务；
-				// 配置 strict_tls: true 可强制校验证书（远程更新通道默认已强制校验）。
-				TLSClientConfig: &tls.Config{InsecureSkipVerify: cfg == nil || !cfg.RemoteControl.StrictTLS}, //nolint:gosec
+				TLSClientConfig:   relayTLS,
 				MaxIdleConns:      10,
 				IdleConnTimeout:   30 * time.Second,
 				DisableKeepAlives: false,
@@ -926,6 +942,7 @@ func (c *BrokerClient) SendHeartbeatOnce() ([]*model.ActionCommand, error) {
 		}
 	}
 	c.hasRunningNativeTask = hasRunningNative
+	c.checkAndDispatchNotifications(sanitizedTasks, hostname)
 
 	// 定期 (每 30 秒) 扫描 ~/.airhelm/plugins 下的本地数据源插件描述
 	c.sourcesMu.Lock()
@@ -2040,7 +2057,12 @@ func (c *BrokerClient) StartSyncLoop(stopCh <-chan struct{}) {
 
 func (c *BrokerClient) startActionWakeupStream(stopCh <-chan struct{}) {
 	safego.Go(func() {
-		insecure := c.cfg == nil || !c.cfg.RemoteControl.StrictTLS
+		streamTLS := &tls.Config{}
+		if c.cfg != nil {
+			if built, err := c.cfg.RemoteControl.BuildTLSConfig(); built != nil && err == nil {
+				streamTLS = built
+			}
+		}
 		streamClient := &http.Client{
 			Transport: &http.Transport{
 				DialContext: (&net.Dialer{
@@ -2050,7 +2072,7 @@ func (c *BrokerClient) startActionWakeupStream(stopCh <-chan struct{}) {
 				ResponseHeaderTimeout: 10 * time.Second,
 				ForceAttemptHTTP2:     false,
 				TLSNextProto:          make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
-				TLSClientConfig:       &tls.Config{InsecureSkipVerify: insecure}, //nolint:gosec
+				TLSClientConfig:       streamTLS,
 				IdleConnTimeout:       60 * time.Second,
 			},
 		}

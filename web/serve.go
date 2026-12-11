@@ -1,14 +1,20 @@
 package agentweb
 
 import (
+	"bytes"
+	"compress/gzip"
 	"embed"
 	"fmt"
 	"io/fs"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 )
 
 const BasePath = "/"
@@ -76,8 +82,106 @@ func RedirectToConsole(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, target, http.StatusTemporaryRedirect)
 }
 
+type cachedGzipAsset struct {
+	gz          []byte
+	contentType string
+}
+
+func isCompressibleExt(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".html", ".js", ".mjs", ".css", ".svg", ".webmanifest", ".json", ".sh":
+		return true
+	default:
+		return false
+	}
+}
+
+func contentTypeForPath(path string) string {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".html":
+		return "text/html; charset=utf-8"
+	case ".js", ".mjs":
+		return "application/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	case ".webmanifest":
+		return "application/manifest+json"
+	case ".json":
+		return "application/json; charset=utf-8"
+	case ".sh":
+		return "text/x-shellscript; charset=utf-8"
+	default:
+		if ct := mime.TypeByExtension(filepath.Ext(path)); ct != "" {
+			return ct
+		}
+		return "application/octet-stream"
+	}
+}
+
+func acceptsGzip(header string) bool {
+	for _, part := range strings.Split(header, ",") {
+		tok := strings.TrimSpace(strings.SplitN(part, ";", 2)[0])
+		if strings.EqualFold(tok, "gzip") {
+			return true
+		}
+	}
+	return false
+}
+
 func spa(dist fs.FS) http.Handler {
 	files := http.FileServer(http.FS(dist))
+	var gzCache sync.Map // clean fs path -> *cachedGzipAsset
+
+	serveGzip := func(w http.ResponseWriter, r *http.Request, relPath string) bool {
+		if !isCompressibleExt(relPath) {
+			return false
+		}
+		w.Header().Add("Vary", "Accept-Encoding")
+		if r.Method != http.MethodGet || r.Header.Get("Range") != "" || !acceptsGzip(r.Header.Get("Accept-Encoding")) {
+			return false
+		}
+		if v, ok := gzCache.Load(relPath); ok {
+			if cached, ok2 := v.(*cachedGzipAsset); ok2 && cached != nil {
+				w.Header().Set("Content-Type", cached.contentType)
+				w.Header().Set("Content-Encoding", "gzip")
+				w.Header().Set("Content-Length", strconv.Itoa(len(cached.gz)))
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(cached.gz)
+				return true
+			}
+			return false
+		}
+		raw, err := fs.ReadFile(dist, relPath)
+		if err != nil || len(raw) < 512 {
+			gzCache.Store(relPath, (*cachedGzipAsset)(nil))
+			return false
+		}
+		var buf bytes.Buffer
+		gw, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+		if err != nil {
+			return false
+		}
+		if _, err := gw.Write(raw); err != nil {
+			return false
+		}
+		if err := gw.Close(); err != nil {
+			return false
+		}
+		entry := &cachedGzipAsset{
+			gz:          buf.Bytes(),
+			contentType: contentTypeForPath(relPath),
+		}
+		gzCache.Store(relPath, entry)
+		w.Header().Set("Content-Type", entry.contentType)
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Length", strconv.Itoa(len(entry.gz)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(entry.gz)
+		return true
+	}
+
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -90,6 +194,9 @@ func spa(dist fs.FS) http.Handler {
 		}
 		if pagePath(strings.TrimPrefix(r.URL.EscapedPath(), "/")) {
 			w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+			if serveGzip(w, r, "index.html") {
+				return
+			}
 			r.URL.Path, r.URL.RawPath = "/", ""
 			files.ServeHTTP(w, r)
 			return
@@ -108,6 +215,9 @@ func spa(dist fs.FS) http.Handler {
 			w.Header().Set("Cache-Control", "no-cache")
 		case path == "sw.js" || path == "install.sh":
 			w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+		}
+		if serveGzip(w, r, path) {
+			return
 		}
 		files.ServeHTTP(w, r)
 	})

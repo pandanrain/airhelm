@@ -98,16 +98,36 @@ You can set a global default in `~/.airhelm/config.yaml` (`approval_mode`) or to
 
 ## Local Source Plugins (`~/.airhelm/plugins/`)
 
-Connect any issue tracker, alert inbox, or team chat (GitHub Issues, Linear, Jira, Sentry, or private internal tools) **without modifying the relay server or exposing private tokens to the cloud**.
+Connect any issue tracker, alert inbox, PR queue, or team chat (GitHub Issues/PRs, Linear, Jira, Sentry, or private internal tools) **without modifying the relay server or exposing private tokens to the cloud**.
 
-Drop a `plugin.yaml` + executable script into `~/.airhelm/plugins/<id>/`:
+Install an included example or scaffold a new plugin with a single command:
 
 ```bash
+# Try the included GitHub Issues / PRs examples (with custom sandboxed ui.html):
 mkdir -p ~/.airhelm/plugins
 cp -r examples/plugins/github-issues ~/.airhelm/plugins/github-issues
+cp -r examples/plugins/github-prs ~/.airhelm/plugins/github-prs
+
+# Or scaffold your own custom plugin (plugin.yaml + run.mjs + ui.html):
+airhelm plugin init my-tracker --name "My Tracker"
 ```
 
-Your local daemon discovers plugins automatically and surfaces them in the Web/mobile **Sources** drawer so you can pull items and dispatch them straight to any coding agent. See [docs/plugins.md](docs/plugins.md) for the full plugin contract.
+Your local daemon discovers plugins automatically and surfaces them in the Web/mobile **Sources** bottom-sheet drawer. Plugins can optionally ship a single-file `ui.html` rendered inside a `sandbox="allow-scripts"` iframe (`connect-src 'none'`), communicating exclusively through the `window.airhelm` host SDK. See [docs/plugins.md](docs/plugins.md) for the full contract.
+
+---
+
+## Outbound Notifications (Feishu / Slack / Discord / Webhook)
+
+Receive instant alerts with a direct task link whenever a task **completes**, **fails**, or **pauses in `WAITING_APPROVAL`** — configure webhooks under `~/.airhelm/config.yaml` and verify with `airhelm notify test`:
+
+```yaml
+notifications:
+  webhooks:
+    - name: team-alert
+      url: https://open.feishu.cn/open-apis/bot/v2/hook/xxx # or Slack / Discord / custom JSON URL
+      events: [waiting_approval, failed, completed]          # omit to receive all events
+      secret: ""                                           # optional HMAC-SHA256 for generic webhooks
+```
 
 ---
 
@@ -118,8 +138,15 @@ Your local daemon discovers plugins automatically and surfaces them in the Web/m
 Install the release binary (macOS & Linux):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/pandanrain/Airhelm/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/pandanrain/airhelm/main/scripts/install.sh | sh
 airhelm up
+```
+
+Or pull the multi-arch relay container image from GHCR (`linux/amd64`, `linux/arm64`), or grab the generated `airhelm.rb` Homebrew formula from [GitHub Releases](https://github.com/pandanrain/airhelm/releases):
+
+```bash
+docker run -d --name airhelm-server -p 6790:6790 -v airhelm-data:/data/airhelm-server \
+  ghcr.io/pandanrain/airhelm-server:latest
 ```
 
 Or build and run directly from source (requires Go 1.26+ & Node.js 22+):
@@ -157,7 +184,7 @@ docker compose up -d --build
 airhelm up -d --server https://your-relay.example.com --engine claude --mode ask
 ```
 
-> **Security Note:** Remote `--server` URLs must use `https://` (`http://` is permitted only for loopback addresses).
+> **Security Note:** Remote `--server` URLs must use `https://` (`http://` is permitted only for loopback addresses). See [docs/security.md](docs/security.md) for the full threat model, plugin sandboxing, and `airhelm doctor` security checks.
 > - **macOS service**: `launchd` LaunchAgent (`~/Library/LaunchAgents/io.airhelm.agent.plist`).
 > - **Linux service**: `systemd --user` unit (`~/.config/systemd/user/airhelm.service`).
 
@@ -220,6 +247,8 @@ server {
 | `airhelm restart` | Restart background service smoothly. |
 | `airhelm update` | Self-update `airhelm` binary and restart cleanly. |
 | `airhelm init` | Interactive onboarding wizard (`--yes`, `--server`, `--workspace`, `--engine`, `--mode`). |
+| `airhelm plugin` | List installed local source plugins (`plugin list`) or scaffold a new one (`plugin init <id>`). |
+| `airhelm notify` | Send a test payload to configured notification webhooks (`notify test`). |
 | `airhelm version` | Print `airhelm` version and `OS/Arch`. |
 
 ---
@@ -246,8 +275,8 @@ engine_models:
 
 remote_control:
   server_url: https://airhelm.example.com
-  sync_interval_sec: 5
-  strict_tls: true # recommended when using public HTTPS
+  sync_interval_sec: 12
+  # tls_ca_file: /path/to/ca.pem  # optional custom CA for self-signed relays
 ```
 
 ### Relay Server Flags & Environment Variables (`airhelm-server`)

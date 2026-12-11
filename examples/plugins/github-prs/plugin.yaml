@@ -1,0 +1,21 @@
+id: github-prs
+name: GitHub PRs
+description: Pull GitHub pull requests and CI check status via gh CLI
+icon: "🔀"
+command:
+  - node
+  - run.mjs
+ui: ui.html
+has_detail: true
+supports_query: true
+query_label: Repository (owner/repo)
+query_placeholder: "owner/repo (optional, defaults to current repo)"
+timeout_sec: 20
+prompt_template: |
+  Please review GitHub PR #{{id}}: {{title}}
+  - URL: {{url}}
+  - Author: {{author}} | Status: {{status}}
+
+  {{body}}
+
+  Inspect the PR branch / changes in the selected repository, identify any bugs, edge cases, or failing checks, and propose or implement fixes.

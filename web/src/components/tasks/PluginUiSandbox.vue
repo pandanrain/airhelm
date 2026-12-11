@@ -29,7 +29,7 @@ import {
   type SourceItem,
   type SourcePluginDescriptor
 } from '@agent/api/agent'
-import { resolveAssetUrl } from '@agent/utils/agentChat'
+import { resolveAssetUrl } from '@agent/utils/assetUrl'
 import { toast } from '@agent/utils/toast'
 
 const props = defineProps<{

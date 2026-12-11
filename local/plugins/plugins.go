@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"html"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -206,6 +208,63 @@ func (m *Manager) resolveCommand(mf Manifest, extraArgs ...string) (string, []st
 	return exe, args, nil
 }
 
+const (
+	maxPluginStdinBytes  = 1 << 20  // 1 MiB
+	maxPluginStdoutBytes = 4 << 20  // 4 MiB
+	maxPluginStderrBytes = 64 << 10 // 64 KiB
+)
+
+type limitedBuffer struct {
+	mu         sync.Mutex
+	buf        bytes.Buffer
+	storeLimit int
+	killLimit  int
+	total      int
+	overflowed bool
+	onOverflow func()
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	l.total += len(p)
+	if remain := l.storeLimit - l.buf.Len(); remain > 0 {
+		if len(p) <= remain {
+			l.buf.Write(p)
+		} else {
+			l.buf.Write(p[:remain])
+		}
+	}
+	shouldKill := false
+	if l.killLimit > 0 && l.total > l.killLimit && !l.overflowed {
+		l.overflowed = true
+		shouldKill = l.onOverflow != nil
+	}
+	cb := l.onOverflow
+	l.mu.Unlock()
+	if shouldKill {
+		cb()
+	}
+	return len(p), nil
+}
+
+func (l *limitedBuffer) Bytes() []byte {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]byte(nil), l.buf.Bytes()...)
+}
+
+func (l *limitedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+func (l *limitedBuffer) Overflowed() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.overflowed
+}
+
 func (m *Manager) runPlugin(ctx context.Context, mf Manifest, action string, reqPayload map[string]any, extraArgs ...string) ([]byte, error) {
 	timeout := time.Duration(mf.TimeoutSec) * time.Second
 	if timeout <= 0 {
@@ -222,10 +281,16 @@ func (m *Manager) runPlugin(ctx context.Context, mf Manifest, action string, req
 		return nil, err
 	}
 
+	stdinBytes, err := json.Marshal(reqPayload)
+	if err != nil {
+		return nil, err
+	}
+	if len(stdinBytes) > maxPluginStdinBytes {
+		return nil, fmt.Errorf("plugin %s %s request payload exceeds %d bytes", mf.ID, action, maxPluginStdinBytes)
+	}
+
 	cmd := exec.CommandContext(runCtx, exe, args...)
 	cmd.Dir = mf.Dir
-
-	stdinBytes, _ := json.Marshal(reqPayload)
 	cmd.Stdin = bytes.NewReader(stdinBytes)
 
 	env := append([]string{}, os.Environ()...)
@@ -253,16 +318,34 @@ func (m *Manager) runPlugin(ctx context.Context, mf Manifest, action string, req
 	}
 	cmd.Env = env
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := &limitedBuffer{
+		storeLimit: maxPluginStdoutBytes,
+		killLimit:  maxPluginStdoutBytes,
+		onOverflow: cancel,
+	}
+	stderr := &limitedBuffer{
+		storeLimit: maxPluginStderrBytes,
+		killLimit:  maxPluginStdoutBytes,
+		onOverflow: cancel,
+	}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 
 	if err := cmd.Run(); err != nil {
+		if stdout.Overflowed() {
+			return nil, fmt.Errorf("plugin %s %s stdout exceeded %d bytes", mf.ID, action, maxPluginStdoutBytes)
+		}
+		if stderr.Overflowed() {
+			return nil, fmt.Errorf("plugin %s %s stderr exceeded %d bytes", mf.ID, action, maxPluginStdoutBytes)
+		}
 		errMsg := strings.TrimSpace(stderr.String())
 		if errMsg == "" {
 			errMsg = err.Error()
 		}
 		return nil, fmt.Errorf("plugin %s %s failed: %s", mf.ID, action, errMsg)
+	}
+	if stdout.Overflowed() {
+		return nil, fmt.Errorf("plugin %s %s stdout exceeded %d bytes", mf.ID, action, maxPluginStdoutBytes)
 	}
 	return bytes.TrimSpace(stdout.Bytes()), nil
 }
@@ -354,6 +437,157 @@ func (m *Manager) GetUI(pluginID string) (string, string, error) {
 	}
 	sum := sha256.Sum256(data)
 	return string(data), hex.EncodeToString(sum[:8]), nil
+}
+
+// InitScaffold creates a starter local source plugin under ~/.airhelm/plugins/<id>/.
+func InitScaffold(home, pluginID, displayName string, withUI bool) (string, error) {
+	id := strings.ToLower(strings.TrimSpace(pluginID))
+	if !validPluginIDRe.MatchString(id) {
+		return "", fmt.Errorf("invalid plugin id %q (must match ^[a-z0-9][a-z0-9_-]{0,47}$)", pluginID)
+	}
+	name := strings.TrimSpace(displayName)
+	if name == "" {
+		name = id
+	}
+	dir := filepath.Join(paths.PluginsDir(home), id)
+	if _, err := os.Stat(dir); err == nil {
+		return "", fmt.Errorf("plugin directory already exists: %s", dir)
+	}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return "", err
+	}
+
+	mf := Manifest{
+		ID:               id,
+		Name:             name,
+		Description:      "Custom local source plugin",
+		Icon:             "🔌",
+		Command:          []string{"node", "run.mjs"},
+		HasDetail:        false,
+		SupportsQuery:    true,
+		QueryLabel:       "Filter",
+		QueryPlaceholder: "Search items...",
+		TimeoutSec:       20,
+		PromptTemplate:   fmt.Sprintf("[%s] #{{id}}: {{title}}\n{{body}}\n\nInvestigate this item in the selected repository and propose a fix.\n", name),
+	}
+	if withUI {
+		mf.UI = "ui.html"
+	}
+	manifestBytes, err := yaml.Marshal(mf)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "plugin.yaml"), manifestBytes, 0644); err != nil {
+		return "", err
+	}
+
+	script := fmt.Sprintf(`#!/usr/bin/env node
+const query = (process.env.AIRHELM_PLUGIN_QUERY || '').trim()
+const limit = parseInt(process.env.AIRHELM_PLUGIN_LIMIT || '15', 10) || 15
+
+const demoItems = [
+  {
+    id: '101',
+    title: 'Sample item from %s',
+    summary: query ? 'Filtered by: ' + query : 'Replace run.mjs with your own API or CLI call.',
+    body: 'Full context passed to your coding agent when dispatched.',
+    author: 'local-plugin',
+    status: 'open',
+    tags: ['sample'],
+    updatedAt: new Date().toISOString()
+  }
+].slice(0, limit)
+
+process.stdout.write(JSON.stringify({ items: demoItems }))
+`, id)
+
+	if err := os.WriteFile(filepath.Join(dir, "run.mjs"), []byte(script), 0755); err != nil {
+		return "", err
+	}
+
+	if withUI {
+		uiHTML := fmt.Sprintf(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>%s</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%%; background: var(--agent-surface, #fff); color: var(--agent-text, #0f172a); font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; }
+  .wrap { display: flex; flex-direction: column; height: 100%%; padding: 12px 16px; gap: 10px; }
+  .bar { display: flex; gap: 8px; }
+  input { flex: 1; height: 34px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--agent-border, #cbd5e1); background: var(--agent-canvas, #f8fafc); color: inherit; }
+  button.primary { height: 34px; padding: 0 14px; border-radius: 8px; border: none; background: var(--theme-primary, #4f46e5); color: #fff; font-weight: 600; cursor: pointer; }
+  .list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+  .card { border: 1px solid var(--agent-border, #e2e8f0); border-radius: 10px; padding: 12px; background: var(--agent-canvas, #f8fafc); }
+  .title { font-weight: 600; margin-bottom: 4px; }
+  .meta { font-size: 11.5px; color: var(--agent-text-muted, #64748b); margin-bottom: 8px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar">
+    <input id="q" type="text" placeholder="Filter..." />
+    <button id="go" class="primary" type="button">Fetch</button>
+  </div>
+  <div id="list" class="list"></div>
+</div>
+<script>
+(function () {
+  var qEl = document.getElementById('q');
+  var listEl = document.getElementById('list');
+  async function load(refresh) {
+    var res = await window.airhelm.list({ query: qEl.value.trim(), refresh: Boolean(refresh) });
+    var items = (res && res.items) || [];
+    listEl.replaceChildren();
+    if (items.length === 0) {
+      var empty = document.createElement('div');
+      empty.className = 'meta';
+      empty.textContent = 'No items.';
+      listEl.appendChild(empty);
+      return;
+    }
+    items.forEach(function (it) {
+      var card = document.createElement('div');
+      card.className = 'card';
+
+      var title = document.createElement('div');
+      title.className = 'title';
+      title.textContent = '#' + String(it.id || '') + ' ' + String(it.title || '');
+      card.appendChild(title);
+
+      if (it.summary) {
+        var meta = document.createElement('div');
+        meta.className = 'meta';
+        meta.textContent = String(it.summary);
+        card.appendChild(meta);
+      }
+
+      var btn = document.createElement('button');
+      btn.className = 'primary';
+      btn.type = 'button';
+      btn.textContent = 'Send to Agent';
+      btn.addEventListener('click', function () {
+        window.airhelm.dispatch([it]);
+      });
+      card.appendChild(btn);
+      listEl.appendChild(card);
+    });
+  }
+  document.getElementById('go').addEventListener('click', function () { load(true); });
+  window.airhelm.onRefresh(function () { load(true); });
+  load(false);
+})();
+</script>
+</body>
+</html>
+`, html.EscapeString(name))
+		if err := os.WriteFile(filepath.Join(dir, "ui.html"), []byte(uiHTML), 0644); err != nil {
+			return "", err
+		}
+	}
+	return dir, nil
 }
 
 // GetDetail invokes the plugin's `detail` action for a single item.

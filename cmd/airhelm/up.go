@@ -310,6 +310,13 @@ func ensureUpConfig(home, serverOverride, workspaceOverride, engineOverride, mod
 	if serverOverride != "" {
 		cfg.RemoteControl.ServerURL = strings.TrimRight(strings.TrimSpace(serverOverride), "/")
 		needsSave = true
+		if strings.HasPrefix(strings.ToLower(cfg.RemoteControl.ServerURL), "https://") {
+			if cfg.RemoteControl.InsecureSkipVerify && !cfg.RemoteControl.StrictTLS {
+				fmt.Printf("⚠️  TLS verification is DISABLED for %s (insecure_skip_verify: true)\n", cfg.RemoteControl.ServerURL)
+			} else {
+				fmt.Printf("🔒 TLS certificate verification enabled for remote relay %s\n", cfg.RemoteControl.ServerURL)
+			}
+		}
 	}
 
 	if needsSave {

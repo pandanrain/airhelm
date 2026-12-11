@@ -29,6 +29,7 @@ install: build
 	@echo "✓ Installed /usr/local/bin/airhelm"
 
 test: build-web
+	@npm --prefix web test
 	@go test -count=1 ./...
 
 clean:

@@ -31,33 +31,14 @@
       <!-- 菜单蒙层 -->
       <div v-if="showActionMenu" class="menu-backdrop" @click="showActionMenu = false"></div>
 
-      <!-- 多 Agent 协作父子跳转条 -->
-      <div v-if="task?.parentTaskId || orchChildren.length > 0" class="orch-nav-strip">
-        <button
-          v-if="task?.parentTaskId"
-          type="button"
-          class="orch-nav-pill is-parent"
-          @click="openRelatedTask(task.parentTaskId)"
-        >
-          <span>← 返回主控会话</span>
-          <span v-if="task.orchRound" class="orch-nav-round">第 {{ task.orchRound }}/{{ task.orchMaxRounds || 6 }} 轮</span>
-        </button>
-        <template v-if="orchChildren.length > 0">
-          <span class="orch-nav-label">{{ hasRunningOrchChild ? '协作进行中:' : '协作子 Agent:' }}</span>
-          <button
-            v-for="child in orchChildren"
-            :key="child.id"
-            type="button"
-            class="orch-nav-pill"
-            :class="{ 'is-running': ['RUNNING', 'QUEUED'].includes((child.status || '').toUpperCase()) }"
-            @click="openRelatedTask(child.id)"
-          >
-            <span class="orch-nav-dot"></span>
-            <span>{{ child.orchLabel || child.engine }}</span>
-            <span v-if="child.orchRound" class="orch-nav-round">{{ child.orchRound }}/{{ child.orchMaxRounds || 6 }}</span>
-          </button>
-        </template>
-      </div>
+      <!-- 多 Agent 协作状态与子会话进度面板 -->
+      <OrchCollabPanel
+        :parent-task-id="task?.parentTaskId"
+        :current-round="task?.orchRound"
+        :current-max-rounds="task?.orchMaxRounds"
+        :children="orchChildren"
+        @open-task="openRelatedTask"
+      />
 
       <!-- 会话流容器 (独立滚动区域) -->
       <div
@@ -337,6 +318,7 @@ import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAgentDetail } from '@agent/composables/useAgentDetail'
 import DetailHeader from '@agent/components/detail/DetailHeader.vue'
+import OrchCollabPanel from '@agent/components/detail/OrchCollabPanel.vue'
 import ChatMessageItem from '@agent/components/detail/ChatMessageItem.vue'
 import QueuedPromptCard from '@agent/components/detail/QueuedPromptCard.vue'
 import ChatInputBar from '@agent/components/detail/ChatInputBar.vue'
@@ -875,57 +857,6 @@ const {
 .earlier-arrow {
   font-weight: 700;
   font-size: 11px;
-}
-
-.orch-nav-strip {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 14px;
-  overflow-x: auto;
-  border-bottom: 1px solid var(--agent-border, rgba(148, 163, 184, 0.2));
-  background: var(--agent-surface-soft, rgba(148, 163, 184, 0.06));
-  flex-shrink: 0;
-}
-.orch-nav-label {
-  font-size: 11.5px;
-  color: var(--agent-text-quiet, #64748b);
-  white-space: nowrap;
-}
-.orch-nav-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--agent-border, rgba(148, 163, 184, 0.28));
-  background: var(--agent-surface, #ffffff);
-  color: var(--agent-text, #1e293b);
-  font-size: 12px;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.orch-nav-pill.is-parent {
-  border-color: rgba(99, 102, 241, 0.35);
-  color: #4f46e5;
-}
-.orch-nav-pill.is-running {
-  border-color: rgba(59, 130, 246, 0.45);
-  color: #2563eb;
-}
-.orch-nav-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #22c55e;
-}
-.orch-nav-pill.is-running .orch-nav-dot {
-  background: #3b82f6;
-}
-.orch-nav-round {
-  font-size: 11px;
-  opacity: 0.75;
-  font-variant-numeric: tabular-nums;
 }
 
 .detail-top-status-row {

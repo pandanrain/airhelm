@@ -14,7 +14,7 @@ Airhelm operates as a self-hosted control plane for local coding agents:
 - **Device Pairing & Authentication**: Daemon instances authenticate to the relay using a Trust-On-First-Use (TOFU) device credential (or optional `AGENT_BOOTSTRAP_SECRET`), while browser/mobile clients pair via short-lived QR codes or 8-character pairing codes stored with HTTP-only session cookies.
 - **Approval Gate (`ask` / `read-only` / `auto`)**: When `approval_mode: ask` is active (recommended for mobile steering), prompts detected as file-writing or git-mutating pause in `WAITING_APPROVAL` until explicitly approved or downgraded to `read-only` from the console.
 - **Git Worktree Isolation**: Each task executes inside an isolated Git worktree rather than mutating your primary checkout.
-- **TLS Verification**: Set `remote_control.strict_tls: true` in `~/.airhelm/config.yaml` whenever connecting over public networks or HTTPS reverse proxies.
+- **TLS Verification**: Relay connections verify TLS certificates against system roots by default. Use `remote_control.tls_ca_file` (or explicit `insecure_skip_verify: true`) only for self-signed private relays.
 
 ## Reporting a Vulnerability
 

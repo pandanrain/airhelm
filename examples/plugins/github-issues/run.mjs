@@ -3,9 +3,17 @@ import { execFileSync } from 'node:child_process'
 
 const action = process.env.AIRHELM_PLUGIN_ACTION || process.argv[2] || 'list'
 const query = (process.env.AIRHELM_PLUGIN_QUERY || '').trim()
-const limit = parseInt(process.env.AIRHELM_PLUGIN_LIMIT || '15', 10) || 15
+const limit = Math.min(Math.max(parseInt(process.env.AIRHELM_PLUGIN_LIMIT || '15', 10) || 15, 1), 50)
 const itemId = (process.env.AIRHELM_PLUGIN_ITEM_ID || process.argv[3] || '').trim()
 const workspaceRoot = process.env.AIRHELM_WORKSPACE_ROOT || process.cwd()
+
+let rawParams = {}
+try {
+  if (process.env.AIRHELM_PLUGIN_PARAMS) {
+    const parsed = JSON.parse(process.env.AIRHELM_PLUGIN_PARAMS)
+    if (parsed && typeof parsed === 'object') rawParams = parsed
+  }
+} catch {}
 
 function runGH(args) {
   const out = execFileSync('gh', args, {
@@ -17,7 +25,10 @@ function runGH(args) {
 }
 
 function repoFlags() {
-  return query ? ['-R', query] : []
+  const repo = typeof rawParams.repo === 'string' && rawParams.repo.trim()
+    ? rawParams.repo.trim()
+    : query
+  return repo ? ['-R', repo] : []
 }
 
 function normalizeIssue(issue) {
@@ -48,15 +59,26 @@ try {
     ])
     process.stdout.write(JSON.stringify(normalizeIssue(issue)))
   } else {
-    const issues = runGH([
+    const state = ['open', 'closed', 'all'].includes(String(rawParams.state || '').toLowerCase())
+      ? String(rawParams.state).toLowerCase()
+      : 'open'
+    const label = typeof rawParams.label === 'string' ? rawParams.label.trim() : ''
+    const args = [
       'issue', 'list',
       ...repoFlags(),
-      '--state', 'open',
-      '--limit', String(Math.min(Math.max(limit, 1), 50)),
+      '--state', state,
+      '--limit', String(limit),
       '--json', 'number,title,body,author,state,url,labels,updatedAt'
-    ])
+    ]
+    if (label) args.push('--label', label)
+    const issues = runGH(args)
     const items = Array.isArray(issues) ? issues.map(normalizeIssue) : []
-    process.stdout.write(JSON.stringify(items))
+    process.stdout.write(JSON.stringify({
+      items,
+      repo: (typeof rawParams.repo === 'string' && rawParams.repo.trim()) || query || '',
+      state,
+      hasMore: items.length >= limit && limit < 50
+    }))
   }
 } catch (err) {
   const msg = err?.stderr?.toString()?.trim() || err?.message || String(err)

@@ -1,11 +1,14 @@
 package agentweb
 
 import (
+	"compress/gzip"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -108,5 +111,42 @@ func TestOpenBundle(t *testing.T) {
 	}
 	if _, err := OpenBundle(complete); err == nil {
 		t.Fatal("accepted an override without the standalone installer")
+	}
+}
+
+func TestGzipStaticAssets(t *testing.T) {
+	mux := http.NewServeMux()
+	RegisterRoutes(mux, nil)
+
+	req := httptest.NewRequest(http.MethodGet, BasePath, nil)
+	req.Header.Set("Accept-Encoding", "gzip, deflate, br")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected gzipped index.html, got status=%d encoding=%q", rec.Code, rec.Header().Get("Content-Encoding"))
+	}
+	gr, err := gzip.NewReader(rec.Body)
+	if err != nil {
+		t.Fatalf("invalid gzip stream: %v", err)
+	}
+	plain, err := io.ReadAll(gr)
+	_ = gr.Close()
+	if err != nil || !strings.Contains(string(plain), BasePath+"assets/") {
+		t.Fatalf("unexpected unzipped index.html: err=%v len=%d", err, len(plain))
+	}
+
+	m := regexp.MustCompile(`src="(/assets/[^"]+\.js)"`).FindSubmatch(plain)
+	if len(m) < 2 {
+		t.Fatalf("could not find entry JS asset in %s", string(plain))
+	}
+	jsReq := httptest.NewRequest(http.MethodGet, string(m[1]), nil)
+	jsReq.Header.Set("Accept-Encoding", "gzip")
+	jsRec := httptest.NewRecorder()
+	mux.ServeHTTP(jsRec, jsReq)
+	if jsRec.Code != http.StatusOK || jsRec.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected gzipped JS asset, got status=%d encoding=%q", jsRec.Code, jsRec.Header().Get("Content-Encoding"))
+	}
+	if !strings.Contains(jsRec.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("expected immutable cache-control on hashed JS asset, got %q", jsRec.Header().Get("Cache-Control"))
 	}
 }

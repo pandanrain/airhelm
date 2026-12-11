@@ -7,6 +7,8 @@ Because plugins execute inside your local Airhelm daemon:
 - Airhelm automatically discovers plugins every 30 seconds and exposes them as clean tabs inside the Web/mobile **Sources** drawer.
 - Any team tracker (GitHub Issues, Linear, Jira, Sentry, Slack, or internal tools) takes ~50 lines of Node, Python, Go, or Bash.
 
+> **Security & Resource Limits:** Local plugin scripts run as **trusted local code** under your OS user permissions (treat `~/.airhelm/plugins/` like `~/.bashrc` or local CLI tools). To protect daemon stability, request stdin is capped at 1 MiB, stdout at 4 MiB (runaway processes are terminated), and stderr at 64 KiB.
+
 ---
 
 ## Directory Layout
@@ -126,11 +128,18 @@ Plugins can optionally ship a single-file `.html` UI inside `~/.airhelm/plugins/
 
 ---
 
-## Try the Included GitHub Issues Example
+## Try the Included Examples
 
 ```bash
 mkdir -p ~/.airhelm/plugins
 cp -r examples/plugins/github-issues ~/.airhelm/plugins/github-issues
+cp -r examples/plugins/github-prs ~/.airhelm/plugins/github-prs
 ```
 
-Within ~30 seconds (or immediately after restarting `airhelm up`), the `🐙` button will appear in the top-right bar of the Airhelm console.
+Or generate a fresh custom plugin scaffold in one command:
+
+```bash
+airhelm plugin init my-tracker --name "My Tracker"
+```
+
+Within ~30 seconds (or immediately after restarting `airhelm up`), the plugin icon will appear in the top-right bar of the Airhelm console.

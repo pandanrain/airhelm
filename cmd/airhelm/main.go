@@ -41,6 +41,8 @@ func printAgentUsage() {
   airhelm restart    平滑重启后台服务
   airhelm update     更新 airhelm 并平滑重启
   airhelm init       交互式修改工作区、默认引擎与安全门控
+  airhelm plugin     管理本地数据源插件（list / init <id>）
+  airhelm notify     测试任务状态变更通知 Webhook（test）
   airhelm version    显示版本信息
 `, AppVersion)
 }
@@ -96,6 +98,16 @@ func main() {
 		handleDaemonLogs()
 	case "orch":
 		if err := handleOrchCommand(args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "❌ %v\n", err)
+			os.Exit(1)
+		}
+	case "plugin", "plugins":
+		if err := handlePluginCommand(args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "❌ %v\n", err)
+			os.Exit(1)
+		}
+	case "notify":
+		if err := handleNotifyCommand(args[1:]); err != nil {
 			fmt.Fprintf(os.Stderr, "❌ %v\n", err)
 			os.Exit(1)
 		}

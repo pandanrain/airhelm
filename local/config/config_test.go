@@ -182,3 +182,56 @@ func TestLoadConfigMigratesLegacySyncInterval(t *testing.T) {
 		t.Fatalf("expected legacy SyncIntervalSec=3 migrated to 12, got %d", cfg.RemoteControl.SyncIntervalSec)
 	}
 }
+
+func TestSaveConfigPermissions(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+
+	cfgPath := GetConfigPath()
+	_ = os.MkdirAll(filepath.Dir(cfgPath), 0755)
+	_ = os.WriteFile(cfgPath, []byte("workspace_root: /tmp\n"), 0644)
+
+	cfg := DefaultConfig()
+	cfg.Notifications.Webhooks = []WebhookConfig{{URL: "https://hook.test", Secret: "s3cr3t"}}
+	if err := SaveConfig(cfg); err != nil {
+		t.Fatalf("SaveConfig failed: %v", err)
+	}
+
+	fi, err := os.Stat(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := fi.Mode().Perm(); perm&0077 != 0 {
+		t.Fatalf("expected strict 0600 permissions on %s, got %o", cfgPath, perm)
+	}
+	di, err := os.Stat(filepath.Dir(cfgPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := di.Mode().Perm(); perm&0077 != 0 {
+		t.Fatalf("expected strict 0700 permissions on config dir, got %o", perm)
+	}
+}
+
+func TestRemoteControlBuildTLSConfigDefaultsStrict(t *testing.T) {
+	var rc RemoteControlConfig
+	tlsCfg, err := rc.BuildTLSConfig()
+	if err != nil {
+		t.Fatalf("BuildTLSConfig default failed: %v", err)
+	}
+	if tlsCfg.InsecureSkipVerify {
+		t.Fatal("expected TLS certificate verification enabled by default")
+	}
+
+	rc.InsecureSkipVerify = true
+	tlsCfgSkip, err := rc.BuildTLSConfig()
+	if err != nil || !tlsCfgSkip.InsecureSkipVerify {
+		t.Fatalf("expected explicit InsecureSkipVerify opt-in to apply, got err=%v skip=%v", err, tlsCfgSkip.InsecureSkipVerify)
+	}
+
+	rc.StrictTLS = true
+	tlsCfgStrictOverride, err := rc.BuildTLSConfig()
+	if err != nil || tlsCfgStrictOverride.InsecureSkipVerify {
+		t.Fatalf("expected StrictTLS to override InsecureSkipVerify, got err=%v skip=%v", err, tlsCfgStrictOverride.InsecureSkipVerify)
+	}
+}

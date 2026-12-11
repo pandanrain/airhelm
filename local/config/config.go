@@ -1,6 +1,8 @@
 package config
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -37,9 +39,47 @@ type RemoteControlConfig struct {
 	CodexSocket        string `yaml:"codex_app_server_socket,omitempty" json:"-"`
 	CodeBuddyAPI       string `yaml:"codebuddy_api_url,omitempty" json:"-"`
 	CodeBuddyTokenFile string `yaml:"codebuddy_token_file,omitempty" json:"-"`
-	// StrictTLS 强制对心跳及事件流通道也执行完整 TLS 证书校验（远程更新通道默认已强制校验）。
-	// 默认 false 以兼容内网自签证书中继；连接公网中继建议设为 true。
-	StrictTLS bool `yaml:"strict_tls,omitempty" json:"strict_tls,omitempty"`
+	// StrictTLS 保留兼容旧配置；远程 TLS 证书校验现已默认开启。
+	// 如确需对接自签证书中继，请显式配置 tls_ca_file 或 insecure_skip_verify: true。
+	StrictTLS          bool   `yaml:"strict_tls,omitempty" json:"strict_tls,omitempty"`
+	InsecureSkipVerify bool   `yaml:"insecure_skip_verify,omitempty" json:"insecure_skip_verify,omitempty"`
+	TLSCertFile        string `yaml:"tls_ca_file,omitempty" json:"tls_ca_file,omitempty"`
+}
+
+// BuildTLSConfig builds the relay TLS configuration, enforcing certificate verification by default.
+func (c RemoteControlConfig) BuildTLSConfig() (*tls.Config, error) {
+	skip := c.InsecureSkipVerify && !c.StrictTLS
+	tlsCfg := &tls.Config{
+		InsecureSkipVerify: skip, //nolint:gosec // only enabled via explicit user opt-in
+	}
+	if caPath := strings.TrimSpace(c.TLSCertFile); caPath != "" {
+		pemData, err := os.ReadFile(caPath)
+		if err != nil {
+			return tlsCfg, fmt.Errorf("read tls_ca_file %s: %w", caPath, err)
+		}
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		if !pool.AppendCertsFromPEM(pemData) {
+			return tlsCfg, fmt.Errorf("parse tls_ca_file %s: no valid PEM certificates", caPath)
+		}
+		tlsCfg.RootCAs = pool
+	}
+	return tlsCfg, nil
+}
+
+type WebhookConfig struct {
+	Name    string   `yaml:"name,omitempty" json:"name,omitempty"`
+	URL     string   `yaml:"url" json:"url"`
+	Type    string   `yaml:"type,omitempty" json:"type,omitempty"`       // "" (auto) | "feishu" | "slack" | "discord" | "webhook"
+	Events  []string `yaml:"events,omitempty" json:"events,omitempty"`   // empty = all ("completed", "failed", "waiting_approval")
+	Secret  string   `yaml:"secret,omitempty" json:"secret,omitempty"`   // optional HMAC-SHA256 for generic webhook
+	Enabled *bool    `yaml:"enabled,omitempty" json:"enabled,omitempty"` // nil = enabled
+}
+
+type NotificationsConfig struct {
+	Webhooks []WebhookConfig `yaml:"webhooks,omitempty" json:"webhooks,omitempty"`
 }
 
 type AgentConfig struct {
@@ -53,6 +93,7 @@ type AgentConfig struct {
 	ProductRepoMap       map[int]string        `yaml:"product_repo_map" json:"product_repo_map"`
 	KeywordRepoMap       map[string]string     `yaml:"keyword_repo_map" json:"keyword_repo_map"`
 	RemoteControl        RemoteControlConfig   `yaml:"remote_control" json:"remote_control"`
+	Notifications        NotificationsConfig   `yaml:"notifications,omitempty" json:"notifications,omitempty"`
 	MaxConcurrentSlots   int                   `yaml:"max_concurrent_slots" json:"max_concurrent_slots"`       // 设备执行槽上限 (控制并发进程，默认 3)
 	MaxWorktrees         int                   `yaml:"max_worktrees" json:"max_worktrees"`                     // 活跃工作区物理配额上限 (默认 9)
 	WorktreeIdleTTLHours int                   `yaml:"worktree_idle_ttl_hours" json:"worktree_idle_ttl_hours"` // 干净空闲工作区超时回收阈值 (默认 72h)
@@ -165,17 +206,25 @@ func LoadConfig() (*AgentConfig, error) {
 	return cfg, nil
 }
 
-// SaveConfig 保存配置到磁盘
+// SaveConfig 保存配置到磁盘（0700 目录 / 0600 文件权限，防止同机用户读取 Webhook 密钥）
 func SaveConfig(cfg *AgentConfig) error {
 	path := GetConfigPath()
-	_ = os.MkdirAll(filepath.Dir(path), 0755)
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	_ = os.Chmod(dir, 0700)
 
 	data, err := yaml.Marshal(cfg)
 	if err != nil {
 		return err
 	}
 
-	return os.WriteFile(path, data, 0644)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		return err
+	}
+	_ = os.Chmod(path, 0600)
+	return nil
 }
 
 // GetEngineModel 获取引擎配置的模型名称，具备内置默认策略

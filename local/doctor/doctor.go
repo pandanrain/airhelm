@@ -28,8 +28,11 @@ import (
 
 type doctorConfigSummary struct {
 	WorkspaceRoot string `yaml:"workspace_root"`
+	ApprovalMode  string `yaml:"approval_mode"`
 	RemoteControl struct {
-		ServerURL string `yaml:"server_url"`
+		ServerURL          string `yaml:"server_url"`
+		StrictTLS          bool   `yaml:"strict_tls"`
+		InsecureSkipVerify bool   `yaml:"insecure_skip_verify"`
 	} `yaml:"remote_control"`
 }
 
@@ -137,7 +140,7 @@ func RunDoctor(appVersion string) *DoctorReport {
 	fmt.Fprintf(&rawBuf, "🩺 Airhelm Environment & Runtime Health Check (airhelm doctor v%s)\n", appVersion)
 	fmt.Fprintf(&rawBuf, "==================================================================\n")
 
-	categories := make([]CheckCategory, 0, 4)
+	categories := make([]CheckCategory, 0, 5)
 	hasError := false
 	hasWarn := false
 
@@ -151,7 +154,7 @@ func RunDoctor(appVersion string) *DoctorReport {
 		Status: StatusOk,
 		Items:  make([]CheckItem, 0),
 	}
-	fmt.Fprintf(&rawBuf, "🌐 [1/4] 核心基础与中继连通性:\n")
+	fmt.Fprintf(&rawBuf, "🌐 [1/5] 核心基础与中继连通性:\n")
 
 	// 1.1 Airhelm CLI
 	cliBinPath := "airhelm (not in PATH)"
@@ -299,7 +302,7 @@ func RunDoctor(appVersion string) *DoctorReport {
 		Status: StatusOk,
 		Items:  make([]CheckItem, 0),
 	}
-	fmt.Fprintf(&rawBuf, "\n🔌 [2/4] 受控 MCP 协议与 IDE 配置 (自适应):\n")
+	fmt.Fprintf(&rawBuf, "\n🔌 [2/5] 受控 MCP 协议与 IDE 配置 (自适应):\n")
 
 	// 检查本地数据源插件 (~/.airhelm/plugins/*/plugin.yaml)
 	if installedPlugins := plugins.NewManager(home, "").DiscoverManifests(); len(installedPlugins) > 0 {
@@ -490,7 +493,7 @@ func RunDoctor(appVersion string) *DoctorReport {
 		Status: StatusOk,
 		Items:  make([]CheckItem, 0),
 	}
-	fmt.Fprintf(&rawBuf, "\n🎯 [3/4] 本地 Agent Skills:\n")
+	fmt.Fprintf(&rawBuf, "\n🎯 [3/5] 本地 Agent Skills:\n")
 
 	skillsRoot := filepath.Join(home, ".agents", "skills")
 	installedSkills := make([]string, 0)
@@ -537,7 +540,7 @@ func RunDoctor(appVersion string) *DoctorReport {
 		Status: StatusOk,
 		Items:  make([]CheckItem, 0),
 	}
-	fmt.Fprintf(&rawBuf, "\n🤖 [4/4] Airhelm 本地守护节点:\n")
+	fmt.Fprintf(&rawBuf, "\n🤖 [4/5] Airhelm 本地守护节点:\n")
 
 	pid := daemonipc.GetDaemonPID()
 	isRunning := pid > 0 && daemonipc.IsDaemonRunning()
@@ -612,6 +615,16 @@ func RunDoctor(appVersion string) *DoctorReport {
 		fmt.Fprintf(&rawBuf, "  - 设备配对凭据: ℹ️ 尚未初始化，执行 `airhelm pair` 可生成二维码完成配对\n")
 	}
 	categories = append(categories, cat4)
+
+	// ==========================================
+	// 5. 安全边界与暴露自检
+	// ==========================================
+	cat5, secLog, secWarn := buildSecurityCategory(home, cfg, relayURL)
+	categories = append(categories, cat5)
+	rawBuf.WriteString(secLog)
+	if secWarn {
+		hasWarn = true
+	}
 
 	// ==========================================
 	// 汇总判定

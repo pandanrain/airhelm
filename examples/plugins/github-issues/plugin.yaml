@@ -5,6 +5,7 @@ icon: "🐙"
 command:
   - node
   - run.mjs
+ui: ui.html
 has_detail: true
 supports_query: true
 query_label: Repository (owner/repo)

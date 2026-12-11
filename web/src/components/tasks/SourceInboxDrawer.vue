@@ -249,7 +249,7 @@ import {
   type SourceAttachment,
   type SourceItem
 } from '@agent/api/agent'
-import { resolveAssetUrl } from '@agent/utils/agentChat'
+import { resolveAssetUrl } from '@agent/utils/assetUrl'
 import PluginUiSandbox from '@agent/components/tasks/PluginUiSandbox.vue'
 
 const props = defineProps<{

@@ -2,9 +2,60 @@ package doctor
 
 import (
 	"encoding/base64"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/pandanrain/airhelm/local/creds"
 )
+
+func TestBuildSecurityCategory(t *testing.T) {
+	home := t.TempDir()
+	cDir := creds.Dir(home)
+	if err := os.MkdirAll(cDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cDir, "agent-device.json"), []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pDir := filepath.Join(home, ".airhelm", "plugins", "demo")
+	if err := os.MkdirAll(pDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pDir, "plugin.yaml"), []byte("id: demo\nname: Demo\ncommand: [\"node\",\"run.mjs\"]\nui: ui.html\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pDir, "ui.html"), []byte("<html></html>"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var cfg doctorConfigSummary
+	cfg.ApprovalMode = "ask"
+	cfg.RemoteControl.StrictTLS = true
+
+	cat, logText, hasWarn := buildSecurityCategory(home, cfg, "https://airhelm.example.com")
+	if hasWarn || cat.Status != StatusOk {
+		t.Fatalf("expected ok security category, got status=%s hasWarn=%v log=%s", cat.Status, hasWarn, logText)
+	}
+	if !strings.Contains(logText, "sandbox=\"allow-scripts\"") {
+		t.Fatalf("expected sandbox count in log: %s", logText)
+	}
+
+	// Non-loopback HTTP + auto mode + wide creds perm should trigger warnings.
+	cfg.ApprovalMode = "auto"
+	cfg.RemoteControl.StrictTLS = false
+	cfg.RemoteControl.InsecureSkipVerify = true
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(cDir, 0755)
+	}
+	catWarn, _, hasWarn2 := buildSecurityCategory(home, cfg, "https://relay.example.com")
+	if !hasWarn2 || catWarn.Status != StatusWarn {
+		t.Fatalf("expected warn security category, got status=%s hasWarn=%v", catWarn.Status, hasWarn2)
+	}
+}
 
 func TestTokenExpiryStatus(t *testing.T) {
 	payload := func(json string) string {

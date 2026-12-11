@@ -170,3 +170,72 @@ printf '{"items":[{"id":"1","title":"Item 1"}],"chatName":"BUG Group","hasMore":
 		t.Fatal("expected error when ui path escapes plugin directory")
 	}
 }
+
+func TestInitScaffold(t *testing.T) {
+	home := t.TempDir()
+	dir, err := InitScaffold(home, "my-tracker", "My Tracker", true)
+	if err != nil {
+		t.Fatalf("InitScaffold failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ui.html")); err != nil {
+		t.Fatalf("expected ui.html in %s: %v", dir, err)
+	}
+	mgr := NewManager(home, "")
+	descs := mgr.DiscoverDescriptors()
+	if len(descs) != 1 || descs[0].ID != "my-tracker" || descs[0].Name != "My Tracker" || !descs[0].HasUI {
+		t.Fatalf("unexpected scaffold descriptors: %+v", descs)
+	}
+	if _, err := InitScaffold(home, "my-tracker", "", true); err == nil {
+		t.Fatal("expected error when plugin dir already exists")
+	}
+
+	// Special characters in displayName should still produce valid YAML and escaped HTML title.
+	specialName := `Team: "Alpha" <beta> & Co`
+	dir2, err := InitScaffold(home, "special-ui", specialName, true)
+	if err != nil {
+		t.Fatalf("InitScaffold specialName failed: %v", err)
+	}
+	descs2 := mgr.DiscoverDescriptors()
+	var found bool
+	for _, d := range descs2 {
+		if d.ID == "special-ui" && d.Name == specialName && d.HasUI {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected special-ui descriptor with exact name %q, got %+v", specialName, descs2)
+	}
+	uiRaw, err := os.ReadFile(filepath.Join(dir2, "ui.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	uiStr := string(uiRaw)
+	if !strings.Contains(uiStr, "<title>Team: &#34;Alpha&#34; &lt;beta&gt; &amp; Co</title>") {
+		t.Fatalf("expected escaped HTML title, got:\n%s", uiStr)
+	}
+	if strings.Contains(uiStr, "innerHTML") {
+		t.Fatal("scaffold ui.html should render items via DOM textContent, not innerHTML")
+	}
+}
+
+func TestRunPluginKillsRunawayStdout(t *testing.T) {
+	home := t.TempDir()
+	pluginDir := filepath.Join(home, ".airhelm", "plugins", "flood")
+	if err := os.MkdirAll(pluginDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "plugin.yaml"), []byte("id: flood\nname: Flood\ncommand: [\"./run.sh\"]\ntimeout_sec: 10\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// Stream > 5 MiB to stdout quickly.
+	script := "#!/usr/bin/env sh\ndd if=/dev/zero bs=65536 count=96 2>/dev/null | tr '\\0' 'a'\n"
+	if err := os.WriteFile(filepath.Join(pluginDir, "run.sh"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(home, "")
+	_, err := mgr.ListItems(context.Background(), "flood", "", 10)
+	if err == nil || !strings.Contains(err.Error(), "exceeded") {
+		t.Fatalf("expected stdout size limit error, got: %v", err)
+	}
+}
