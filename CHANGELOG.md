@@ -4,6 +4,18 @@ All notable changes to **Airhelm** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.4] - 2026-12-11
+
+### Added
+- **Task Notifications**: Send completion, failure, and approval-required events to Feishu/Lark, Slack, Discord, or generic webhooks; verify delivery with `airhelm notify test`.
+- **Multi-Agent Orchestration**: Manage child-agent sessions from the CLI and follow their status, rounds, and results in the detail view.
+- **Plugin UI Examples**: Add a GitHub pull-request source plugin and sandboxed custom interfaces for local source plugins.
+- **Security Posture Checks**: Extend `airhelm doctor` with checks for approval defaults, relay TLS, credential permissions, and plugin exposure.
+
+### Changed
+- **Release Artifacts**: Publish multi-architecture Docker images and Homebrew formulae alongside GitHub release archives.
+- **Frontend Tests**: Run Vitest and timeline checks from `make test` and the release workflow.
+
 ## [1.1.3] - 2026-12-11
 
 ### Added
