@@ -438,6 +438,25 @@ function openSourceDrawer(pluginId?: string) {
 function applySourceToComposer(payload: { plugin: SourcePluginDescriptor; items: SourceItem[]; prompt: string }) {
   showSourceDrawer.value = false
   claimInput.value = payload.prompt
+  const nextFiles: AttachedFile[] = []
+  const seen = new Set<string>()
+  for (const item of payload.items || []) {
+    for (const att of item.attachments || []) {
+      const dedupKey = att.key || att.url || att.previewUrl || att.name
+      if (!dedupKey || seen.has(dedupKey)) continue
+      seen.add(dedupKey)
+      const previewUrl = att.previewUrl || att.url || (att.key ? `/api/agent/assets/view?key=${encodeURIComponent(att.key)}` : '')
+      nextFiles.push({
+        name: att.name || 'attachment.png',
+        size: att.size || 0,
+        type: att.type || 'image/png',
+        previewUrl,
+        url: att.url || previewUrl,
+        key: att.key || ''
+      })
+    }
+  }
+  selectedFiles.value = nextFiles
   nextTick(() => {
     claimTextareaRef.value?.focus()
     const inputEl = document.querySelector('.m-codex-input-container')

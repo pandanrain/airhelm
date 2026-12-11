@@ -131,6 +131,23 @@
                     <p v-if="item.summary && expandedId !== item.id" class="source-item-summary">
                       {{ item.summary }}
                     </p>
+                    <div v-if="item.attachments && item.attachments.length > 0" class="source-item-thumbs" @click.stop>
+                      <button
+                        v-for="(att, idx) in item.attachments"
+                        :key="att.key || att.url || idx"
+                        type="button"
+                        class="source-thumb-btn"
+                        :title="att.name || 'Preview image'"
+                        @click="openAttachmentPreview(att)"
+                      >
+                        <img
+                          :src="resolveAttachmentUrl(att)"
+                          :alt="att.name || 'attachment'"
+                          class="source-thumb-img"
+                          loading="lazy"
+                        />
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -161,6 +178,17 @@
                 </div>
               </li>
             </ul>
+
+            <div v-if="canLoadMore" class="source-load-more">
+              <button
+                type="button"
+                class="source-load-more-btn"
+                :disabled="loading"
+                @click="loadMore"
+              >
+                {{ loading ? 'Loading...' : `Load more (${items.length} shown)` }}
+              </button>
+            </div>
           </div>
 
           <footer v-if="selectedItems.length > 0" class="source-drawer-footer">
@@ -184,6 +212,7 @@ import {
   getAgentSourceItems,
   getAgentSourceDetail,
   type SourcePluginDescriptor,
+  type SourceAttachment,
   type SourceItem
 } from '@agent/api/agent'
 
@@ -197,6 +226,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'update:visible', value: boolean): void
   (e: 'dispatch', payload: { plugin: SourcePluginDescriptor; items: SourceItem[]; prompt: string }): void
+  (e: 'preview-image', url: string, title?: string): void
 }>()
 
 const activePluginId = ref('')
@@ -204,14 +234,21 @@ const items = ref<SourceItem[]>([])
 const loading = ref(false)
 const errorMessage = ref('')
 const queryInput = ref('')
+const currentLimit = ref(15)
 const recentQueries = ref<string[]>([])
 const selectedIds = ref<string[]>([])
 const expandedId = ref<string | null>(null)
 const detailLoadingId = ref<string | null>(null)
 const itemCache = new Map<string, SourceItem[]>()
 
+const MAX_LIMIT = 50
+
 const activePlugin = computed<SourcePluginDescriptor | undefined>(() =>
   props.plugins.find(p => p.id === activePluginId.value) || props.plugins[0]
+)
+
+const canLoadMore = computed(() =>
+  items.value.length >= currentLimit.value && currentLimit.value < MAX_LIMIT
 )
 
 const selectedItems = computed<SourceItem[]>(() =>
@@ -220,6 +257,19 @@ const selectedItems = computed<SourceItem[]>(() =>
 
 function recentKey(pluginId: string): string {
   return `airhelm_source_queries_${pluginId}`
+}
+
+function resolveAttachmentUrl(att: SourceAttachment): string {
+  if (att.previewUrl) return att.previewUrl
+  if (att.url) return att.url
+  if (att.key) return `/api/agent/assets/view?key=${encodeURIComponent(att.key)}`
+  return ''
+}
+
+function openAttachmentPreview(att: SourceAttachment) {
+  const url = resolveAttachmentUrl(att)
+  if (!url) return
+  emit('preview-image', url, att.name || '图片预览')
 }
 
 function loadRecentQueries(pluginId: string): string[] {
@@ -252,12 +302,17 @@ function removeRecentQuery(query: string) {
 }
 
 function shortQuery(q: string): string {
-  if (q.length <= 20) return q
+  const spaceIdx = q.indexOf(' ')
+  if (spaceIdx > 16) {
+    const head = q.slice(0, 8) + '…' + q.slice(spaceIdx - 4, spaceIdx)
+    return `${head} ${q.slice(spaceIdx + 1)}`
+  }
+  if (q.length <= 22) return q
   return q.slice(0, 10) + '…' + q.slice(-6)
 }
 
-function cacheKey(pluginId: string, query: string): string {
-  return `${props.deviceId || ''}::${pluginId}::${query.trim()}`
+function cacheKey(pluginId: string, query: string, limit: number): string {
+  return `${props.deviceId || ''}::${pluginId}::${query.trim()}::${limit}`
 }
 
 function close() {
@@ -272,6 +327,8 @@ function selectPlugin(pluginId: string) {
   errorMessage.value = ''
   recentQueries.value = loadRecentQueries(pluginId)
   queryInput.value = recentQueries.value[0] || ''
+  const targetPlugin = props.plugins.find(p => p.id === pluginId)
+  currentLimit.value = targetPlugin?.defaultLimit || 15
   void loadItems(false)
 }
 
@@ -280,11 +337,18 @@ function submitQuery() {
   if (queryInput.value.trim()) {
     saveRecentQuery(activePlugin.value.id, queryInput.value)
   }
+  currentLimit.value = activePlugin.value.defaultLimit || 15
+  void loadItems(true)
+}
+
+function loadMore() {
+  currentLimit.value = Math.min(currentLimit.value + 15, MAX_LIMIT)
   void loadItems(true)
 }
 
 function pickRecentQuery(q: string) {
   queryInput.value = q
+  currentLimit.value = activePlugin.value?.defaultLimit || 15
   void loadItems(true)
 }
 
@@ -292,7 +356,8 @@ async function loadItems(refresh: boolean) {
   const plugin = activePlugin.value
   if (!plugin) return
   const q = plugin.supportsQuery ? queryInput.value.trim() : ''
-  const key = cacheKey(plugin.id, q)
+  const lim = currentLimit.value || plugin.defaultLimit || 15
+  const key = cacheKey(plugin.id, q, lim)
   if (!refresh && itemCache.has(key)) {
     items.value = itemCache.get(key) || []
     errorMessage.value = ''
@@ -304,7 +369,7 @@ async function loadItems(refresh: boolean) {
   try {
     const res = await getAgentSourceItems(plugin.id, {
       query: q || undefined,
-      limit: plugin.defaultLimit || 20,
+      limit: lim,
       refresh,
       deviceId: props.deviceId || undefined
     })
@@ -421,6 +486,8 @@ watch(
       if (!queryInput.value && recentQueries.value[0]) {
         queryInput.value = recentQueries.value[0]
       }
+      const targetPlugin = props.plugins.find(p => p.id === targetId)
+      currentLimit.value = targetPlugin?.defaultLimit || 15
       void loadItems(false)
     }
   }
@@ -581,6 +648,53 @@ watch(
   display: flex;
   gap: 8px;
   padding: 10px 16px 6px;
+}
+
+.source-item-thumbs {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.source-thumb-btn {
+  padding: 0;
+  border: 1px solid var(--agent-border, #e2e8f0);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--agent-bg, #f1f5f9);
+  cursor: pointer;
+  width: 64px;
+  height: 64px;
+}
+
+.source-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.source-load-more {
+  margin-top: 14px;
+  display: flex;
+  justify-content: center;
+}
+
+.source-load-more-btn {
+  padding: 8px 18px;
+  border-radius: 999px;
+  border: 1px solid var(--agent-border, #cbd5e1);
+  background: var(--agent-surface, #ffffff);
+  color: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.source-load-more-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .source-query-input {

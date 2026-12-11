@@ -406,6 +406,16 @@ export interface SourcePluginDescriptor {
   itemCount?: number
 }
 
+export interface SourceAttachment {
+  name: string
+  size?: number
+  type?: string
+  path?: string
+  key?: string
+  url?: string
+  previewUrl?: string
+}
+
 export interface SourceItem {
   id: string
   title: string
@@ -416,6 +426,7 @@ export interface SourceItem {
   status?: string
   url?: string
   tags?: string[]
+  attachments?: SourceAttachment[]
   createdAt?: string
   updatedAt?: string
   extra?: Record<string, string>

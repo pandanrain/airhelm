@@ -532,6 +532,7 @@
       :initial-plugin-id="activeSourcePluginId"
       :device-id="selectedDeviceId"
       @dispatch="applySourceToComposer"
+      @preview-image="openImagePreview"
     />
 
     <DeviceDoctorDrawer
