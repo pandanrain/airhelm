@@ -4,6 +4,20 @@ All notable changes to **Airhelm** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.2] - 2026-12-11
+
+### Added
+- **Declarative Plugin Fields & JSON Params**: Source plugin manifests can declare `fields`, rendered as labeled inputs in the Sources drawer and passed to plugins as raw JSON via `AIRHELM_PLUGIN_PARAMS`.
+- **Source Attachments**: Thumbnail previews for source item image attachments.
+
+### Changed
+- **Sources Drawer Paging**: Items load 10 per page with a bottom "Load more / Load earlier" button that auto-hides once exhausted; selections persist across pages.
+- **Sources Drawer Styling**: Aligned 36px query inputs and Fetch button, and switched buttons, pills, chips and selection states to the theme primary palette (previously fell back to near-black).
+- `airhelm update` pulls releases from GitHub; unified Airhelm title.
+
+### Fixed
+- Source API calls now send the `pluginId` query parameter.
+
 ## [1.1.1] - 2026-12-10
 
 ### Changed
