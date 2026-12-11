@@ -204,7 +204,8 @@
                 :disabled="loading"
                 @click="loadMore"
               >
-                {{ loading ? 'Loading...' : `Load more (${items.length} shown)` }}
+                <span v-if="loading" class="source-spinner is-small"></span>
+                <span>{{ loading ? 'Loading...' : (items.length ? `Load more · ${items.length} shown` : 'Load earlier') }}</span>
               </button>
             </div>
           </div>
@@ -260,7 +261,10 @@ const loading = ref(false)
 const errorMessage = ref('')
 const queryInput = ref('')
 const paramValues = ref<Record<string, string>>({})
-const currentLimit = ref(15)
+const PAGE_SIZE = 1
+const currentLimit = ref(PAGE_SIZE)
+// 加载更多后数量未增长，说明已到底
+const exhausted = ref(false)
 const recentPresets = ref<QueryPreset[]>([])
 const selectedIds = ref<string[]>([])
 const expandedId = ref<string | null>(null)
@@ -284,8 +288,17 @@ const hasQueryInput = computed(() => {
   return queryInput.value.trim() !== ''
 })
 
+function pageSizeOf(plugin?: SourcePluginDescriptor): number {
+  return plugin?.defaultLimit || PAGE_SIZE
+}
+
+// 首页即使不满一页也允许再往前翻一次（如飞书首页只看最近 24h）
 const canLoadMore = computed(() =>
-  items.value.length >= currentLimit.value && currentLimit.value < MAX_LIMIT
+  !exhausted.value &&
+  currentLimit.value < MAX_LIMIT &&
+  !errorMessage.value &&
+  Boolean(activePlugin.value) &&
+  (items.value.length >= currentLimit.value || currentLimit.value === pageSizeOf(activePlugin.value))
 )
 
 const selectedItems = computed<SourceItem[]>(() =>
@@ -431,7 +444,8 @@ function selectPlugin(pluginId: string) {
   errorMessage.value = ''
   const targetPlugin = props.plugins.find(p => p.id === pluginId)
   initPluginInputs(targetPlugin)
-  currentLimit.value = targetPlugin?.defaultLimit || 15
+  currentLimit.value = pageSizeOf(targetPlugin)
+  exhausted.value = false
   void loadItems(false)
 }
 
@@ -440,13 +454,18 @@ function submitQuery() {
   if (!plugin) return
   const params = normalizedParams(plugin)
   saveRecentPreset(plugin, queryInput.value, params)
-  currentLimit.value = plugin.defaultLimit || 15
+  currentLimit.value = pageSizeOf(plugin)
+  exhausted.value = false
   void loadItems(true)
 }
 
-function loadMore() {
-  currentLimit.value = Math.min(currentLimit.value + 15, MAX_LIMIT)
-  void loadItems(true)
+async function loadMore() {
+  const before = items.value.length
+  const keepSelected = [...selectedIds.value]
+  currentLimit.value = Math.min(currentLimit.value + pageSizeOf(activePlugin.value), MAX_LIMIT)
+  await loadItems(true)
+  if (!errorMessage.value && items.value.length <= before) exhausted.value = true
+  selectedIds.value = keepSelected.filter(id => items.value.some(i => i.id === id))
 }
 
 function pickRecentPreset(preset: QueryPreset) {
@@ -461,7 +480,8 @@ function pickRecentPreset(preset: QueryPreset) {
   } else {
     queryInput.value = preset.query || ''
   }
-  currentLimit.value = plugin.defaultLimit || 15
+  currentLimit.value = pageSizeOf(plugin)
+  exhausted.value = false
   void loadItems(true)
 }
 
@@ -471,7 +491,7 @@ async function loadItems(refresh: boolean) {
   const useFields = Boolean(plugin.fields && plugin.fields.length > 0)
   const params = useFields ? normalizedParams(plugin) : {}
   const q = (!useFields && plugin.supportsQuery) ? queryInput.value.trim() : ''
-  const lim = currentLimit.value || plugin.defaultLimit || 15
+  const lim = currentLimit.value || pageSizeOf(plugin)
   const key = cacheKey(plugin.id, q, params, lim)
   if (!refresh && itemCache.has(key)) {
     items.value = itemCache.get(key) || []
@@ -600,7 +620,8 @@ watch(
     if (targetId) {
       const targetPlugin = props.plugins.find(p => p.id === targetId)
       initPluginInputs(targetPlugin)
-      currentLimit.value = targetPlugin?.defaultLimit || 15
+      currentLimit.value = pageSizeOf(targetPlugin)
+      exhausted.value = false
       void loadItems(false)
     }
   }
@@ -745,9 +766,9 @@ watch(
 }
 
 .source-plugin-tab.is-active {
-  background: var(--agent-accent, #0f172a);
-  color: #ffffff;
-  border-color: transparent;
+  background: var(--theme-primary-light, #eef2ff);
+  color: var(--theme-primary-text, #4338ca);
+  border-color: var(--theme-primary-border, #c7d2fe);
 }
 
 .source-tab-count {
@@ -761,7 +782,11 @@ watch(
   display: flex;
   gap: 8px;
   align-items: flex-end;
-  padding: 10px 16px 6px;
+  padding: 12px 16px 6px;
+}
+
+.source-fields-form .source-query-btn {
+  flex-shrink: 0;
 }
 
 .source-fields-grid {
@@ -803,7 +828,7 @@ watch(
   border: 1px solid var(--agent-border, #e2e8f0);
   border-radius: 8px;
   overflow: hidden;
-  background: var(--agent-bg, #f1f5f9);
+  background: var(--agent-soft, #f1f5f9);
   cursor: pointer;
   width: 64px;
   height: 64px;
@@ -823,14 +848,42 @@ watch(
 }
 
 .source-load-more-btn {
-  padding: 8px 18px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 18px;
   border-radius: 999px;
-  border: 1px solid var(--agent-border, #cbd5e1);
+  border: 1px solid var(--agent-border, #e2e8f0);
   background: var(--agent-surface, #ffffff);
-  color: inherit;
+  color: var(--agent-text-secondary, #475569);
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.source-load-more-btn:hover:not(:disabled) {
+  border-color: var(--theme-primary-border, #c7d2fe);
+  color: var(--theme-primary-text, #4338ca);
+  background: var(--theme-primary-light, #eef2ff);
+}
+
+.source-spinner {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--agent-border, #e2e8f0);
+  border-top-color: var(--theme-primary, #4f46e5);
+  border-radius: 50%;
+  animation: source-spin 0.8s linear infinite;
+  vertical-align: middle;
+  margin-right: 6px;
+}
+
+.source-spinner.is-small {
+  width: 12px;
+  height: 12px;
+  margin-right: 0;
 }
 
 .source-load-more-btn:disabled {
@@ -841,25 +894,55 @@ watch(
 .source-query-input {
   flex: 1;
   min-width: 0;
+  width: 100%;
   height: 36px;
+  margin: 0;
   padding: 0 12px;
-  border-radius: 10px;
-  border: 1px solid var(--agent-border, #cbd5e1);
-  background: var(--agent-bg, #f8fafc);
+  box-sizing: border-box;
+  border-radius: 8px;
+  border: 1px solid var(--agent-border, #e2e8f0);
+  background: var(--agent-surface, #ffffff);
   color: inherit;
   font-size: 13px;
+  line-height: 34px;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.source-query-input::placeholder {
+  color: var(--agent-text-quiet, #94a3b8);
+}
+
+.source-query-input:focus {
+  border-color: var(--theme-primary, #4f46e5);
+  box-shadow: 0 0 0 3px var(--theme-primary-focus, rgba(79, 70, 229, 0.12));
 }
 
 .source-query-btn {
+  flex-shrink: 0;
   height: 36px;
-  padding: 0 14px;
-  border-radius: 10px;
+  min-width: 72px;
+  margin: 0;
+  padding: 0 16px;
+  box-sizing: border-box;
+  border-radius: 8px;
   border: none;
-  background: var(--agent-accent, #0f172a);
+  background: var(--theme-primary, #4f46e5);
   color: #ffffff;
   font-size: 13px;
   font-weight: 600;
+  line-height: 36px;
   cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.source-query-btn:hover:not(:disabled) {
+  background: var(--theme-primary-hover, #4338ca);
+}
+
+.source-query-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .source-recent-chips {
@@ -876,15 +959,16 @@ watch(
   padding: 3px 9px;
   border-radius: 999px;
   border: 1px solid var(--agent-border, #e2e8f0);
-  background: var(--agent-bg, #f8fafc);
+  background: var(--agent-soft, #f8fafc);
   color: var(--agent-text-muted, #475569);
   font-size: 11px;
   cursor: pointer;
 }
 
 .source-recent-chip.is-active {
-  border-color: var(--agent-accent, #2563eb);
-  color: var(--agent-accent, #2563eb);
+  border-color: var(--theme-primary-border, #c7d2fe);
+  background: var(--theme-primary-light, #eef2ff);
+  color: var(--theme-primary-text, #4338ca);
 }
 
 .chip-remove {
@@ -940,7 +1024,12 @@ watch(
 }
 
 .source-item-card.is-selected {
-  border-color: var(--agent-accent, #2563eb);
+  border-color: var(--theme-primary-border, #c7d2fe);
+  box-shadow: 0 0 0 1px var(--theme-primary-border, #c7d2fe);
+}
+
+.source-item-check input {
+  accent-color: var(--theme-primary, #4f46e5);
 }
 
 .source-item-top {
@@ -987,8 +1076,8 @@ watch(
 }
 
 .source-pill.is-status {
-  background: rgba(37, 99, 235, 0.12);
-  color: #2563eb;
+  background: var(--theme-primary-light, #eef2ff);
+  color: var(--theme-primary-text, #4338ca);
 }
 
 .source-item-meta {
@@ -1005,7 +1094,7 @@ watch(
 }
 
 .source-meta-link {
-  color: var(--agent-accent, #2563eb);
+  color: var(--theme-primary-text, #4338ca);
   text-decoration: none;
 }
 
@@ -1053,7 +1142,7 @@ watch(
   font-size: 11px;
   padding: 2px 7px;
   border-radius: 6px;
-  background: var(--agent-bg, #f1f5f9);
+  background: var(--agent-soft, #f1f5f9);
   color: var(--agent-text-muted, #475569);
 }
 
@@ -1065,24 +1154,52 @@ watch(
 }
 
 .source-btn-ghost {
-  padding: 5px 10px;
+  height: 30px;
+  padding: 0 12px;
+  box-sizing: border-box;
   border-radius: 8px;
   border: 1px solid var(--agent-border, #e2e8f0);
   background: transparent;
-  color: inherit;
+  color: var(--agent-text-secondary, #475569);
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.source-btn-ghost:hover {
+  background: var(--agent-soft, #f1f5f9);
+  color: var(--agent-text, #0f172a);
 }
 
 .source-btn-primary {
-  padding: 5px 12px;
+  height: 30px;
+  padding: 0 12px;
+  box-sizing: border-box;
   border-radius: 8px;
-  border: none;
-  background: var(--agent-accent, #0f172a);
-  color: #ffffff;
+  border: 1px solid var(--theme-primary-border, #c7d2fe);
+  background: var(--theme-primary-light, #eef2ff);
+  color: var(--theme-primary-text, #4338ca);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.source-btn-primary:hover {
+  background: var(--theme-primary, #4f46e5);
+  border-color: var(--theme-primary, #4f46e5);
+  color: #ffffff;
+}
+
+.source-drawer-footer .source-btn-primary {
+  background: var(--theme-primary, #4f46e5);
+  border-color: var(--theme-primary, #4f46e5);
+  color: #ffffff;
+}
+
+.source-drawer-footer .source-btn-primary:hover {
+  background: var(--theme-primary-hover, #4338ca);
 }
 
 .source-drawer-footer {
