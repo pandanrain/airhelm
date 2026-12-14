@@ -4,6 +4,13 @@ All notable changes to **Airhelm** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.5] - 2026-12-14
+
+### Added
+- **External Engine Plugin System (`~/.airhelm/engines/`)**: Install, scaffold, probe, and manage custom external coding engines via `airhelm engine` (`list` / `install` / `remove` / `init` / `probe`), including a built-in `gemini-app` preset for macOS Gemini.app Task mode, per-engine concurrency limits, orchestrator integration (`airhelm orch`), scoped quota refresh, and custom UI badges/icons (`docs/engines.md`).
+- **Stable macOS Local Code Signing**: Added automatic/managed local code-signing identity (`Airhelm Local Sign`) in `make install`, `scripts/install.sh`, `airhelm update`, and `airhelm doctor` checks so macOS TCC permissions (e.g., Accessibility) persist across upgrades.
+- **Named Cloudflare Tunnel Support**: Added optional `remote_control.cloudflared_tunnel` and `remote_control.public_url` configuration so `airhelm up -d --tunnel=cloudflared` runs a persistent custom domain instead of rotating `trycloudflare.com` URLs on restart.
+
 ## [1.1.4] - 2026-12-11
 
 ### Added
