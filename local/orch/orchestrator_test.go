@@ -2,6 +2,8 @@ package orch
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -461,5 +463,43 @@ func TestResolveCallerViaCodexThreadID(t *testing.T) {
 	id2, tk2, err := mgr.ResolveCaller("", "thread-external")
 	if err != nil || id2 != "codex:thread-external" || tk2 == nil || !tk2.IsExternalMirror {
 		t.Fatalf("expected native fallback codex:thread-external, got id=%s err=%v", id2, err)
+	}
+}
+
+func TestSpawnExternalEnginePlugin(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AIRHELM_HOME", home)
+
+	pluginDir := filepath.Join(home, ".airhelm", "engines", "gemini-app")
+	if err := os.MkdirAll(pluginDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := "id: gemini-app\nname: Gemini App\ncommand:\n  - python3\n  - ./run.py\n"
+	if err := os.WriteFile(filepath.Join(pluginDir, "engine.yaml"), []byte(manifest), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	parent := &model.Task{
+		ID:       "TASK-PARENT-EXT",
+		Engine:   "antigravity",
+		RepoName: "airhelm",
+		RepoPath: "/tmp/airhelm",
+		Env:      "test",
+	}
+	st := newMemStore(parent)
+	rt := newFakeRuntime(st)
+	mgr := NewManager(st, rt)
+
+	res, err := mgr.Spawn(SpawnRequest{
+		ParentTaskID: parent.ID,
+		Engine:       "gemini-app",
+		Prompt:       "检查 README 结构",
+		Label:        "gemini-doc",
+	})
+	if err != nil {
+		t.Fatalf("Spawn external engine failed: %v", err)
+	}
+	if res.Engine != "gemini-app" {
+		t.Fatalf("res.Engine = %q, want gemini-app", res.Engine)
 	}
 }

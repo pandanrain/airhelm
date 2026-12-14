@@ -15,6 +15,7 @@ import (
 	"github.com/pandanrain/airhelm/local/codebuddyclient"
 	"github.com/pandanrain/airhelm/local/codexclient"
 	"github.com/pandanrain/airhelm/local/deepseekclient"
+	"github.com/pandanrain/airhelm/local/engines"
 	"github.com/pandanrain/airhelm/local/model"
 	"github.com/pandanrain/airhelm/local/safego"
 	"github.com/pandanrain/airhelm/proto"
@@ -227,7 +228,13 @@ func (c *AgentConfig) probeSingleEngineModels(engine string, sharedCodex *codexc
 	case "deepseek":
 		return probeDeepSeekModels()
 	default:
-		return nil, ""
+		ws := ""
+		if c != nil {
+			ws = c.WorkspaceRoot
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return engines.NewManager("", ws).ProbeModels(ctx, engine)
 	}
 }
 

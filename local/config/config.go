@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -19,6 +20,7 @@ import (
 	"github.com/pandanrain/airhelm/local/codexclient"
 	"github.com/pandanrain/airhelm/local/creds"
 	"github.com/pandanrain/airhelm/local/deepseekclient"
+	"github.com/pandanrain/airhelm/local/engines"
 	"github.com/pandanrain/airhelm/local/paths"
 	"github.com/pandanrain/airhelm/local/model"
 	"github.com/pandanrain/airhelm/local/worktree"
@@ -36,6 +38,8 @@ type RepoConfig struct {
 type RemoteControlConfig struct {
 	ServerURL          string `yaml:"server_url" json:"server_url"`
 	SyncIntervalSec    int    `yaml:"sync_interval_sec" json:"sync_interval_sec"`
+	CloudflaredTunnel  string `yaml:"cloudflared_tunnel,omitempty" json:"cloudflared_tunnel,omitempty"`
+	PublicURL          string `yaml:"public_url,omitempty" json:"public_url,omitempty"`
 	CodexSocket        string `yaml:"codex_app_server_socket,omitempty" json:"-"`
 	CodeBuddyAPI       string `yaml:"codebuddy_api_url,omitempty" json:"-"`
 	CodeBuddyTokenFile string `yaml:"codebuddy_token_file,omitempty" json:"-"`
@@ -248,6 +252,9 @@ func (c *AgentConfig) GetEngineModel(engine string) string {
 	case "deepseek", "ds":
 		return "4.1-flash high"
 	default:
+		if mf, err := engines.NewManager("", c.WorkspaceRoot).FindManifest(norm); err == nil {
+			return strings.TrimSpace(mf.DefaultModel)
+		}
 		return ""
 	}
 }
@@ -396,7 +403,24 @@ func (c *AgentConfig) DiscoverEngines() []EngineInfo {
 		engines[i].ScopedQuotaRefresh = SupportsEngineQuotaRefresh(engines[i].Value)
 	}
 	c.applyLocalAndCachedModels(engines)
+
+	probeCtx, probeCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	extEngines := externalEnginesDiscover(probeCtx, c.WorkspaceRoot)
+	probeCancel()
+	for i := range extEngines {
+		extEngines[i].ScopedQuotaRefresh = true
+		if c.EngineModels != nil {
+			if selected := strings.TrimSpace(c.EngineModels[extEngines[i].Value]); selected != "" {
+				extEngines[i].Model = selected
+			}
+		}
+	}
+	engines = append(engines, extEngines...)
 	return engines
+}
+
+func externalEnginesDiscover(ctx context.Context, workspaceRoot string) []EngineInfo {
+	return engines.NewManager("", workspaceRoot).DiscoverEngines(ctx)
 }
 
 func setEngineStatus(engine *EngineInfo, label string) {

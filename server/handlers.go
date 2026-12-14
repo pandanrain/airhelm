@@ -2021,10 +2021,6 @@ func (s *Server) HandleGetEngines(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	targetEngine := r.URL.Query().Get("engine")
-	if targetEngine != "" && !proto.SupportsEngineQuotaRefresh(targetEngine) {
-		writeError(w, http.StatusBadRequest, "该平台不支持站内额度刷新")
-		return
-	}
 	refresh := r.URL.Query().Get("refresh")
 	requestedRefresh := refresh == "true" || refresh == "1"
 
@@ -2053,6 +2049,19 @@ func (s *Server) HandleGetEngines(w http.ResponseWriter, r *http.Request) {
 	}
 	online, _, _ := b.deviceStatusLocked(targetDevice)
 	engines := b.clientEngines[targetDevice]
+	if targetEngine != "" && !proto.SupportsEngineQuotaRefresh(targetEngine) {
+		scopedSupported := false
+		for _, eng := range engines {
+			if eng.Value == targetEngine && eng.ScopedQuotaRefresh {
+				scopedSupported = true
+				break
+			}
+		}
+		if !scopedSupported {
+			writeError(w, http.StatusBadRequest, "该平台不支持站内额度刷新")
+			return
+		}
+	}
 	refreshing := false
 	if online {
 		for _, action := range b.pendingActions[targetDevice] {

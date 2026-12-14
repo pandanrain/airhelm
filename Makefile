@@ -1,4 +1,4 @@
-.PHONY: all build build-all build-web install test clean
+.PHONY: all build build-all build-web install codesign-setup test clean
 
 all: build
 
@@ -22,10 +22,15 @@ build-all: build-web
 	done
 	@echo "✓ Built cross-platform binaries in bin/dist/"
 
+codesign-setup: build
+	@AIRHELM_AUTO_CREATE_CODESIGN_CERT=1 ./bin/airhelm _codesign --create
+
 install: build
 	@mkdir -p /usr/local/bin 2>/dev/null || true
 	@cp bin/airhelm /usr/local/bin/airhelm && chmod 755 /usr/local/bin/airhelm
-	@[ "$$(uname -s)" != "Darwin" ] || codesign -s - -f -i io.airhelm.agent /usr/local/bin/airhelm 2>/dev/null || true
+	@if [ "$$(uname -s)" = "Darwin" ]; then \
+		./bin/airhelm _codesign --target /usr/local/bin/airhelm || true; \
+	fi
 	@echo "✓ Installed /usr/local/bin/airhelm"
 
 test: build-web

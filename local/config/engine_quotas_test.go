@@ -131,3 +131,36 @@ func TestFetchDeepSeekBalance(t *testing.T) {
 		t.Fatalf("unexpected balance: %q, %q, exhausted=%v, err=%v", summary, details, exhausted, err)
 	}
 }
+
+func TestProbeEngineQuotasRefreshesExternalEnginePlugin(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AIRHELM_HOME", home)
+	pluginDir := filepath.Join(home, ".airhelm", "engines", "ext-demo")
+	if err := os.MkdirAll(pluginDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := "id: ext-demo\nname: Ext Demo\ncommand:\n  - python3\n  - ./run.py\n"
+	if err := os.WriteFile(filepath.Join(pluginDir, "engine.yaml"), []byte(manifest), 0644); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/usr/bin/env python3\nimport json\nprint(json.dumps({'available': True, 'balance': '已就绪', 'balanceType': 'ok'}))\n"
+	if err := os.WriteFile(filepath.Join(pluginDir, "run.py"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := DefaultConfig()
+	engines := cfg.ProbeEngineQuotas(nil, "ext-demo")
+	var found *EngineInfo
+	for i := range engines {
+		if engines[i].Value == "ext-demo" {
+			found = &engines[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatal("expected ext-demo in ProbeEngineQuotas output")
+	}
+	if !found.ScopedQuotaRefresh || found.Balance != "已就绪" || found.BalanceSource != "external_plugin_probe" || found.CheckedAt == "" {
+		t.Fatalf("unexpected external engine refresh state: %+v", *found)
+	}
+}

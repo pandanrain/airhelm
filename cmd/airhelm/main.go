@@ -1,13 +1,18 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -18,6 +23,7 @@ import (
 	agentctx "github.com/pandanrain/airhelm/local/context"
 	"github.com/pandanrain/airhelm/local/creds"
 	"github.com/pandanrain/airhelm/local/daemon"
+	"github.com/pandanrain/airhelm/local/doctor"
 	"github.com/pandanrain/airhelm/local/executor"
 	"github.com/pandanrain/airhelm/local/ingress"
 	"github.com/pandanrain/airhelm/local/model"
@@ -42,6 +48,8 @@ func printAgentUsage() {
   airhelm update     更新 airhelm 并平滑重启
   airhelm init       交互式修改工作区、默认引擎与安全门控
   airhelm plugin     管理本地数据源插件（list / init <id>）
+  airhelm engine     管理本地外部引擎插件（list / install / remove / init / probe）
+  airhelm doctor     运行环境、引擎与安全自检（支持 --json）
   airhelm notify     测试任务状态变更通知 Webhook（test）
   airhelm version    显示版本信息
 `, AppVersion)
@@ -106,6 +114,27 @@ func main() {
 			fmt.Fprintf(os.Stderr, "❌ %v\n", err)
 			os.Exit(1)
 		}
+	case "engine", "engines":
+		if err := handleEngineCommand(args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "❌ %v\n", err)
+			os.Exit(1)
+		}
+	case "_engine":
+		os.Exit(handleInternalEngineCommand(args[1:]))
+	case "_codesign":
+		if err := handleInternalCodesignCommand(args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "❌ %v\n", err)
+			os.Exit(1)
+		}
+	case "doctor":
+		hasErr, err := handleDoctorCommand(args[1:], os.Stdout)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "❌ %v\n", err)
+			os.Exit(1)
+		}
+		if hasErr {
+			os.Exit(1)
+		}
 	case "notify":
 		if err := handleNotifyCommand(args[1:]); err != nil {
 			fmt.Fprintf(os.Stderr, "❌ %v\n", err)
@@ -120,6 +149,76 @@ func main() {
 		printAgentUsage()
 		os.Exit(1)
 	}
+}
+
+func handleDoctorCommand(args []string, out io.Writer) (bool, error) {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	var jsonOut bool
+	fs.BoolVar(&jsonOut, "json", false, "output structured JSON report")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return false, nil
+		}
+		return false, err
+	}
+	rep := doctor.RunDoctor(AppVersion)
+	if jsonOut {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(rep); err != nil {
+			return false, err
+		}
+		return rep.OverallStatus == doctor.StatusError, nil
+	}
+	fmt.Fprint(out, rep.RawOutput)
+	return rep.OverallStatus == doctor.StatusError, nil
+}
+
+func handleInternalCodesignCommand(args []string) error {
+	fs := flag.NewFlagSet("_codesign", flag.ContinueOnError)
+	var target, signID string
+	var forceCreate, ifAdhoc bool
+	fs.StringVar(&target, "target", "", "binary path to sign on macOS")
+	fs.StringVar(&signID, "id", agentServiceLabel, "designated code signing identifier")
+	fs.BoolVar(&forceCreate, "create", false, "create local signing certificate if missing")
+	fs.BoolVar(&ifAdhoc, "if-adhoc", false, "only re-sign when target is currently unsigned or ad-hoc")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if runtime.GOOS != "darwin" {
+		return nil
+	}
+	allowCreate := forceCreate || binutil.IsInteractiveSession()
+	target = strings.TrimSpace(target)
+	if target == "" {
+		id, created := binutil.EnsureCodesignIdentity(allowCreate)
+		if id != "" {
+			if created {
+				fmt.Printf("✓ Created & trusted local code signing identity %q\n", id)
+			} else {
+				fmt.Printf("✓ Local code signing identity %q ready\n", id)
+			}
+		} else {
+			fmt.Println("ℹ️ 未创建本地代码签名证书（非交互环境或已取消），将回退临时签名")
+		}
+		return nil
+	}
+	if ifAdhoc && !binutil.BinaryNeedsStableSignature(target) {
+		return nil
+	}
+	usedID, _, err := binutil.SignBinary(target, signID, allowCreate)
+	if err != nil {
+		return err
+	}
+	if usedID != "" {
+		fmt.Printf("✓ Signed %s with %q\n", target, usedID)
+	} else {
+		fmt.Printf("⚠️ Signed %s with ad-hoc signature (upgrade will require re-granting Accessibility)\n", target)
+	}
+	return nil
 }
 
 func handleAgentUpdate() {
@@ -260,7 +359,7 @@ func handleDaemonStatus() {
 	isRunning := pid > 0 && ipc.IsDaemonRunning()
 
 	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-	fmt.Println("🤖 Airhelm 本地守护节点状态 (airhelm)")
+	fmt.Printf("🤖 Airhelm 本地守护节点状态 (airhelm v%s)\n", AppVersion)
 	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 	if svc := localAgentService(); svc.installed() {
 		fmt.Printf("进程托管: %s (用户级开机自启)\n", svc.managerLabel())

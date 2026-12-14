@@ -10,15 +10,18 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
+	"github.com/pandanrain/airhelm/local/binutil"
 	"github.com/pandanrain/airhelm/local/claudeclient"
 	"github.com/pandanrain/airhelm/local/codebuddyclient"
 	"github.com/pandanrain/airhelm/local/codexclient"
 	"github.com/pandanrain/airhelm/local/creds"
 	"github.com/pandanrain/airhelm/local/daemonipc"
 	"github.com/pandanrain/airhelm/local/deepseekclient"
+	"github.com/pandanrain/airhelm/local/engines"
 	"github.com/pandanrain/airhelm/local/paths"
 	"github.com/pandanrain/airhelm/local/plugins"
 	"github.com/pandanrain/airhelm/proto"
@@ -470,6 +473,42 @@ func RunDoctor(appVersion string) *DoctorReport {
 		fmt.Fprintf(&rawBuf, "  - Claude Code:  ✓ %s\n", ccMsg)
 	}
 
+	// 7. 外部引擎插件 (~/.airhelm/engines/*/engine.yaml)
+	extMgr := engines.NewManager(home, cfg.WorkspaceRoot)
+	if extManifests := extMgr.DiscoverManifests(); len(extManifests) > 0 {
+		probeCtx, probeCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		extInfos := extMgr.DiscoverEngines(probeCtx)
+		probeCancel()
+		for _, eng := range extInfos {
+			if eng.Available {
+				detectedIDECount++
+				msg := eng.Balance
+				if eng.Account != "" {
+					msg = fmt.Sprintf("%s (账号: %s)", msg, eng.Account)
+				}
+				cat2.Items = append(cat2.Items, CheckItem{
+					Key:     "engine_plugin_" + eng.Value,
+					Title:   "外部引擎: " + eng.Label,
+					Status:  StatusOk,
+					Message: msg,
+				})
+				fmt.Fprintf(&rawBuf, "  - 外部引擎 (%s): ✓ %s\n", eng.Value, msg)
+			} else {
+				cat2.Items = append(cat2.Items, CheckItem{
+					Key:     "engine_plugin_" + eng.Value,
+					Title:   "外部引擎: " + eng.Label,
+					Status:  StatusWarn,
+					Message: eng.Balance,
+				})
+				if cat2.Status == StatusOk {
+					cat2.Status = StatusWarn
+				}
+				hasWarn = true
+				fmt.Fprintf(&rawBuf, "  - 外部引擎 (%s): ⚠️ %s\n", eng.Value, eng.Balance)
+			}
+		}
+	}
+
 	if detectedIDECount == 0 {
 		cat2.Items = append(cat2.Items, CheckItem{
 			Key:     "ide_none",
@@ -590,6 +629,31 @@ func RunDoctor(appVersion string) *DoctorReport {
 			Message: "未在 PATH 中检测到 airhelm 二进制",
 		})
 		fmt.Fprintf(&rawBuf, "  - 运行状态:     ℹ️ 未在 PATH 中检测到 airhelm 二进制\n")
+	}
+
+	if runtime.GOOS == "darwin" && agentBinPath != "" {
+		resolvedBin := agentBinPath
+		if realPath, rErr := filepath.EvalSymlinks(agentBinPath); rErr == nil && realPath != "" {
+			resolvedBin = realPath
+		}
+		if binutil.BinaryNeedsStableSignature(resolvedBin) {
+			cat4.Items = append(cat4.Items, CheckItem{
+				Key:     "agent_codesign",
+				Title:   "代码签名",
+				Status:  StatusInfo,
+				Message: "临时 ad-hoc 签名（若使用 macOS 辅助功能建议签发固定证书）",
+				Action:  "airhelm _codesign --target " + resolvedBin,
+			})
+			fmt.Fprintf(&rawBuf, "  - 代码签名:     ℹ️ 临时 ad-hoc 签名（使用 macOS 辅助功能建议执行 `airhelm _codesign --target %s`）\n", resolvedBin)
+		} else {
+			cat4.Items = append(cat4.Items, CheckItem{
+				Key:     "agent_codesign",
+				Title:   "代码签名",
+				Status:  StatusOk,
+				Message: "固定本地证书签名（升级无需重授辅助功能）",
+			})
+			fmt.Fprintf(&rawBuf, "  - 代码签名:     ✓ 固定本地证书签名（升级无需重授辅助功能）\n")
+		}
 	}
 
 	if dc, err := creds.LoadDeviceCreds(home); err == nil && dc != nil && strings.TrimSpace(dc.DeviceID) != "" {

@@ -24,6 +24,7 @@ type EngineInfo struct {
 	Label              string              `json:"label"`
 	Value              string              `json:"value"`
 	Desc               string              `json:"desc"`
+	Icon               string              `json:"icon,omitempty"`
 	Model              string              `json:"model"`
 	Account            string              `json:"account,omitempty"`
 	Balance            string              `json:"balance"`

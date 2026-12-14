@@ -15,7 +15,7 @@ func printOrchUsage() {
 	fmt.Print(`🤝 airhelm orch - 本地多 Agent 互相调用编排命令
 
 用法:
-  airhelm orch spawn  --engine <claude|codex|deepseek|antigravity|codebuddy> (--prompt <text> | --prompt-file <path>) [选项]
+  airhelm orch spawn  --engine <claude|codex|deepseek|antigravity|codebuddy|外部引擎ID> (--prompt <text> | --prompt-file <path>) [选项]
   airhelm orch send   --to <childTaskId> (--prompt <text> | --prompt-file <path>) [选项]
   airhelm orch list   [--parent <taskId>]
   airhelm orch read   --id <childTaskId> [--limit 6] [--parent <taskId>]
@@ -86,7 +86,7 @@ func handleOrchCommand(args []string) error {
 	switch sub {
 	case "spawn":
 		fs := flag.NewFlagSet("orch spawn", flag.ContinueOnError)
-		engine := fs.String("engine", "", "目标引擎 (claude|codex|deepseek|antigravity|codebuddy)")
+		engine := fs.String("engine", "", "目标引擎 (claude|codex|deepseek|antigravity|codebuddy 或 ~/.airhelm/engines/ 插件 ID)")
 		modelName := fs.String("model", "", "目标模型 (可选)")
 		effort := fs.String("effort", "", "推理强度 (可选)")
 		repo := fs.String("repo", "", "目标仓库名 (默认继承父任务)")

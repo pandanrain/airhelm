@@ -80,12 +80,13 @@ export interface ProjectGroup {
   runningCount: number
 }
 
-export type PlatformFilterType = 'claude' | 'codex' | 'antigravity' | 'deepseek' | 'codebuddy'
+export type PlatformFilterType = string
 
 export interface PlatformOption {
   value: PlatformFilterType
   label: string
   desc: string
+  icon?: string
 }
 
 export const PLATFORM_OPTIONS: PlatformOption[] = [
@@ -96,21 +97,27 @@ export const PLATFORM_OPTIONS: PlatformOption[] = [
   { value: 'codebuddy', label: 'CodeBuddy', desc: 'Tencent CodeBuddy CLI' }
 ]
 
+const BUILTIN_PLATFORMS = new Set(['claude', 'codex', 'antigravity', 'deepseek', 'codebuddy'])
+
 export function mapEngineToPlatform(engine?: string): PlatformFilterType {
-  const eng = (engine || '').toLowerCase()
+  const eng = (engine || '').trim().toLowerCase()
+  if (!eng) return 'codex'
   if (eng.includes('claude') || eng === 'cc' || eng.startsWith('claude:')) {
     return 'claude'
   }
-  if (eng === 'antigravity' || eng === 'agy') {
+  if (eng === 'antigravity' || eng === 'agy' || eng === 'gemini') {
     return 'antigravity'
   }
   if (eng.includes('deepseek') || eng === 'ds' || eng.startsWith('ds:')) {
     return 'deepseek'
   }
-  if (eng.includes('codebuddy') || eng === 'cbc') {
+  if (eng.includes('codebuddy') || eng === 'cbc' || eng === 'cb') {
     return 'codebuddy'
   }
-  return 'codex'
+  if (eng === 'codex' || eng === 'cdx') {
+    return 'codex'
+  }
+  return eng
 }
 
 
@@ -118,9 +125,9 @@ export { agentDeviceStorageKey }
 
 function loadInitialPlatformFilter(): PlatformFilterType {
   if (typeof window !== 'undefined') {
-    const saved = localStorage.getItem('airhelm_platform_filter')
-    if (saved === 'claude' || saved === 'codex' || saved === 'antigravity' || saved === 'deepseek' || saved === 'codebuddy') {
-      return saved as PlatformFilterType
+    const saved = (localStorage.getItem('airhelm_platform_filter') || '').trim().toLowerCase()
+    if (saved) {
+      return saved
     }
     const preferredEng = localStorage.getItem('airhelm_preferred_engine')
     if (preferredEng) {
@@ -816,7 +823,7 @@ function matchesPlatform(t: AgentTask, filter: PlatformFilterType): boolean {
   if (filter === 'codex') {
     return eng === 'codex' || id.startsWith('codex:') || (eng === '' && !id.startsWith('claude:') && !id.startsWith('cc:') && !id.startsWith('agy:') && !id.startsWith('codebuddy:') && !id.startsWith('deepseek:') && !id.startsWith('ds:'))
   }
-  return false
+  return eng === filter || id.startsWith(`${filter}:`)
 }
 
 function setPlatformFilter(p: PlatformFilterType) {
@@ -832,9 +839,29 @@ function setPlatformFilter(p: PlatformFilterType) {
   projectSessionLimits.value = {}
 }
 
+const platformOptions = computed<PlatformOption[]>(() => {
+  const opts: PlatformOption[] = [...PLATFORM_OPTIONS]
+  for (const eng of engineOptions.value || []) {
+    const val = (eng.value || '').trim().toLowerCase()
+    if (!val || BUILTIN_PLATFORMS.has(val) || opts.some(o => o.value === val)) continue
+    opts.push({
+      value: val,
+      label: eng.label || val,
+      desc: eng.desc || `External engine plugin (${val})`,
+      icon: eng.icon,
+    })
+  }
+  return opts
+})
+
 const currentPlatformName = computed(() => {
-  const found = PLATFORM_OPTIONS.find(p => p.value === platformFilter.value)
-  return found ? found.label : 'Codex'
+  const found = platformOptions.value.find(p => p.value === platformFilter.value)
+  return found ? found.label : (platformFilter.value || 'Codex')
+})
+
+const currentPlatformIcon = computed(() => {
+  const found = platformOptions.value.find(p => p.value === platformFilter.value)
+  return found?.icon || ''
 })
 
 const expandedProjects = globalExpandedProjects
@@ -2049,8 +2076,8 @@ function applyHydratedPrefs(prefs: Record<string, any> | null) {
     applyTaskAlertsPref(prefs.notifyOnComplete)
   }
   if (typeof prefs.platformFilter === 'string' && localStorage.getItem('airhelm_platform_filter') === null) {
-    const p = prefs.platformFilter as PlatformFilterType
-    if (['claude', 'codex', 'antigravity', 'deepseek', 'codebuddy'].includes(p)) {
+    const p = prefs.platformFilter.trim().toLowerCase()
+    if (p) {
       platformFilter.value = p
     }
   }
@@ -2395,7 +2422,7 @@ onUnmounted(() => {
     selectedDeviceId, selectDevice, toggleArchivedView, sessionView, selectSessionView, hasNonDefaultSessionScope,
     displayTasks, totalFilteredCount, hasMoreTasks, loadMoreTasks, candidateTasks, recent24hTasks, earlierTasks, hasMoreCandidates, hasEarlierTasks, showEarlier,
     searchQuery, statusFilter, hasActiveTaskFilters, clearTaskFilters, composerReadiness,
-    platformFilter, setPlatformFilter, currentPlatformName, platformOptions: PLATFORM_OPTIONS,
+    platformFilter, setPlatformFilter, currentPlatformName, currentPlatformIcon, platformOptions,
     projectGroups, activeProjectGroups, emptyProjectGroups, emptyProjectsExpanded, toggleEmptyProjectsExpand, isProjectExpanded, toggleProjectExpand, startChatOnProject, startChatGlobal,
     visibleProjectTasks, hasMoreProjectSessions, remainingProjectSessions, loadMoreProjectSessions,
     showPlatformSheet, showPlusActionMenu, onSelectPlatform,

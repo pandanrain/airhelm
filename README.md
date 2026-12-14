@@ -248,6 +248,8 @@ server {
 | `airhelm update` | Self-update `airhelm` binary and restart cleanly. |
 | `airhelm init` | Interactive onboarding wizard (`--yes`, `--server`, `--workspace`, `--engine`, `--mode`). |
 | `airhelm plugin` | List installed local source plugins (`plugin list`) or scaffold a new one (`plugin init <id>`). |
+| `airhelm engine` | Manage external engine plugins (`list`, `install`, `remove`, `init`, `probe`); see [docs/engines.md](docs/engines.md). |
+| `airhelm doctor` | Run environment, engine, and security checks (supports `--json`). |
 | `airhelm notify` | Send a test payload to configured notification webhooks (`notify test`). |
 | `airhelm version` | Print `airhelm` version and `OS/Arch`. |
 
@@ -276,6 +278,8 @@ engine_models:
 remote_control:
   server_url: https://airhelm.example.com
   sync_interval_sec: 12
+  # cloudflared_tunnel: airhelm                 # optional named cloudflared tunnel (requires public_url)
+  # public_url: https://airhelm.example.com     # optional fixed HTTPS URL for this node
   # tls_ca_file: /path/to/ca.pem  # optional custom CA for self-signed relays
 ```
 

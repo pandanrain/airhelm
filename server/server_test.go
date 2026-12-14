@@ -475,6 +475,7 @@ func TestDeviceScopedConsole(t *testing.T) {
 		}
 		srv.broker.clientEngines[deviceID] = []proto.EngineInfo{
 			{Value: "codex", Balance: deviceID, ScopedQuotaRefresh: true},
+			{Value: "gemini-app", Balance: "Gemini.app 任务模式就绪", ScopedQuotaRefresh: true},
 		}
 	}
 	srv.broker.lastHeartbeat["first"] = now.Add(time.Second)
@@ -518,6 +519,13 @@ func TestDeviceScopedConsole(t *testing.T) {
 		len(srv.broker.pendingActions["first"]) != 0 || len(srv.broker.pendingActions["second"]) != 1 {
 		t.Fatalf("unexpected quota: %+v", quota)
 	}
+	srv.broker.pendingActions["second"] = nil
+	request(http.MethodGet, "/engines?deviceId=second&refresh=true&engine=gemini-app", "", http.StatusOK, &quota)
+	if !quota.Online || !quota.Refreshing || len(srv.broker.pendingActions["second"]) != 1 {
+		t.Fatalf("expected scoped refresh allowed for external engine gemini-app: %+v", quota)
+	}
+	srv.broker.pendingActions["second"] = nil
+	request(http.MethodGet, "/engines?deviceId=second&refresh=true&engine=codebuddy", "", http.StatusBadRequest, nil)
 	request(http.MethodGet, "/engines?deviceId=unbound", "", http.StatusNotFound, nil)
 	srv.broker.lastHeartbeat["second"] = now.Add(-time.Minute)
 	request(http.MethodGet, "/engines?deviceId=second", "", http.StatusOK, &quota)

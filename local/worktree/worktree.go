@@ -40,11 +40,23 @@ func ExcludeAgentMaterials(worktreeDir string) {
 		if !filepath.IsAbs(excludePath) {
 			excludePath = filepath.Join(worktreeDir, excludePath)
 		}
-		existing, _ := os.ReadFile(excludePath)
-		if !strings.Contains(string(existing), ".agent_task") {
+		existingBytes, _ := os.ReadFile(excludePath)
+		existing := string(existingBytes)
+		var additions []string
+		if !strings.Contains(existing, ".agent_task") {
+			additions = append(additions, ".agent_task*", ".agent_task_assets/")
+		}
+		if !strings.Contains(existing, ".gemini-task") {
+			additions = append(additions, ".gemini-task/")
+		}
+		if len(additions) > 0 {
 			_ = os.MkdirAll(filepath.Dir(excludePath), 0755)
 			if f, err := os.OpenFile(excludePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644); err == nil {
-				_, _ = f.WriteString("\n# Local AI Agent materials\n.agent_task*\n.agent_task_assets/\n")
+				prefix := "\n# Local AI Agent materials\n"
+				if strings.Contains(existing, "# Local AI Agent materials") {
+					prefix = "\n"
+				}
+				_, _ = f.WriteString(prefix + strings.Join(additions, "\n") + "\n")
 				_ = f.Close()
 			}
 		}

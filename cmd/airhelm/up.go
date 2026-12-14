@@ -170,7 +170,7 @@ func runUpCommand(args []string, out io.Writer) error {
 		})
 
 		if tunnelMode != "" {
-			if tURL, cmd, tErr := startTunnel(tunnelMode, localRelayURL); tErr == nil {
+			if tURL, cmd, tErr := startTunnel(tunnelMode, localRelayURL, cfg.RemoteControl); tErr == nil {
 				mobileURL = tURL
 				tunnelCmd = cmd
 			} else {
@@ -179,7 +179,9 @@ func runUpCommand(args []string, out io.Writer) error {
 			}
 		}
 		if mobileURL == "" {
-			if lanIP := detectLANIPv4(); lanIP != "" && !localOnly {
+			if pubURL := normalizePublicURL(cfg.RemoteControl.PublicURL); pubURL != "" && tunnelMode == "" {
+				mobileURL = pubURL
+			} else if lanIP := detectLANIPv4(); lanIP != "" && !localOnly {
 				mobileURL = fmt.Sprintf("http://%s:%s", lanIP, port)
 			} else {
 				mobileURL = localRelayURL
@@ -453,7 +455,37 @@ func resolveTailscaleBinary() (string, error) {
 	return exec.LookPath("tailscale")
 }
 
-func startTunnel(mode, localURL string) (string, *exec.Cmd, error) {
+func normalizePublicURL(raw string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return ""
+	}
+	if u.Scheme == "" {
+		return "https://" + strings.TrimLeft(trimmed, "/")
+	}
+	if u.Host == "" {
+		return ""
+	}
+	return strings.TrimRight(u.String(), "/")
+}
+
+func buildCloudflaredArgs(localURL string, rcCfg config.RemoteControlConfig) (args []string, fixedURL string, err error) {
+	namedTunnel := strings.TrimSpace(rcCfg.CloudflaredTunnel)
+	if namedTunnel != "" {
+		pubURL := normalizePublicURL(rcCfg.PublicURL)
+		if pubURL == "" {
+			return nil, "", fmt.Errorf("remote_control.public_url is required when remote_control.cloudflared_tunnel (%q) is set", namedTunnel)
+		}
+		return []string{"tunnel", "--no-autoupdate", "run", "--url", localURL, namedTunnel}, pubURL, nil
+	}
+	return []string{"tunnel", "--no-autoupdate", "--url", localURL}, "", nil
+}
+
+func startTunnel(mode, localURL string, rcCfg config.RemoteControlConfig) (string, *exec.Cmd, error) {
 	m := strings.ToLower(strings.TrimSpace(mode))
 	if m == "off" || m == "none" {
 		return "", nil, fmt.Errorf("tunnel disabled")
@@ -510,7 +542,11 @@ func startTunnel(mode, localURL string) (string, *exec.Cmd, error) {
 		if err != nil {
 			return "", nil, fmt.Errorf("cloudflared binary not found in PATH")
 		}
-		cmd := exec.Command(cfBin, "tunnel", "--no-autoupdate", "--url", localURL)
+		cfArgs, fixedURL, err := buildCloudflaredArgs(localURL, rcCfg)
+		if err != nil {
+			return "", nil, err
+		}
+		cmd := exec.Command(cfBin, cfArgs...)
 		stderr, err := cmd.StderrPipe()
 		if err != nil {
 			return "", nil, err
@@ -518,25 +554,50 @@ func startTunnel(mode, localURL string) (string, *exec.Cmd, error) {
 		if err := cmd.Start(); err != nil {
 			return "", nil, err
 		}
-		urlCh := make(chan string, 1)
+		readyCh := make(chan string, 1)
+		exitCh := make(chan error, 1)
+		var tailLines []string
 		safego.Go(func() {
 			scanner := bufio.NewScanner(stderr)
 			for scanner.Scan() {
-				if match := tryCloudflareURLRe.FindString(scanner.Text()); match != "" {
+				line := scanner.Text()
+				if len(tailLines) >= 8 {
+					tailLines = append(tailLines[1:], line)
+				} else {
+					tailLines = append(tailLines, line)
+				}
+				if fixedURL != "" {
+					if strings.Contains(line, "Registered tunnel connection") {
+						select {
+						case readyCh <- fixedURL:
+						default:
+						}
+					}
+				} else if match := tryCloudflareURLRe.FindString(line); match != "" {
 					select {
-					case urlCh <- match:
+					case readyCh <- match:
 					default:
 					}
-					return
 				}
 			}
+			waitErr := cmd.Wait()
+			if waitErr != nil && len(tailLines) > 0 {
+				waitErr = fmt.Errorf("%w: %s", waitErr, tailLines[len(tailLines)-1])
+			}
+			exitCh <- waitErr
 		})
+		timeout := 10 * time.Second
+		if fixedURL != "" {
+			timeout = 15 * time.Second
+		}
 		select {
-		case found := <-urlCh:
+		case found := <-readyCh:
 			return found, cmd, nil
-		case <-time.After(10 * time.Second):
+		case waitErr := <-exitCh:
+			return "", nil, fmt.Errorf("cloudflared exited before tunnel became ready: %v", waitErr)
+		case <-time.After(timeout):
 			_ = cmd.Process.Kill()
-			return "", nil, fmt.Errorf("timed out waiting for trycloudflare.com URL")
+			return "", nil, fmt.Errorf("timed out waiting for cloudflared tunnel")
 		}
 	}
 	return "", nil, fmt.Errorf("unsupported tunnel mode %q (use auto, cloudflared, or tailscale)", mode)

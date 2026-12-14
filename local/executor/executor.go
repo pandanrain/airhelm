@@ -22,6 +22,7 @@ import (
 	"github.com/pandanrain/airhelm/local/daemonipc"
 	"github.com/pandanrain/airhelm/local/deepseekclient"
 	"github.com/pandanrain/airhelm/local/discovery"
+	"github.com/pandanrain/airhelm/local/engines"
 	"github.com/pandanrain/airhelm/local/paths"
 	"github.com/pandanrain/airhelm/local/hubclient"
 	"github.com/pandanrain/airhelm/local/model"
@@ -264,16 +265,23 @@ func mapCodeBuddyModel(m string) string {
 }
 
 type ProcessInstance struct {
-	TaskID        string
-	ExecutionID   string
-	Cmd           *exec.Cmd
-	Dir           string
-	PGID          int
-	StartTime     time.Time
-	CancelCh      chan struct{}
-	DoneCh        chan error
-	StopRequested atomic.Bool
-	Cleanup       func()
+	TaskID               string
+	ExecutionID          string
+	Engine               string
+	MaxEngineConcurrency int
+	Cmd                  *exec.Cmd
+	Dir                  string
+	PGID                 int
+	StartTime            time.Time
+	CancelCh             chan struct{}
+	DoneCh               chan error
+	StopRequested        atomic.Bool
+	Cleanup              func()
+}
+
+type slotMeta struct {
+	Engine               string
+	MaxEngineConcurrency int
 }
 
 type ExecutorManager struct {
@@ -281,6 +289,7 @@ type ExecutorManager struct {
 	processes      map[string]*ProcessInstance
 	slotQueue      []string                // 等待设备执行槽的任务 ID 队列
 	pendingRunners map[string]func() error // 排队任务的启动执行闭包
+	pendingMeta    map[string]slotMeta
 }
 
 var (
@@ -294,6 +303,7 @@ func GetManager() *ExecutorManager {
 			processes:      make(map[string]*ProcessInstance),
 			slotQueue:      make([]string, 0),
 			pendingRunners: make(map[string]func() error),
+			pendingMeta:    make(map[string]slotMeta),
 		}
 	})
 	return defaultManager
@@ -428,8 +438,13 @@ func (m *ExecutorManager) StartExecution(task *model.Task, interactive bool) err
 		return nil
 	}
 
-	// 1. 先拿设备的执行槽：槽位已满则进入队列排队 (同仓库的不同任务仍可并发)
-	granted, queuePos := m.TryAcquireSlot(task.ID, func() error {
+	// 1. 先拿设备的执行槽：槽位已满或引擎达单实例并发上限时进入队列排队
+	resolvedEngine := model.ResolveEngine(task.ID, task.Engine)
+	maxEngineConc := 0
+	if mf, extErr := engines.NewManager("", cfg.WorkspaceRoot).FindManifest(resolvedEngine); extErr == nil {
+		maxEngineConc = mf.MaxConcurrency
+	}
+	granted, queuePos := m.TryAcquireSlotForEngine(task.ID, resolvedEngine, maxEngineConc, func() error {
 		latestTask, err := store.GetStore().GetTask(task.ID)
 		if err != nil || latestTask == nil {
 			latestTask = task
@@ -459,8 +474,12 @@ func (m *ExecutorManager) StartExecution(task *model.Task, interactive bool) err
 // delayed slot would invalidate the host state checked by the caller.
 func (m *ExecutorManager) StartNativeContinuation(task *model.Task) error {
 	norm := model.NormalizeEngine(task.Engine)
+	supportsExtResume := false
+	if mf, extErr := engines.NewManager("", "").FindManifest(norm); extErr == nil && mf.SupportsResume {
+		supportsExtResume = true
+	}
 	if !task.IsExternalMirror || task.NativeSessionID == "" ||
-		(norm != "antigravity" && norm != "deepseek" && norm != "codebuddy" && norm != "claude") {
+		(!supportsExtResume && norm != "antigravity" && norm != "deepseek" && norm != "codebuddy" && norm != "claude") {
 		return fmt.Errorf("该会话不支持空闲续聊")
 	}
 	cfg, err := config.LoadConfig()
@@ -532,6 +551,8 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 	}
 
 	var cmd *exec.Cmd
+	var instanceEngineMaxConc int
+	disableSessionCapture := false
 	promptMsg := buildExecutionPrompt(task)
 	readOnly := ResolveApprovalMode(task, cfg) == ApprovalModeReadOnly
 
@@ -720,8 +741,37 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 		}
 
 	default:
-		m.mu.Unlock()
-		return fmt.Errorf("拒绝执行: 不受支持的未知驱动引擎【%s】(仅支持白名单受控引擎: claude, antigravity, codex, codebuddy, deepseek)", engine)
+		extMgr := engines.NewManager("", cfg.WorkspaceRoot)
+		mf, extErr := extMgr.FindManifest(engine)
+		if extErr != nil {
+			m.mu.Unlock()
+			return fmt.Errorf("拒绝执行: 不受支持的未知驱动引擎【%s】(仅支持内置白名单引擎 claude/antigravity/codex/codebuddy/deepseek 或 ~/.airhelm/engines/ 外部引擎插件)", engine)
+		}
+		modelName := task.Model
+		if modelName == "" {
+			modelName = cfg.GetEngineModel(engine)
+		}
+		sessionID := task.NativeSessionID
+		if !mf.SupportsResume {
+			sessionID = ""
+			disableSessionCapture = true
+		}
+		extCmd, buildErr := extMgr.BuildRunCommand(mf, engines.RunRequest{
+			TaskID:      task.ID,
+			SessionID:   sessionID,
+			Prompt:      promptMsg,
+			RepoPath:    workspacePath,
+			Model:       modelName,
+			Effort:      task.ReasoningEffort,
+			ReadOnly:    readOnly,
+			Interactive: interactive,
+		})
+		if buildErr != nil {
+			m.mu.Unlock()
+			return fmt.Errorf("构建外部引擎插件 %s 执行命令失败: %w", engine, buildErr)
+		}
+		cmd = extCmd
+		instanceEngineMaxConc = mf.MaxConcurrency
 	}
 	policy := sandbox.ResolvePolicy(task, nativeContinuation)
 	homeDir, _ := os.UserHomeDir()
@@ -785,29 +835,33 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 	executionID := fmt.Sprintf("%s-%d", task.ID, time.Now().UnixNano())
 	doneCh := make(chan error, 1)
 	instance := &ProcessInstance{
-		TaskID:      task.ID,
-		ExecutionID: executionID,
-		Cmd:         cmd,
-		PGID:        pgid,
-		StartTime:   time.Now(),
-		CancelCh:    make(chan struct{}),
-		DoneCh:      doneCh,
-		Cleanup:     scopedCleanup,
+		TaskID:               task.ID,
+		ExecutionID:          executionID,
+		Engine:               engine,
+		MaxEngineConcurrency: instanceEngineMaxConc,
+		Cmd:                  cmd,
+		PGID:                 pgid,
+		StartTime:            time.Now(),
+		CancelCh:             make(chan struct{}),
+		DoneCh:               doneCh,
+		Cleanup:              scopedCleanup,
 	}
 	m.processes[task.ID] = instance
 	m.mu.Unlock()
 
 	transcript := newStreamTranscriptWithEngine(executionID, engine, instance.StartTime)
-	transcript.onSessionID = func(eng, sid string) {
-		log.Printf("🔗 捕捉到模型底层会话 (%s: %s)，正在反向同步至原生宿主元数据...", eng, sid)
-		_ = store.GetStore().UpdateTask(task.ID, func(t *model.Task) {
-			t.NativeSessionID = sid
-		})
-		workPath := task.WorktreePath
-		if workPath == "" {
-			workPath = task.RepoPath
+	if !disableSessionCapture {
+		transcript.onSessionID = func(eng, sid string) {
+			log.Printf("🔗 捕捉到模型底层会话 (%s: %s)，正在反向同步至原生宿主元数据...", eng, sid)
+			_ = store.GetStore().UpdateTask(task.ID, func(t *model.Task) {
+				t.NativeSessionID = sid
+			})
+			workPath := task.WorktreePath
+			if workPath == "" {
+				workPath = task.RepoPath
+			}
+			_ = discovery.RegisterNativeSession(eng, sid, task.Title, workPath, time.Now())
 		}
-		_ = discovery.RegisterNativeSession(eng, sid, task.Title, workPath, time.Now())
 	}
 	_ = store.GetStore().UpdateTask(task.ID, func(t *model.Task) {
 		if task.NativeSessionID != "" && t.NativeSessionID == "" {
@@ -971,6 +1025,7 @@ func (m *ExecutorManager) PauseExecution(taskID string) error {
 	if inQueue {
 		m.slotQueue = remaining
 		delete(m.pendingRunners, taskID)
+		delete(m.pendingMeta, taskID)
 		m.mu.Unlock()
 		return store.GetStore().UpdateTask(taskID, func(t *model.Task) {
 			t.Status = model.StatusPaused

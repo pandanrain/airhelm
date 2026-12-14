@@ -254,3 +254,38 @@ func TestQuota_ReconstructFromBaselineOnResume(t *testing.T) {
 		t.Fatalf("重建后的工作区物理目录不存在: %s", reconstructedDir)
 	}
 }
+
+func TestQuota_PerEngineConcurrencyLimit(t *testing.T) {
+	mgr := &ExecutorManager{
+		processes:      make(map[string]*ProcessInstance),
+		slotQueue:      make([]string, 0),
+		pendingRunners: make(map[string]func() error),
+		pendingMeta:    make(map[string]slotMeta),
+	}
+	mgr.processes["G1"] = &ProcessInstance{
+		TaskID:               "G1",
+		Engine:               "gemini-app",
+		MaxEngineConcurrency: 1,
+	}
+
+	var ranG2 atomic.Bool
+	grantedG2, posG2 := mgr.TryAcquireSlotForEngine("G2", "gemini-app", 1, func() error {
+		ranG2.Store(true)
+		return nil
+	})
+	if grantedG2 || posG2 != 1 {
+		t.Fatalf("expected G2 to queue at pos 1 due to max_concurrency=1, got granted=%v pos=%d", grantedG2, posG2)
+	}
+
+	// Another engine without concurrency limit should not be blocked by G2 waiting on gemini-app.
+	grantedCodex, _ := mgr.TryAcquireSlotForEngine("C1", "codex", 0, func() error { return nil })
+	if !grantedCodex {
+		t.Fatal("expected unrelated engine C1 to acquire slot without head-of-line blocking")
+	}
+
+	mgr.ReleaseSlot("G1")
+	time.Sleep(100 * time.Millisecond)
+	if !ranG2.Load() {
+		t.Fatal("expected G2 to run after G1 released slot")
+	}
+}

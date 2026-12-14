@@ -52,6 +52,11 @@ func PluginsDir(home string) string {
 	return filepath.Join(RootDir(home), "plugins")
 }
 
+// EnginesDir 返回本地外部引擎插件存放目录 ~/.airhelm/engines
+func EnginesDir(home string) string {
+	return filepath.Join(RootDir(home), "engines")
+}
+
 // StateDir 返回 Agent 持久化状态目录 ~/.airhelm/state
 func StateDir(home string) string {
 	return filepath.Join(RootDir(home), "state")

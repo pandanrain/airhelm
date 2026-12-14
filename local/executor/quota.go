@@ -27,6 +27,43 @@ var (
 
 // TryAcquireSlot 尝试获取设备执行槽；若槽位已满，则将任务入队并返回等待队列位置
 func (m *ExecutorManager) TryAcquireSlot(taskID string, runner func() error) (granted bool, queuePos int) {
+	return m.TryAcquireSlotForEngine(taskID, "", 0, runner)
+}
+
+func (m *ExecutorManager) runningCountForEngineLocked(engine string) int {
+	if engine == "" {
+		return 0
+	}
+	count := 0
+	for _, inst := range m.processes {
+		if inst != nil && inst.Engine == engine {
+			count++
+		}
+	}
+	return count
+}
+
+func (m *ExecutorManager) canAcquireEngineLocked(engine string, maxEngineConc int) bool {
+	if maxEngineConc <= 0 || engine == "" {
+		return true
+	}
+	return m.runningCountForEngineLocked(engine) < maxEngineConc
+}
+
+func (m *ExecutorManager) hasQueuedTaskForEngineLocked(engine string) bool {
+	if engine == "" {
+		return false
+	}
+	for _, id := range m.slotQueue {
+		if meta, ok := m.pendingMeta[id]; ok && meta.Engine == engine {
+			return true
+		}
+	}
+	return false
+}
+
+// TryAcquireSlotForEngine 尝试获取设备执行槽，同时尊重外部引擎声明的单引擎并发上限（maxEngineConc > 0）。
+func (m *ExecutorManager) TryAcquireSlotForEngine(taskID, engine string, maxEngineConc int, runner func() error) (granted bool, queuePos int) {
 	cfg, err := config.LoadConfig()
 	if err != nil {
 		cfg = config.DefaultConfig()
@@ -36,12 +73,37 @@ func (m *ExecutorManager) TryAcquireSlot(taskID string, runner func() error) (gr
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	// 1. 若当前活跃运行进程数未达槽位上限，且排队队列为空，直接授予槽位
-	if len(m.processes) < maxSlots && len(m.slotQueue) == 0 {
-		return true, 0
+	if m.pendingRunners == nil {
+		m.pendingRunners = make(map[string]func() error)
+	}
+	if m.pendingMeta == nil {
+		m.pendingMeta = make(map[string]slotMeta)
 	}
 
-	// 2. 槽位已满或前序有排队任务：进入排队队列
+	// 1. 若全局槽位未满，且该引擎未达自身并发上限且无同类任务在排队：
+	//    - 若队列全空，直接授予；
+	//    - 若队列非空但只堵着别的受限引擎任务，也允许无冲突任务直接运行避免队头阻塞。
+	canRunNow := len(m.processes) < maxSlots && m.canAcquireEngineLocked(engine, maxEngineConc)
+	if canRunNow {
+		if len(m.slotQueue) == 0 {
+			return true, 0
+		}
+		if !m.hasQueuedTaskForEngineLocked(engine) {
+			noRunnableQueued := true
+			for _, id := range m.slotQueue {
+				meta := m.pendingMeta[id]
+				if m.canAcquireEngineLocked(meta.Engine, meta.MaxEngineConcurrency) {
+					noRunnableQueued = false
+					break
+				}
+			}
+			if noRunnableQueued {
+				return true, 0
+			}
+		}
+	}
+
+	// 2. 槽位已满或引擎并发受限：进入排队队列
 	inQueue := false
 	for _, id := range m.slotQueue {
 		if id == taskID {
@@ -54,6 +116,10 @@ func (m *ExecutorManager) TryAcquireSlot(taskID string, runner func() error) (gr
 	}
 	if runner != nil {
 		m.pendingRunners[taskID] = runner
+	}
+	m.pendingMeta[taskID] = slotMeta{
+		Engine:               engine,
+		MaxEngineConcurrency: maxEngineConc,
 	}
 
 	// 计算当前任务在队列中的位置 (1-based)
@@ -68,7 +134,7 @@ func (m *ExecutorManager) TryAcquireSlot(taskID string, runner func() error) (gr
 	return false, pos
 }
 
-// ReleaseSlot 释放指定任务占用的执行槽，并自动调度唤醒排队中的下一个任务
+// ReleaseSlot 释放指定任务占用的执行槽，并自动调度唤醒排队中的下一个可运行任务
 func (m *ExecutorManager) ReleaseSlot(taskID string) {
 	m.mu.Lock()
 	if cur, ok := m.processes[taskID]; ok && cur != nil {
@@ -81,14 +147,20 @@ func (m *ExecutorManager) ReleaseSlot(taskID string) {
 		return
 	}
 
-	// 检查是否有排队等待执行槽的任务
+	// 检查是否有排队等待执行槽且当前引擎并发允许的任务
 	var nextTaskID string
 	var nextRunner func() error
-	if len(m.slotQueue) > 0 {
-		nextTaskID = m.slotQueue[0]
-		m.slotQueue = m.slotQueue[1:]
+	for idx, queuedID := range m.slotQueue {
+		meta := m.pendingMeta[queuedID]
+		if !m.canAcquireEngineLocked(meta.Engine, meta.MaxEngineConcurrency) {
+			continue
+		}
+		nextTaskID = queuedID
+		m.slotQueue = append(m.slotQueue[:idx], m.slotQueue[idx+1:]...)
 		nextRunner = m.pendingRunners[nextTaskID]
 		delete(m.pendingRunners, nextTaskID)
+		delete(m.pendingMeta, nextTaskID)
+		break
 	}
 	m.mu.Unlock()
 
@@ -118,6 +190,7 @@ func (m *ExecutorManager) CancelAllQueuedTasks() []string {
 	copy(queued, m.slotQueue)
 	m.slotQueue = nil
 	m.pendingRunners = make(map[string]func() error)
+	m.pendingMeta = make(map[string]slotMeta)
 	return queued
 }
 

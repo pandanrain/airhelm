@@ -60,8 +60,13 @@ if [ -n "$srv_src" ]; then
   install -m 0755 "$srv_src" "$INSTALL_DIR/airhelm-server"
 fi
 
-if [ "$os" = "darwin" ] && command -v codesign >/dev/null 2>&1; then
-  codesign -s - -f -i io.airhelm.agent "$INSTALL_DIR/airhelm" >/dev/null 2>&1 || true
+if [ "$os" = "darwin" ]; then
+  if "$INSTALL_DIR/airhelm" _codesign --help >/dev/null 2>&1; then
+    echo "🔐 Configuring local macOS code signing (Touch ID / password may be requested once)..."
+    "$INSTALL_DIR/airhelm" _codesign --target "$INSTALL_DIR/airhelm" || true
+  elif command -v codesign >/dev/null 2>&1; then
+    codesign -s - -f -i io.airhelm.agent "$INSTALL_DIR/airhelm" >/dev/null 2>&1 || true
+  fi
 fi
 
 echo "✓ Installed airhelm to $INSTALL_DIR/airhelm"

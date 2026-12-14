@@ -487,3 +487,24 @@ func TestBuildCodexExecArgsIncludesModelAndEffortOnResume(t *testing.T) {
 		t.Fatalf("read-only exec args = %q, want %q", roArgs, wantRO)
 	}
 }
+
+func TestStreamTranscriptExternalEngineSessionID(t *testing.T) {
+	tr := newStreamTranscriptWithEngine("exec-ext-1", "gemini-app", time.Now())
+	var capturedEng, capturedSID string
+	tr.onSessionID = func(eng, sid string) {
+		capturedEng = eng
+		capturedSID = sid
+	}
+
+	now := time.Now()
+	tr.consume(`{"type":"system","subtype":"init","session_id":"conv-42"}`, now)
+	tr.consume(`{"type":"text","text":"外部引擎已完成分析。"}`, now)
+	tr.consume(`{"type":"result","result":"外部引擎已完成分析。"}`, now)
+
+	if capturedEng != "gemini-app" || capturedSID != "conv-42" {
+		t.Fatalf("onSessionID = (%q, %q), want (\"gemini-app\", \"conv-42\")", capturedEng, capturedSID)
+	}
+	if got := tr.snapshot().Content; got != "外部引擎已完成分析。" {
+		t.Fatalf("snapshot.Content = %q, want %q", got, "外部引擎已完成分析。")
+	}
+}

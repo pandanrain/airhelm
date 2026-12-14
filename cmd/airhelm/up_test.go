@@ -144,3 +144,52 @@ func TestBuildDetachedUpArgsAndRuntimeState(t *testing.T) {
 		t.Fatalf("ensureCLIEnv did not inject TERM=dumb: %v", env)
 	}
 }
+
+func TestBuildCloudflaredArgsAndPublicURL(t *testing.T) {
+	if got := normalizePublicURL("  https://airhelm.example.com/ "); got != "https://airhelm.example.com" {
+		t.Fatalf("normalizePublicURL = %q", got)
+	}
+	if got := normalizePublicURL("airhelm.example.com"); got != "https://airhelm.example.com" {
+		t.Fatalf("normalizePublicURL schemeless = %q", got)
+	}
+
+	// Quick tunnel default when cloudflared_tunnel is empty.
+	args, fixedURL, err := buildCloudflaredArgs("http://127.0.0.1:6790", config.RemoteControlConfig{})
+	if err != nil {
+		t.Fatalf("unexpected error for quick tunnel: %v", err)
+	}
+	if fixedURL != "" {
+		t.Fatalf("expected empty fixedURL for quick tunnel, got %q", fixedURL)
+	}
+	if len(args) != 4 || args[0] != "tunnel" || args[2] != "--url" || args[3] != "http://127.0.0.1:6790" {
+		t.Fatalf("unexpected quick tunnel args: %v", args)
+	}
+
+	// Named tunnel requires public_url.
+	if _, _, err := buildCloudflaredArgs("http://127.0.0.1:6790", config.RemoteControlConfig{
+		CloudflaredTunnel: "airhelm",
+	}); err == nil {
+		t.Fatal("expected error when public_url is missing for named tunnel")
+	}
+
+	// Named tunnel uses `cloudflared tunnel --no-autoupdate run --url <local> <name>`.
+	args, fixedURL, err = buildCloudflaredArgs("http://127.0.0.1:6790", config.RemoteControlConfig{
+		CloudflaredTunnel: "airhelm",
+		PublicURL:         "https://airhelm.example.com/",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error for named tunnel: %v", err)
+	}
+	if fixedURL != "https://airhelm.example.com" {
+		t.Fatalf("fixedURL = %q, want https://airhelm.example.com", fixedURL)
+	}
+	want := []string{"tunnel", "--no-autoupdate", "run", "--url", "http://127.0.0.1:6790", "airhelm"}
+	if len(args) != len(want) {
+		t.Fatalf("args = %v, want %v", args, want)
+	}
+	for i := range want {
+		if args[i] != want[i] {
+			t.Fatalf("args[%d] = %q, want %q", i, args[i], want[i])
+		}
+	}
+}

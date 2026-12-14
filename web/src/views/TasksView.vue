@@ -6,7 +6,7 @@
         <AgentThemeToggle class="navbar-theme-toggle" />
         <!-- 中间平台下拉切换器 (Codex ▾ / Antigravity ▾ / DeepSeek ▾ / CodeBuddy ▾) -->
         <button v-if="agentAuth.authenticated" type="button" class="platform-center-selector" @click="showPlatformSheet = true">
-          <AgentPlatformLogo :platform="platformFilter" :size="28" class="nav-platform-logo" />
+          <AgentPlatformLogo :platform="platformFilter" :icon="currentPlatformIcon" :size="28" class="nav-platform-logo" />
           <span class="platform-current-text">{{ currentPlatformName }}</span>
           <svg class="chevron-down-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="6 9 12 15 18 9"></polyline>
@@ -491,7 +491,7 @@
               @click="onSelectPlatform(opt.value)"
             >
               <div class="opt-left">
-                <AgentPlatformLogo :platform="opt.value" :size="44" />
+                <AgentPlatformLogo :platform="opt.value" :icon="opt.icon" :size="44" />
                 <div class="opt-info">
                   <span class="opt-label">{{ opt.label }}</span>
                   <span class="opt-desc">{{ opt.desc }}</span>
@@ -709,7 +709,7 @@ const {
   showDoctorDrawer, openDoctorDrawer, doctorDevice, refreshVisibleState,
   selectedDeviceId, selectDevice, sessionView, selectSessionView, hasNonDefaultSessionScope,
   searchQuery, statusFilter, hasActiveTaskFilters, clearTaskFilters, composerReadiness,
-  platformFilter, setPlatformFilter, currentPlatformName, platformOptions,
+  platformFilter, setPlatformFilter, currentPlatformName, currentPlatformIcon, platformOptions,
   projectGroups, activeProjectGroups, emptyProjectGroups, emptyProjectsExpanded, toggleEmptyProjectsExpand, isProjectExpanded, toggleProjectExpand, startChatOnProject, startChatGlobal,
   visibleProjectTasks, hasMoreProjectSessions, remainingProjectSessions, loadMoreProjectSessions,
   showPlatformSheet, onSelectPlatform,

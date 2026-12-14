@@ -244,6 +244,8 @@ server {
 | `airhelm update` | 更新 `airhelm` 二进制并平滑重启。 |
 | `airhelm init` | 交互式配置向导（支持 `--yes`、`--server`、`--workspace`、`--engine`、`--mode`）。 |
 | `airhelm plugin` | 管理本地数据源插件（`plugin list` 查看、`plugin init <id>` 生成脚手架）。 |
+| `airhelm engine` | 管理本地外部引擎插件（`list` / `install` / `remove` / `init` / `probe`，详见 [docs/engines.md](docs/engines.md)）。 |
+| `airhelm doctor` | 运行环境、引擎、代码签名与安全基线自检（支持 `--json`）。 |
 | `airhelm notify` | 测试已配置的通知 Webhook（`notify test`）。 |
 | `airhelm version` | 打印版本与平台架构信息。 |
 
@@ -272,6 +274,8 @@ engine_models:
 remote_control:
   server_url: https://airhelm.example.com
   sync_interval_sec: 12
+  # cloudflared_tunnel: airhelm                 # 可选：Cloudflare 固定命名隧道名称或 UUID（需搭配 public_url）
+  # public_url: https://airhelm.example.com     # 可选：节点对外暴露的固定 HTTPS 域名
   # tls_ca_file: /path/to/ca.pem  # 可选：内网自签中继的自定义 CA 证书路径
 ```
 

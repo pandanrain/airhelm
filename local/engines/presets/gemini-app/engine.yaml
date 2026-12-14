@@ -1,0 +1,17 @@
+id: gemini-app
+name: Gemini App
+description: Native macOS /Applications/Gemini.app Task mode via GeminiDock (gemini-app-run)
+command:
+  - airhelm
+  - _engine
+  - gemini-app
+default_model: gemini-app-task
+max_concurrency: 1
+probe_timeout_sec: 10
+supports_resume: true
+supports_read_only: true
+models:
+  - label: Gemini App (Task)
+    value: gemini-app-task
+    desc: macOS Gemini.app 桌面端任务模式（适合单文件修改、补单测、仓内调研与联网检索）
+    effortMode: none

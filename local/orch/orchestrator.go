@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pandanrain/airhelm/local/engines"
 	"github.com/pandanrain/airhelm/local/model"
 )
 
@@ -196,11 +197,12 @@ func (m *Manager) MaxDepth() int {
 }
 
 func isAllowedEngine(engine string) bool {
-	switch strings.ToLower(strings.TrimSpace(engine)) {
+	norm := strings.ToLower(strings.TrimSpace(engine))
+	switch norm {
 	case "antigravity", "codex", "deepseek", "codebuddy":
 		return true
 	default:
-		return false
+		return engines.NewManager("", "").HasEngine(norm)
 	}
 }
 
@@ -267,7 +269,7 @@ func (m *Manager) Spawn(req SpawnRequest) (*SpawnResult, error) {
 
 	engine := model.NormalizeEngine(req.Engine)
 	if !isAllowedEngine(engine) {
-		return nil, fmt.Errorf("不支持的目标引擎 %q（仅支持: antigravity, codex, deepseek, codebuddy）", req.Engine)
+		return nil, fmt.Errorf("不支持的目标引擎 %q（内置支持: antigravity, codex, deepseek, codebuddy；或 ~/.airhelm/engines/ 下已安装的外部引擎插件）", req.Engine)
 	}
 	prompt := strings.TrimSpace(req.Prompt)
 	if prompt == "" {

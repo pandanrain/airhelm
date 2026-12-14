@@ -379,6 +379,7 @@ export interface EngineInfo {
   label: string
   value: string
   desc: string
+  icon?: string
   model?: string
   account?: string
   balance?: string

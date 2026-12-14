@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -57,8 +56,7 @@ func SafeInstallBinary(srcPath, targetPath, signID string) error {
 	}
 
 	if runtime.GOOS == "darwin" && signID != "" {
-		cmd := exec.Command("codesign", "-s", "-", "-f", "-i", signID, tmpPath)
-		_ = cmd.Run()
+		_, _, _ = SignBinary(tmpPath, signID, IsInteractiveSession())
 	}
 
 	if err := os.Rename(tmpPath, targetPath); err != nil {

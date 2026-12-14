@@ -399,7 +399,7 @@ export function formatCompactModelLabel(
   const eng = normalizeEngineKey(engine)
   const engInfo = findEngineInfo(catalog, eng)
 
-  let engTag = engInfo?.label || 'Antigravity'
+  let engTag = engInfo?.label || (eng ? eng.charAt(0).toUpperCase() + eng.slice(1) : 'Antigravity')
   if (eng === 'antigravity') engTag = 'Antigravity'
   else if (eng === 'codex') engTag = 'Codex'
   else if (eng === 'deepseek') engTag = 'DeepSeek'

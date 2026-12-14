@@ -242,8 +242,8 @@ func (s *streamTranscript) consume(line string, now time.Time) {
 		if sid := value(e, "session_id", "uuid"); sid != "" {
 			if s.onSessionID != nil {
 				eng := "codebuddy"
-				if s.engineHint == "claude" {
-					eng = "claude"
+				if s.engineHint != "" && s.engineHint != "codebuddy" {
+					eng = s.engineHint
 				}
 				s.sessionOnce.Do(func() {
 					s.onSessionID(eng, sid)
@@ -259,11 +259,19 @@ func (s *streamTranscript) consume(line string, now time.Time) {
 			}
 		}
 	} else if typ := value(e, "type"); typ == "session" || typ == "final" {
-		if sid := value(e, "sessionId", "session_id"); sid != "" && strings.HasPrefix(sid, "session-") {
-			if s.onSessionID != nil {
-				s.sessionOnce.Do(func() {
-					s.onSessionID("deepseek", sid)
-				})
+		if sid := value(e, "sessionId", "session_id"); sid != "" {
+			if strings.HasPrefix(sid, "session-") {
+				if s.onSessionID != nil {
+					s.sessionOnce.Do(func() {
+						s.onSessionID("deepseek", sid)
+					})
+				}
+			} else if typ == "session" && s.engineHint != "" && s.engineHint != "deepseek" {
+				if s.onSessionID != nil {
+					s.sessionOnce.Do(func() {
+						s.onSessionID(s.engineHint, sid)
+					})
+				}
 			}
 		}
 	}

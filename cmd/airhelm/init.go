@@ -163,6 +163,11 @@ func pickBestEngine(configured string, engines []proto.EngineInfo) string {
 			return p
 		}
 	}
+	for _, e := range engines {
+		if e.Available && strings.TrimSpace(e.Value) != "" {
+			return strings.ToLower(strings.TrimSpace(e.Value))
+		}
+	}
 	if norm := proto.NormalizeEngine(configured); norm != "" {
 		return norm
 	}

@@ -161,7 +161,7 @@
                 <a v-if="browsingQuotaLink" class="model-quota-action" :href="browsingQuotaLink.href" target="_blank" rel="noopener noreferrer">
                   {{ browsingQuotaLink.label }} <span aria-hidden="true">↗</span>
                 </a>
-                <button v-if="browsingEngine !== 'codebuddy'" type="button" class="model-quota-action" :disabled="refreshing" @click="emit('refresh', browsingEngine)">
+                <button v-if="browsingEngineInfo?.scopedQuotaRefresh || ['antigravity', 'codex', 'deepseek'].includes(browsingEngine)" type="button" class="model-quota-action" :disabled="refreshing" @click="emit('refresh', browsingEngine)">
                   {{ browsingEngineRefreshing ? '检测中…' : '刷新' }}
                 </button>
               </div>

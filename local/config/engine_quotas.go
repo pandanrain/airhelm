@@ -44,7 +44,18 @@ func (c *AgentConfig) ProbeEngineQuotas(sharedCodex *codexclient.Client, target 
 		idx := i
 		engine := &engines[idx]
 		probe := probes[engine.Value]
-		if !engine.Available || (target != "" && target != engine.Value) {
+		if target != "" && target != engine.Value {
+			continue
+		}
+		if probe == nil {
+			// External engine plugins already ran `probe` inside DiscoverEngines().
+			if engine.ScopedQuotaRefresh {
+				engine.BalanceSource = "external_plugin_probe"
+				engine.CheckedAt = time.Now().Format(time.RFC3339Nano)
+			}
+			continue
+		}
+		if !engine.Available {
 			continue
 		}
 		// Refresh dynamic models for targeted engine (or all engines during full refresh),
@@ -60,9 +71,6 @@ func (c *AgentConfig) ProbeEngineQuotas(sharedCodex *codexclient.Client, target 
 					modelResults[idx] = modelProbeResult{models: models, source: source}
 				}
 			})
-		}
-		if probe == nil {
-			continue
 		}
 		pending.Add(1)
 		safego.Go(func() {
