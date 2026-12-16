@@ -4,6 +4,15 @@ All notable changes to **Airhelm** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.6] - 2026-12-16
+
+### Added
+- **End-to-End PWA Web Push (VAPID)**: Implemented pure Go stdlib RFC 8292 VAPID JWT signing and RFC 8291 `aes128gcm` payload encryption (`server/webpush.go`), SQLite push subscription persistence, `/api/agent/push/*` endpoints, and Service Worker push/notificationclick routing so iOS/Android PWAs receive background completion, failure, and approval alerts.
+- **Runtime Tool-Level Approval Callbacks (Codex, Claude Code, Antigravity)**: Replaced coarse pre-turn prompt gating with live runtime interception for mutating tool calls while auto-allowing safe read-only tools/commands. Wired Codex via bidirectional JSON-RPC `requestApproval` handling (`approvalPolicy: "on-request"`), and Claude Code / Antigravity via temporary `PreToolUse` hook settings calling `airhelm _tool-approve` over the daemon Unix socket; updated the mobile Approval Gate card to display `toolName` and `command`.
+
+### Removed
+- **Legacy Internal & GitLab MR Residues**: Removed hardcoded internal MCP tool names, legacy governance metadata (`gov.environment`, `gov.requested_model`, `gov.requested_effort`), GitLab MR auto-extraction, and background merged-MR polling/auto-archiving; generalized `auth_gitlab` doctor check to `auth_git`.
+
 ## [1.1.5] - 2026-12-14
 
 ### Added
