@@ -27,6 +27,21 @@ CREATE TABLE IF NOT EXISTS device_snapshots (
 	pending_actions_json TEXT NOT NULL DEFAULT '[]',
 	updated_at INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS webpush_meta (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL DEFAULT '',
+	updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS webpush_subscriptions (
+	endpoint TEXT PRIMARY KEY,
+	session_id TEXT NOT NULL,
+	p256dh TEXT NOT NULL,
+	auth TEXT NOT NULL,
+	user_agent TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_webpush_subscriptions_session ON webpush_subscriptions(session_id);
 `
 
 type brokerSQLiteStore struct {

@@ -23,7 +23,6 @@ type Policy struct {
 
 var sensitiveEnvPrefixes = []string{
 	"AIRHELM_TOKEN=",
-	"AIRHELM_PROD_DATA_TOKEN=",
 	"AIRHELM_CREDS_DIR=",
 	"GITLAB_TOKEN=",
 	"GLAB_TOKEN=",
@@ -31,13 +30,12 @@ var sensitiveEnvPrefixes = []string{
 	"GITHUB_TOKEN=",
 }
 
-// ResolvePolicy 根据任务来源、目标仓库和目标环境推导最小授权作用域
+// ResolvePolicy 根据任务来源和目标环境推导最小授权作用域
 func ResolvePolicy(task *model.Task, nativeContinuation bool) Policy {
 	if task == nil {
 		return Policy{
-			TaskEnv:      "test",
-			AllowedMCPs:  []string{"relay"},
-			BlockedTools: []string{"merge_merge_request"},
+			TaskEnv:     "test",
+			AllowedMCPs: []string{"relay"},
 		}
 	}
 
@@ -48,28 +46,9 @@ func ResolvePolicy(task *model.Task, nativeContinuation bool) Policy {
 	allowProd := envName == "prod"
 
 	allowed := []string{"relay"}
-	hasRepo := strings.TrimSpace(task.RepoPath) != "" || strings.TrimSpace(task.RepoName) != ""
 	srcType := strings.ToLower(strings.TrimSpace(task.SourceType))
-
-	if nativeContinuation {
-		// 原生会话续聊：允许常规受控工具，但仍严格隔离 prod 权限和禁止无人值守自动合并 MR
-		allowed = []string{"relay", "gitlab"}
-		if srcType != "" && srcType != "chat" && !slices.Contains(allowed, srcType) {
-			allowed = append(allowed, srcType)
-		}
-	} else {
-		if srcType != "" && srcType != "chat" && !slices.Contains(allowed, srcType) {
-			allowed = append(allowed, srcType)
-		}
-		if hasRepo {
-			allowed = append(allowed, "gitlab")
-		}
-	}
-
-	blocked := []string{"merge_merge_request"}
-	if allowProd {
-		// 单接口调试严格限定于 test 环境
-		blocked = append(blocked, "send_protocol_request")
+	if srcType != "" && srcType != "chat" && !slices.Contains(allowed, srcType) {
+		allowed = append(allowed, srcType)
 	}
 
 	return Policy{
@@ -77,7 +56,6 @@ func ResolvePolicy(task *model.Task, nativeContinuation bool) Policy {
 		TaskEnv:       envName,
 		AllowProdRead: allowProd,
 		AllowedMCPs:   allowed,
-		BlockedTools:  blocked,
 	}
 }
 
@@ -91,13 +69,10 @@ func PrepareScopedCredsDir(home, taskID string, policy Policy) (string, func(), 
 
 	all := creds.LoadAll(home)
 
-	// 1. Relay 凭据：非 prod 作用域剥离生产特权令牌
+	// 1. Relay 凭据
 	if slices.Contains(policy.AllowedMCPs, "relay") && len(all.Relay) > 0 {
 		relayCopy := make(map[string]any, len(all.Relay))
 		for k, v := range all.Relay {
-			if k == "prodDataToken" && !policy.AllowProdRead {
-				continue
-			}
 			relayCopy[k] = v
 		}
 		writeScopedJSON(filepath.Join(scopedDir, "relay.json"), relayCopy)

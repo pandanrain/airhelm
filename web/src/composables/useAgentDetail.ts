@@ -2478,9 +2478,6 @@ async function startDetailSync() {
     if (task.value?.id && !task.value.isExternalMirror && (task.value.worktreePath || task.value.repoPath)) {
       sendTaskAction(task.value.id, 'refresh_diff').catch(() => {})
     }
-    if (task.value?.mrIid && task.value.mrStatus !== 'merged' && task.value.mrStatus !== 'closed') {
-      sendTaskAction(task.value.id, 'check_mr').catch(() => {})
-    }
     if (!isInitialScrolled.value && (task.value?.chatHistory && task.value.chatHistory.length > 0)) {
       pinInitialScrollToBottom()
     }

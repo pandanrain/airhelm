@@ -112,10 +112,11 @@ type NativeQueueItem struct {
 }
 
 type SubmitOptions struct {
-	Attachments []model.TaskAttachment
-	Model       string
-	Effort      string
-	Env         string
+	Attachments    []model.TaskAttachment
+	Model          string
+	Effort         string
+	Env            string
+	ApprovalPolicy string
 }
 
 const legacyTurnCursorPrefix = "gov-legacy-turn:"
@@ -226,22 +227,9 @@ func (c *Client) SubmitWithOptions(ctx context.Context, threadID, commandID, pro
 		}
 	}
 	params := map[string]any{"threadId": threadID, "clientUserMessageId": commandID, "input": inputs}
-	metadata := make(map[string]string)
-	if options.Env != "" {
-		metadata["gov.environment"] = options.Env
-	}
-	if options.Model != "" {
-		metadata["gov.requested_model"] = options.Model
-	}
-	if options.Effort != "" {
-		metadata["gov.requested_effort"] = options.Effort
-	}
 	switch thread.Status {
 	case "active":
 		if expectedTurn == "" {
-			if len(metadata) > 0 {
-				params["responsesapiClientMetadata"] = metadata
-			}
 			return c.Call(ctx, "thread/queue/add", params, nil)
 		}
 		turnID, err := c.activeTurn(ctx, threadID)
@@ -262,19 +250,16 @@ func (c *Client) SubmitWithOptions(ctx context.Context, threadID, commandID, pro
 			return err
 		}
 		if len(queued) > 0 {
-			if len(metadata) > 0 {
-				params["responsesapiClientMetadata"] = metadata
-			}
 			return c.Call(ctx, "thread/queue/add", params, nil)
-		}
-		if len(metadata) > 0 {
-			params["responsesapiClientMetadata"] = metadata
 		}
 		if options.Model != "" {
 			params["model"] = options.Model
 		}
 		if options.Effort != "" {
 			params["effort"] = options.Effort
+		}
+		if options.ApprovalPolicy != "" {
+			params["approvalPolicy"] = options.ApprovalPolicy
 		}
 		return c.Call(ctx, "turn/start", params, nil)
 	default:

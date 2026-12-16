@@ -20,9 +20,9 @@ import (
 	"github.com/pandanrain/airhelm/local/executor"
 	"github.com/pandanrain/airhelm/local/ingress"
 	"github.com/pandanrain/airhelm/local/orch"
+	"github.com/pandanrain/airhelm/local/safego"
 	"github.com/pandanrain/airhelm/local/store"
 	"github.com/pandanrain/airhelm/local/worktree"
-	"github.com/pandanrain/airhelm/local/safego"
 )
 
 // GetSocketPath 获取本地 IPC Unix Domain Socket 路径
@@ -138,6 +138,7 @@ func (s *IPCServer) Start() error {
 	mux.HandleFunc("/api/ipc/tasks/pause", s.handlePauseTask)
 	mux.HandleFunc("/api/ipc/tasks/correct", s.handleCorrectTask)
 	mux.HandleFunc("/api/ipc/tasks/delete", s.handleDeleteTask)
+	mux.HandleFunc("/api/ipc/approval/tool", s.handleToolApproval)
 	s.registerOrchRoutes(mux)
 
 	s.server = &http.Server{Handler: mux}
@@ -241,7 +242,6 @@ func (s *IPCServer) handleNewTask(w http.ResponseWriter, r *http.Request) {
 		"task":    task,
 	})
 }
-
 
 type TaskActionReq struct {
 	TaskID     string `json:"taskId"`
@@ -366,5 +366,41 @@ func (s *IPCServer) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"code":    0,
 		"message": fmt.Sprintf("已成功删除任务 %s 并清理本地工作区现场", task.ID),
+	})
+}
+
+func (s *IPCServer) handleToolApproval(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		TaskID   string `json:"taskId"`
+		Engine   string `json:"engine"`
+		ToolName string `json:"toolName"`
+		Command  string `json:"command,omitempty"`
+		Summary  string `json:"summary,omitempty"`
+		RawInput string `json:"rawInput,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json payload", http.StatusBadRequest)
+		return
+	}
+	decision, reason, err := executor.GetManager().RequestToolApproval(r.Context(), executor.ToolApprovalInput{
+		TaskID:   req.TaskID,
+		Engine:   req.Engine,
+		ToolName: req.ToolName,
+		Command:  req.Command,
+		Summary:  req.Summary,
+		RawInput: req.RawInput,
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"decision": string(decision),
+		"reason":   reason,
 	})
 }

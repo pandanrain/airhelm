@@ -121,6 +121,8 @@ func main() {
 		}
 	case "_engine":
 		os.Exit(handleInternalEngineCommand(args[1:]))
+	case "_tool-approve":
+		os.Exit(handleInternalToolApproveCommand(args[1:]))
 	case "_codesign":
 		if err := handleInternalCodesignCommand(args[1:]); err != nil {
 			fmt.Fprintf(os.Stderr, "❌ %v\n", err)

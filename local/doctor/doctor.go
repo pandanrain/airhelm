@@ -266,32 +266,16 @@ func RunDoctor(appVersion string) *DoctorReport {
 		fmt.Fprintf(&rawBuf, "  - 插件凭据 (%s): ✓ 就绪\n", name)
 	}
 
-	// GitLab 权限检测
-	gitlabUser := ""
-	gitlabReady := false
-	glabCtx, glabCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	glabOut, err := exec.CommandContext(glabCtx, "glab", "api", "user").Output()
-	glabCancel()
-	if err == nil {
-		var uMap map[string]any
-		if json.Unmarshal(glabOut, &uMap) == nil {
-			if name, ok := uMap["name"].(string); ok && name != "" {
-				gitlabUser = name
-				gitlabReady = true
-			}
-		}
-	} else if gitOut, err := exec.Command("git", "config", "user.name").Output(); err == nil && len(bytes.TrimSpace(gitOut)) > 0 {
-		gitlabUser = string(bytes.TrimSpace(gitOut))
-		gitlabReady = true
-	}
-	if gitlabReady {
+	// Git 身份检测
+	if gitOut, err := exec.Command("git", "config", "user.name").Output(); err == nil && len(bytes.TrimSpace(gitOut)) > 0 {
+		gitUser := string(bytes.TrimSpace(gitOut))
 		cat1.Items = append(cat1.Items, CheckItem{
-			Key:     "auth_gitlab",
-			Title:   "GitLab 代码平台",
+			Key:     "auth_git",
+			Title:   "Git 身份配置",
 			Status:  StatusOk,
-			Message: fmt.Sprintf("凭据与 MR 权限就绪 (账号: %s)", gitlabUser),
+			Message: fmt.Sprintf("本地 Git 用户已就绪 (user.name: %s)", gitUser),
 		})
-		fmt.Fprintf(&rawBuf, "  - GitLab代码平台: ✓ 凭据与 MR 权限就绪 (账号: %s)\n", gitlabUser)
+		fmt.Fprintf(&rawBuf, "  - Git 身份配置: ✓ 已就绪 (%s)\n", gitUser)
 	}
 	categories = append(categories, cat1)
 

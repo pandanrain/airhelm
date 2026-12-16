@@ -188,12 +188,6 @@ func TestResolveRepoBaseBranch_GenericDefaults(t *testing.T) {
 	}
 }
 
-func TestProbeGitLabMRStatus_InvalidMR(t *testing.T) {
-	if _, err := ProbeGitLabMRStatus(".", 0); err == nil {
-		t.Fatal("expected error for invalid MR IID 0")
-	}
-}
-
 func TestSaveAttachmentsToWorktree_TaskAttachmentSlice(t *testing.T) {
 	tmpDir, err := os.MkdirTemp("", "worktree_test_*")
 	if err != nil {

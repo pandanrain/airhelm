@@ -24,7 +24,7 @@ func TestNeedsApprovalGate_Lifecycle(t *testing.T) {
 	cfg := &config.AgentConfig{ApprovalMode: "ask"}
 	task := &model.Task{
 		ID:             "TASK-APR-1",
-		Engine:         "claude",
+		Engine:         "deepseek",
 		RepoName:       "backend-api",
 		BranchName:     "task/apr-1",
 		CurrentVersion: 2,
@@ -33,7 +33,7 @@ func TestNeedsApprovalGate_Lifecycle(t *testing.T) {
 
 	gated, req := NeedsApprovalGate(task, cfg, false)
 	if !gated || req == nil {
-		t.Fatalf("expected gate to trigger for unapproved version")
+		t.Fatalf("expected gate to trigger for unapproved version on pre-turn engine")
 	}
 	if req.Kind != "push_mr" || req.Version != 2 {
 		t.Fatalf("unexpected approval request: %+v", req)
@@ -61,5 +61,21 @@ func TestNeedsApprovalGate_Lifecycle(t *testing.T) {
 	task.ApprovalMode = ApprovalModeReadOnly
 	if gatedRO, _ := NeedsApprovalGate(task, cfg, false); gatedRO {
 		t.Fatal("read-only mode should run directly without write gate")
+	}
+}
+
+func TestNeedsApprovalGate_BypassedForRuntimeToolApprovalEngines(t *testing.T) {
+	cfg := &config.AgentConfig{ApprovalMode: "ask"}
+	for _, engine := range []string{"claude", "codex", "antigravity"} {
+		task := &model.Task{
+			ID:             "TASK-RT-" + engine,
+			Engine:         engine,
+			RepoName:       "backend-api",
+			CurrentVersion: 1,
+			CurrentPrompt:  "Edit files and run tests",
+		}
+		if gated, req := NeedsApprovalGate(task, cfg, false); gated || req != nil {
+			t.Fatalf("engine %q should bypass pre-turn gate and rely on runtime tool approval, got gated=%v req=%+v", engine, gated, req)
+		}
 	}
 }

@@ -66,7 +66,7 @@
             <span v-if="agentAuth.authenticated" class="meta-val font-mono">
               已绑定 {{ agentAuth.devices.length }} 台设备 ({{ agentAuth.onlineDevices.length }} 在线)
             </span>
-            <span v-else class="meta-val">独立扫码配对 (无需平台 2FA)</span>
+            <span v-else class="meta-val">独立扫码配对</span>
             <button
               type="button"
               class="btn-meta-auth"
@@ -125,7 +125,7 @@
             <span class="feat-icon">⚡</span>
             <div class="feat-content">
               <div class="feat-name">毫秒级常驻守护</div>
-              <div class="feat-desc">单原生二进制轻量守护，内存占用极低，静默监听云端派单与飞书通知</div>
+              <div class="feat-desc">单原生二进制轻量守护，支持开机自启，静默监听远程派单与任务通知</div>
             </div>
           </div>
 
@@ -133,7 +133,7 @@
             <span class="feat-icon">🛡️</span>
             <div class="feat-content">
               <div class="feat-name">物理级代码安全隔离</div>
-              <div class="feat-desc">排障任务在独立 Git Worktree 分支内热跑，绝对隔离开发人员本地未提交改动</div>
+              <div class="feat-desc">编码任务在独立 Git Worktree 分支内执行，完全隔离开发人员本地未提交改动</div>
             </div>
           </div>
         </div>
@@ -223,12 +223,12 @@
         </div>
       </section>
 
-      <!-- 4. 核心排障工作流架构与优势 -->
+      <!-- 4. 核心工作流与安全架构 -->
       <section class="agent-features-section">
         <div class="section-header-bar">
           <div class="section-title-wrap">
             <h2 class="section-main-title">核心工作流与安全架构</h2>
-            <p class="section-sub-title">从需求接入到 GitLab MR 提测闭环，全链路受控与自动化</p>
+            <p class="section-sub-title">从任务派发、高危审批门控到隔离执行，全链路安全可控</p>
           </div>
         </div>
 
@@ -237,7 +237,7 @@
             <div class="feat-icon-box grad-blue">🌿</div>
             <h3 class="feat-card-title">Git Worktree 物理工作区隔离</h3>
             <p class="feat-card-desc">
-              基于目标分支在本地工作区自动创建专属的 Git Worktree 任务沙箱，所有的代码生成与排障测试均在独立沙箱中进行，100% 隔离开发人员本地未提交代码，主干代码绝对安全。
+              基于目标分支在本地工作区自动创建专属的 Git Worktree 任务沙箱，所有代码修改与测试验证均在独立分支中进行，彻底隔离开发人员本地未提交代码。
             </p>
             <div class="feat-tags font-mono">
               <span>#Worktree隔离</span>
@@ -247,28 +247,28 @@
           </div>
 
           <div class="feature-card">
-            <div class="feat-icon-box grad-purple">🛠️</div>
-            <h3 class="feat-card-title">18 大受控排障 MCP 矩阵协同</h3>
+            <div class="feat-icon-box grad-purple">🧩</div>
+            <h3 class="feat-card-title">本地插件与外部引擎扩展体系</h3>
             <p class="feat-card-desc">
-              智能体在排障过程中自主调用只读查库（MySQL/Redis）、微服务日志检索、ES 访问大盘快照及自动化集成测试套件，杜绝任何未经审计的直连脚本，所有排障操作全程可追溯。
+              通过本地数据源插件（~/.airhelm/plugins）与外部引擎插件（~/.airhelm/engines）自由接入 GitHub Issues/PRs 或自研工具，凭据全程不离开本机，插件 UI 运行在严格 CSP 隔离沙箱中。
             </p>
             <div class="feat-tags font-mono">
-              <span>#只读数据网关</span>
-              <span>#全链路Trace</span>
-              <span>#自动化验证</span>
+              <span>#本地数据源插件</span>
+              <span>#CSP沙箱隔离</span>
+              <span>#多引擎编排</span>
             </div>
           </div>
 
           <div class="feature-card">
             <div class="feat-icon-box grad-emerald">📱</div>
-            <h3 class="feat-card-title">多端随身遥控与实时双向流</h3>
+            <h3 class="feat-card-title">多端随身遥控与高危审批门控</h3>
             <p class="feat-card-desc">
-              推理思路、执行日志与代码变更 Diff 均通过云端中继秒级推送至移动端与 Web 端。工程师可在手机上一键下发追问指引、暂停推理、审查 Diff 并一键合入 GitLab MR。
+              推理过程、执行日志与代码 Diff 通过中继实时推送至手机与 Web 端。支持 auto / ask / read-only 审批策略，在手机上随时审批写操作、追加指令或审查变更。
             </p>
             <div class="feat-tags font-mono">
-              <span>#移动端H5控制</span>
+              <span>#移动端PWA</span>
               <span>#实时SSE推流</span>
-              <span>#GitLabMR闭环</span>
+              <span>#高危审批门控</span>
             </div>
           </div>
         </div>
@@ -317,9 +317,9 @@
       <section class="agent-cta-section">
         <div class="cta-inner">
           <div class="cta-content">
-            <h2 class="cta-title">准备好开启高效智能排障了吗？</h2>
+            <h2 class="cta-title">准备好随时随地遥控本地编码 Agent 了吗？</h2>
             <p class="cta-desc">
-              本地守护节点启动后，点击下方按钮即可进入极简控制台，随时随地发起排障会话、审查代码变更与一键提测。
+              本地守护节点启动后，点击下方按钮即可进入控制台，随时发起编码会话、审批执行与审查代码变更。
             </p>
           </div>
           <div class="cta-actions">

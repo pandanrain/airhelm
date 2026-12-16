@@ -50,6 +50,9 @@ type jsonRPCError struct {
 	Message string `json:"message"`
 }
 
+// RPCError is the exported JSON-RPC 2.0 error object used by ServerRequestHandler.
+type RPCError = jsonRPCError
+
 func (e *jsonRPCError) Error() string {
 	return fmt.Sprintf("RPC Error %d: %s", e.Code, e.Message)
 }
@@ -78,20 +81,25 @@ type ThreadListParams struct {
 	SourceKinds []string `json:"sourceKinds,omitempty"`
 }
 
+// ServerRequestHandler handles incoming JSON-RPC 2.0 requests initiated by
+// codex app-server (for example, tool/command approval callbacks).
+type ServerRequestHandler func(ctx context.Context, method string, params json.RawMessage) (any, *RPCError)
+
 // Client 是与 OpenAI 官方 codex app-server 交互的长连接客户端
 type Client struct {
-	cmd          *exec.Cmd
-	shared       bool
-	stdin        io.Closer
-	readMessage  func() ([]byte, error)
-	writeMessage func([]byte) error
-	pending      map[int64]chan *jsonRPCResponse
-	nextID       int64
-	mu           sync.Mutex
-	closed       bool
-	closeOnce    sync.Once
-	doneCh       chan struct{}
-	changes      chan struct{}
+	cmd              *exec.Cmd
+	shared           bool
+	stdin            io.Closer
+	readMessage      func() ([]byte, error)
+	writeMessage     func([]byte) error
+	pending          map[int64]chan *jsonRPCResponse
+	nextID           int64
+	mu               sync.Mutex
+	closed           bool
+	closeOnce        sync.Once
+	doneCh           chan struct{}
+	changes          chan struct{}
+	serverReqHandler ServerRequestHandler
 }
 
 var ErrConnectionLost = errors.New("Codex 宿主连接在确认前中断")
@@ -401,8 +409,18 @@ func (c *Client) readLoop() {
 		if methodRaw, ok := raw["method"]; ok {
 			var method string
 			_ = json.Unmarshal(methodRaw, &method)
-			if _, request := raw["id"]; !request &&
-				(strings.HasPrefix(method, "thread/") || strings.HasPrefix(method, "turn/") || strings.HasPrefix(method, "item/")) {
+			if idRaw, isRequest := raw["id"]; isRequest && len(idRaw) > 0 && string(idRaw) != "null" {
+				paramsRaw := raw["params"]
+				c.mu.Lock()
+				handler := c.serverReqHandler
+				c.mu.Unlock()
+				if handler != nil {
+					go func(reqID json.RawMessage, reqMethod string, reqParams json.RawMessage) {
+						res, rpcErr := handler(context.Background(), reqMethod, reqParams)
+						_ = c.Respond(reqID, res, rpcErr)
+					}(append(json.RawMessage(nil), idRaw...), method, append(json.RawMessage(nil), paramsRaw...))
+				}
+			} else if strings.HasPrefix(method, "thread/") || strings.HasPrefix(method, "turn/") || strings.HasPrefix(method, "item/") {
 				select {
 				case c.changes <- struct{}{}:
 				default:
@@ -491,6 +509,37 @@ func (c *Client) Notify(method string, params interface{}) error {
 		return err
 	}
 
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return fmt.Errorf("codex app-server 连接已关闭")
+	}
+	return c.writeMessage(data)
+}
+
+// SetServerRequestHandler registers a callback for JSON-RPC 2.0 requests initiated
+// by codex app-server (such as runtime command or file-change approval callbacks).
+func (c *Client) SetServerRequestHandler(fn ServerRequestHandler) {
+	c.mu.Lock()
+	c.serverReqHandler = fn
+	c.mu.Unlock()
+}
+
+// Respond writes a JSON-RPC 2.0 response for a server-initiated request ID.
+func (c *Client) Respond(id json.RawMessage, result any, rpcErr *RPCError) error {
+	resp := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+	}
+	if rpcErr != nil {
+		resp["error"] = rpcErr
+	} else {
+		resp["result"] = result
+	}
+	data, err := json.Marshal(resp)
+	if err != nil {
+		return err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
@@ -661,12 +710,19 @@ func (c *Client) ReadThread(ctx context.Context, threadID string, includeTurns b
 
 // StartThread 原生创建新 Thread
 func (c *Client) StartThread(ctx context.Context, cwd, model string) (*ThreadInfo, error) {
+	return c.StartThreadWithPolicy(ctx, cwd, model, "")
+}
+
+func (c *Client) StartThreadWithPolicy(ctx context.Context, cwd, model, approvalPolicy string) (*ThreadInfo, error) {
 	params := map[string]interface{}{}
 	if cwd != "" {
 		params["cwd"] = cwd
 	}
 	if model != "" {
 		params["model"] = model
+	}
+	if approvalPolicy != "" {
+		params["approvalPolicy"] = approvalPolicy
 	}
 
 	var resp struct {

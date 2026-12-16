@@ -3,7 +3,6 @@ package worktree
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -12,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -606,53 +604,3 @@ func DetectGitProxy(repoDir string) string {
 	return ""
 }
 
-// ProbeGitLabMRStatus 探查 GitLab MR 真实状态 (opened / merged / closed)
-func ProbeGitLabMRStatus(repoPath string, mrIid int) (string, error) {
-	if mrIid <= 0 {
-		return "", fmt.Errorf("invalid mrIid: %d", mrIid)
-	}
-
-	targetDir := repoPath
-	if targetDir == "" {
-		targetDir = "."
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, "glab", "mr", "view", strconv.Itoa(mrIid), "-F", "json")
-	cmd.Dir = targetDir
-
-	proxy := DetectGitProxy(targetDir)
-	if proxy != "" {
-		cmd.Env = append(os.Environ(),
-			"HTTPS_PROXY="+proxy,
-			"https_proxy="+proxy,
-			"ALL_PROXY="+proxy,
-			"all_proxy="+proxy,
-			"HTTP_PROXY="+proxy,
-			"http_proxy="+proxy,
-		)
-	}
-
-	out, err := cmd.Output()
-	if err == nil && len(out) > 0 {
-		var mrData struct {
-			State string `json:"state"`
-		}
-		if json.Unmarshal(out, &mrData) == nil && mrData.State != "" {
-			return strings.ToLower(mrData.State), nil
-		}
-	}
-
-	// 回退保障：若 glab 异常，检查本地 git log 是否已合入该 MR (查看 release/main/HEAD 是否包含 "See merge request ...!<mrIid>")
-	logCheckCmd := exec.CommandContext(ctx, "git", "-C", targetDir, "log", "-n", "30", "--grep=merge request.*!"+strconv.Itoa(mrIid))
-	if logOut, logErr := logCheckCmd.Output(); logErr == nil && len(bytes.TrimSpace(logOut)) > 0 {
-		return "merged", nil
-	}
-
-	if err != nil {
-		return "", err
-	}
-	return "opened", nil
-}

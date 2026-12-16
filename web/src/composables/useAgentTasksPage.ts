@@ -28,7 +28,7 @@ import {
   useEngineStatus
 } from '@agent/composables/useAgentEngines'
 import { devicePrefScopeKey, hydrateSessionPrefs, syncSessionPrefsPatch } from '@agent/utils/sessionPrefs'
-import { applyTaskAlertsPref, isTerminalTaskStatus, notifyTaskFinished } from '@agent/utils/notifications'
+import { applyTaskAlertsPref, isTerminalTaskStatus, notifyTaskFinished, syncWebPushSubscriptionIfEnabled } from '@agent/utils/notifications'
 import {
   agentDeviceStorageKey,
   compareTasksByRecent,
@@ -2066,6 +2066,7 @@ async function refreshVisibleState() {
   if (!disposed) {
     await fetchTasks()
     void loadEngines()
+    void syncWebPushSubscriptionIfEnabled()
   }
   scheduleNextPoll()
 }
@@ -2074,6 +2075,9 @@ function applyHydratedPrefs(prefs: Record<string, any> | null) {
   if (!prefs) return
   if (typeof prefs.notifyOnComplete === 'boolean' && localStorage.getItem('airhelm_notify_complete') === null) {
     applyTaskAlertsPref(prefs.notifyOnComplete)
+    if (prefs.notifyOnComplete) {
+      void syncWebPushSubscriptionIfEnabled()
+    }
   }
   if (typeof prefs.platformFilter === 'string' && localStorage.getItem('airhelm_platform_filter') === null) {
     const p = prefs.platformFilter.trim().toLowerCase()

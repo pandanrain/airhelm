@@ -67,7 +67,7 @@
         <div class="setting-form-group">
           <label class="setting-form-label">
             <span>默认目标基准分支 (Base / Production Branch)</span>
-            <span class="label-hint">提测与合并 GitLab MR 时的目标合入分支</span>
+            <span class="label-hint">创建隔离 Worktree 时的默认基准分支</span>
           </label>
           <div class="input-with-clear">
             <input

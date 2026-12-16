@@ -179,8 +179,7 @@ func TestSharedHostControlsAndNotifications(t *testing.T) {
 	if steerHadMetadata {
 		t.Fatal("turn/steer received queue/start-only metadata")
 	}
-	metadata, _ := startParams["responsesapiClientMetadata"].(map[string]any)
-	if startParams["model"] != "gpt-6.2-astra" || startParams["effort"] != "high" || metadata["gov.environment"] != "prod" {
+	if startParams["model"] != "gpt-6.2-astra" || startParams["effort"] != "high" {
 		t.Fatalf("turn/start runtime options were not forwarded: %#v", startParams)
 	}
 	wantInput := []any{

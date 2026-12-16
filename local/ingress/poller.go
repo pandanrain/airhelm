@@ -442,11 +442,25 @@ func (m *IngressManager) CorrectAndResumeTask(taskID string, prompt string, repo
 	return updatedTask, nil
 }
 
-// ApproveAndResumeTask approves a pending Approval Gate request and starts execution.
+// ApproveAndResumeTask approves a pending Approval Gate request (either a live runtime tool
+// callback or a pre-turn gate) and resumes execution.
 func (m *IngressManager) ApproveAndResumeTask(taskID, approvalID string, readOnly bool) (*model.Task, error) {
 	task, err := store.GetStore().GetTask(taskID)
 	if err != nil || task == nil {
 		return nil, fmt.Errorf("任务 %s 不存在", taskID)
+	}
+	if executor.GetManager().HasPendingToolApproval(task.ID) {
+		decision := executor.DecisionAllow
+		if readOnly {
+			decision = executor.DecisionDenyReadOnly
+		}
+		if handled, rErr := executor.GetManager().ResolveToolApproval(task.ID, approvalID, decision); handled {
+			if rErr != nil {
+				return task, rErr
+			}
+			updated, _ := store.GetStore().GetTask(task.ID)
+			return updated, nil
+		}
 	}
 	if task.PendingApproval != nil && approvalID != "" && task.PendingApproval.ID != approvalID {
 		return task, fmt.Errorf("审批请求已过期，请刷新后确认最新操作")
@@ -493,11 +507,20 @@ func (m *IngressManager) ApproveAndResumeTask(taskID, approvalID string, readOnl
 	return updated, nil
 }
 
-// RejectApprovalGate rejects a pending Approval Gate request and pauses the task safely.
+// RejectApprovalGate rejects a pending Approval Gate request (runtime tool callback or pre-turn gate).
 func (m *IngressManager) RejectApprovalGate(taskID, approvalID string) (*model.Task, error) {
 	task, err := store.GetStore().GetTask(taskID)
 	if err != nil || task == nil {
 		return nil, fmt.Errorf("任务 %s 不存在", taskID)
+	}
+	if executor.GetManager().HasPendingToolApproval(task.ID) {
+		if handled, rErr := executor.GetManager().ResolveToolApproval(task.ID, approvalID, executor.DecisionDeny); handled {
+			if rErr != nil {
+				return task, rErr
+			}
+			updated, _ := store.GetStore().GetTask(task.ID)
+			return updated, nil
+		}
 	}
 	if task.PendingApproval != nil && approvalID != "" && task.PendingApproval.ID != approvalID {
 		return task, fmt.Errorf("审批请求已过期，请刷新后确认最新操作")

@@ -122,3 +122,71 @@ self.addEventListener('fetch', (event) => {
     )
   }
 })
+
+self.addEventListener('push', (event) => {
+  let payload = {
+    title: 'Airhelm',
+    body: 'Task update received.',
+    tag: 'airhelm-push',
+    url: APP_ROOT,
+    requireInteraction: false,
+  }
+  if (event.data) {
+    try {
+      const parsed = event.data.json()
+      if (parsed && typeof parsed === 'object') {
+        payload = {
+          title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : payload.title,
+          body: typeof parsed.body === 'string' ? parsed.body : payload.body,
+          tag: typeof parsed.tag === 'string' && parsed.tag.trim() ? parsed.tag.trim() : payload.tag,
+          url: typeof parsed.url === 'string' && parsed.url.trim() ? parsed.url.trim() : payload.url,
+          requireInteraction: Boolean(parsed.requireInteraction),
+        }
+      }
+    } catch {
+      try {
+        const text = event.data.text()
+        if (text) payload.body = text
+      } catch {}
+    }
+  }
+
+  event.waitUntil(
+    self.registration.showNotification(payload.title, {
+      body: payload.body,
+      icon: `${APP_ROOT}icon-192.png`,
+      badge: `${APP_ROOT}icon-192.png`,
+      tag: payload.tag,
+      renotify: true,
+      requireInteraction: payload.requireInteraction,
+      data: { url: payload.url },
+    }),
+  )
+})
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close()
+  const rawUrl = (event.notification && event.notification.data && event.notification.data.url) || APP_ROOT
+  const targetUrl = new URL(rawUrl, self.location.origin).href
+
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clientList) => {
+      for (const client of clientList) {
+        if (client.url && new URL(client.url).origin === self.location.origin) {
+          try {
+            if ('navigate' in client && typeof client.navigate === 'function') {
+              await client.navigate(targetUrl)
+            }
+            if ('focus' in client && typeof client.focus === 'function') {
+              return client.focus()
+            }
+          } catch {}
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl)
+      }
+      return undefined
+    }),
+  )
+})

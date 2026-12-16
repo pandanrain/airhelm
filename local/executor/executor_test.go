@@ -337,10 +337,11 @@ func TestTryExecuteCodexOnSharedHostFlow(t *testing.T) {
 	}
 
 	mgr := &ExecutorManager{
-		processes:      make(map[string]*ProcessInstance),
-		pendingRunners: make(map[string]func() error),
+		processes:        make(map[string]*ProcessInstance),
+		pendingRunners:   make(map[string]func() error),
+		codexThreadTasks: make(map[string]string),
 	}
-	handled, err := mgr.tryExecuteCodexOnSharedHost(task, "hello", tempHome, "gpt-6.2-astra")
+	handled, err := mgr.tryExecuteCodexOnSharedHost(task, "hello", tempHome, "gpt-6.2-astra", ApprovalModeAuto)
 	if !handled || err != nil {
 		t.Fatalf("tryExecuteCodexOnSharedHost = (%v, %v), want (true, nil)", handled, err)
 	}
@@ -372,7 +373,7 @@ func TestTryExecuteCodexOnSharedHostFlow(t *testing.T) {
 	mu.Unlock()
 
 	fallbackTask := &model.Task{ID: "TASK-SHARED-FALLBACK", Title: "fallback", Engine: "codex"}
-	handled2, err2 := mgr.tryExecuteCodexOnSharedHost(fallbackTask, "hello", tempHome, "")
+	handled2, err2 := mgr.tryExecuteCodexOnSharedHost(fallbackTask, "hello", tempHome, "", ApprovalModeAuto)
 	if handled2 || err2 != nil {
 		t.Fatalf("expected fallback (false, nil), got (%v, %v)", handled2, err2)
 	}

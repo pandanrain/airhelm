@@ -169,7 +169,7 @@ type BrokerClient struct {
 	notifySyncCh chan struct{}
 	urgentSyncCh chan struct{}
 	heartbeatMu  sync.Mutex
-	lastMRChecks map[string]time.Time
+
 
 	// 本地数据源插件 (~/.airhelm/plugins) 轻量级缓存与实时响应
 	sourcesMu            sync.Mutex
@@ -631,7 +631,7 @@ func NewBrokerClient(cfg *config.AgentConfig) *BrokerClient {
 		deletedTaskIDs:        make(map[string]bool),
 		notifySyncCh:          make(chan struct{}, 1),
 		urgentSyncCh:          make(chan struct{}, 1),
-		lastMRChecks:          make(map[string]time.Time),
+
 		queueAdvancing:        make(map[string]bool),
 		queueStartAt:          make(map[string]time.Time),
 		codexQueueWatch:       make(map[string]bool),
@@ -811,54 +811,7 @@ func (c *BrokerClient) SendHeartbeatOnce() ([]*model.ActionCommand, error) {
 		}
 		tCopy := *t
 
-		// 动态探查与自愈 GitLab MR 真实状态 (低频兜底巡检：至少间隔 5 分钟探测一次，平时完全静默，杜绝高频空转消耗系统资源)
-		if tCopy.MRIID > 0 && tCopy.MRStatus != "merged" && tCopy.MRStatus != "closed" {
-			lastMRCheck, mrChecked := c.lastMRChecks[tCopy.ID]
-			if !mrChecked || time.Since(lastMRCheck) >= 5*time.Minute {
-				if len(c.lastMRChecks) > 200 {
-					clear(c.lastMRChecks)
-				}
-				c.lastMRChecks[tCopy.ID] = time.Now()
-				checkRepoPath := tCopy.RepoPath
-				if checkRepoPath == "" && tCopy.WorktreePath != "" {
-					checkRepoPath = tCopy.WorktreePath
-				}
-				if checkRepoPath != "" {
-					tid := tCopy.ID
-					rPath := checkRepoPath
-					iid := tCopy.MRIID
-					safego.Go(func() {
-						st, err := worktree.ProbeGitLabMRStatus(rPath, iid)
-						if err == nil && st != "" {
-							_ = store.GetStore().UpdateTask(tid, func(task *model.Task) {
-								if task.MRStatus != st {
-									task.MRStatus = st
-									if st == "merged" {
-										task.MRMerged = true
-										if task.MRIID > 0 && task.ArchivedMRIID != task.MRIID && !task.IsArchived {
-											task.IsArchived = true
-											task.ArchivedMRIID = task.MRIID
-											task.LogSummary = append(task.LogSummary, fmt.Sprintf("📦 [%s] 检测到 GitLab Draft MR !%d 已成功合入主干，会话已自动完成首次归档", time.Now().Format("15:04:05"), iid))
-											log.Printf("📦 任务 %s 关联的 MR !%d 已合入主干，会话已自动归档", tid, iid)
-										}
-									} else if st == "closed" {
-										task.MRClosed = true
-									}
-									// 同步写回最后一条消息中关联的 MR 状态
-									for idx := len(task.ChatHistory) - 1; idx >= 0; idx-- {
-										if task.ChatHistory[idx].MRIID == iid || task.ChatHistory[idx].MRURL != "" {
-											task.ChatHistory[idx].MRStatus = st
-											break
-										}
-									}
-									c.TriggerFastSync()
-								}
-							})
-						}
-					})
-				}
-			}
-		}
+
 
 		// 仅在详情页被打开、任务正在运行中或刚更新 15s 内时上报完整会话历史与 Diff，
 		// 空闲/历史任务仅同步列表所需的轻量元数据，避免每 3 秒重复上传数十 MB 数据。
@@ -1824,40 +1777,6 @@ func (c *BrokerClient) executeActionAsync(act *model.ActionCommand) {
 		log.Printf("🔄 收到按需刷新仓库元数据指令，已重新发现可用项目")
 		c.TriggerFastSync()
 
-	case "check_mr", "refresh_mr":
-		// 按需触发：仅在用户主动进入详情或查看 MR 时单次探查
-		if task.MRIID > 0 && task.MRStatus != "merged" && task.MRStatus != "closed" {
-			checkRepoPath := task.RepoPath
-			if checkRepoPath == "" && task.WorktreePath != "" {
-				checkRepoPath = task.WorktreePath
-			}
-			if checkRepoPath != "" {
-				tid := task.ID
-				rPath := checkRepoPath
-				iid := task.MRIID
-				safego.Go(func() {
-					st, err := worktree.ProbeGitLabMRStatus(rPath, iid)
-					if err == nil && st != "" {
-						_ = store.GetStore().UpdateTask(tid, func(t *model.Task) {
-							if t.MRStatus != st {
-								t.MRStatus = st
-								if st == "merged" {
-									t.MRMerged = true
-									if t.MRIID > 0 && t.ArchivedMRIID != t.MRIID && !t.IsArchived {
-										t.IsArchived = true
-										t.ArchivedMRIID = t.MRIID
-										t.LogSummary = append(t.LogSummary, fmt.Sprintf("📦 [%s] 检测到 GitLab Draft MR !%d 已成功合入主干，会话已自动完成首次归档", time.Now().Format("15:04:05"), iid))
-									}
-								} else if st == "closed" {
-									t.MRClosed = true
-								}
-								c.TriggerFastSync()
-							}
-						})
-					}
-				})
-			}
-		}
 
 	case "archive":
 		actionErr = store.GetStore().UpdateTask(task.ID, func(t *model.Task) {

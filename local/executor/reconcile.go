@@ -122,7 +122,7 @@ func (m *ExecutorManager) ReconcileOrphanTasks() {
 							if len(shortSHA) > 7 {
 								shortSHA = shortSHA[:7]
 							}
-							t.ChatHistory[lastIdx].Content = fmt.Sprintf("✅ **代码排查与修复已成功提交至本地分支**\n\n- **提交记录**: `%s` (%s)\n- **变更内容**: 工作区现场已就绪\n\n您可以查阅上方代码变更，或点击「一键提测」/「提交 MR」完成验证与合并。", shortSHA, commitMsg)
+							t.ChatHistory[lastIdx].Content = fmt.Sprintf("✅ **代码改动已提交至本地分支**\n\n- **提交记录**: `%s` (%s)\n- **变更内容**: 工作区现场已就绪\n\n您可以查阅上方代码变更，或继续下发指令推进。", shortSHA, commitMsg)
 						}
 					} else {
 						t.ChatHistory[lastIdx].Status = "stopped"
@@ -136,7 +136,7 @@ func (m *ExecutorManager) ReconcileOrphanTasks() {
 			if headSHA != "" && headSHA != baseSHA {
 				// 后台已完成提交
 				t.Status = model.StatusTesting
-				t.CurrentStage = fmt.Sprintf("✅ 代码修复已提交本地分支 (%s)，等待测试验收或提交 MR", commitMsg)
+				t.CurrentStage = fmt.Sprintf("✅ 代码改动已提交本地分支 (%s)", commitMsg)
 				t.LogSummary = append(t.LogSummary, fmt.Sprintf("✅ [%s] 自愈对齐：检测到后台已成功提交代码 [%s]，已自动同步最新现场", now.Format("15:04:05"), commitMsg))
 				log.Printf("🩺 [OrphanReconcile] 孤儿任务 %s 在脱管期间已完成提交 (%s)，状态已对齐为 TESTING", task.ID, commitMsg)
 			} else if diff != "" {
@@ -151,20 +151,5 @@ func (m *ExecutorManager) ReconcileOrphanTasks() {
 				log.Printf("🩺 [OrphanReconcile] 孤儿任务 %s 无代码改动，状态已安全置为 PAUSED", task.ID)
 			}
 		})
-	}
-
-	// 2. 对已完成 GitLab MR 合并但尚未执行首次合并归档的任务对齐归档
-	for _, task := range tasks {
-		// 仅当 MR 首次合并且此前从未以此 MR 归档过时，才触发自动归档；
-		// 若此前已处理过该 MR 的首次合并归档 (ArchivedMRIID == MRIID)，但用户后续追加指令恢复了会话 (IsArchived == false)，
-		// 必须严格保留用户的恢复决定，严禁旧 MR 再次触发归档！
-		if (task.MRMerged || task.MRStatus == "merged") && task.MRIID > 0 && task.ArchivedMRIID != task.MRIID && !task.IsArchived {
-			_ = store.GetStore().UpdateTask(task.ID, func(t *model.Task) {
-				t.IsArchived = true
-				t.ArchivedMRIID = t.MRIID
-				t.LogSummary = append(t.LogSummary, fmt.Sprintf("📦 [%s] 自愈对齐：检测到关联 MR !%d 已合入主干，会话已自动完成首次归档", time.Now().Format("15:04:05"), t.MRIID))
-				log.Printf("📦 [OrphanReconcile] 任务 %s (MR !%d) 已合并，完成首次合并归档", task.ID, task.MRIID)
-			})
-		}
 	}
 }

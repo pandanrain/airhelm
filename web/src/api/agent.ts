@@ -196,8 +196,15 @@ export interface NativeCapabilities {
 
 export interface ApprovalRequest {
   id: string
-  promptVersion: number
+  kind?: string
+  title?: string
+  promptVersion?: number
+  version?: number
   summary: string
+  toolName?: string
+  command?: string
+  runtime?: boolean
+  prompt?: string
   promptPreview?: string
   engine?: string
   model?: string
@@ -540,3 +547,28 @@ export const getAgentDoctor = (deviceId: string): Promise<AgentDoctorResponse> =
 
 export const postRefreshAgentDoctor = (deviceId: string): Promise<{ message: string; actionId: string; refreshed: boolean }> =>
   agentApi.post('/agent/doctor/refresh', undefined, { params: { deviceId } })
+
+export interface WebPushVapidKeyResponse {
+  enabled: boolean
+  publicKey: string
+}
+
+export interface WebPushSubscriptionPayload {
+  endpoint: string
+  keys: {
+    p256dh: string
+    auth: string
+  }
+}
+
+export const getWebPushVapidPublicKey = (): Promise<WebPushVapidKeyResponse> =>
+  agentApi.get('/agent/push/vapid-public-key')
+
+export const postWebPushSubscribe = (sub: WebPushSubscriptionPayload): Promise<{ subscribed: boolean }> =>
+  agentApi.post('/agent/push/subscribe', sub)
+
+export const postWebPushUnsubscribe = (endpoint?: string): Promise<{ unsubscribed: boolean }> =>
+  agentApi.post('/agent/push/unsubscribe', endpoint ? { endpoint } : {})
+
+export const postWebPushTest = (): Promise<{ sent: number; total: number }> =>
+  agentApi.post('/agent/push/test')

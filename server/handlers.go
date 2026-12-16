@@ -115,6 +115,9 @@ func (s *Server) HandleLogoutSession(w http.ResponseWriter, r *http.Request) {
 		_ = s.pairing.RevokeFromSession(sess.SessionID, "", true)
 		s.broker.InvalidateSessionCache(sess.SessionID)
 		s.broker.RevokeSubscriptions(sess.SessionID, "")
+		if s.webpush != nil {
+			_ = s.webpush.DeleteSubscription(sess.SessionID, "")
+		}
 	}
 	s.pairing.ClearSessionCookie(w, r)
 	writeSuccess(w, map[string]any{"loggedOut": true})
@@ -846,11 +849,15 @@ func (s *Server) HandleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	b.lastHeartbeat[deviceID] = time.Now()
 
 	anyTaskChanged := len(filteredTasks) != len(oldTaskMap)
+	var pushEvents []webPushEvent
 	for _, t := range acceptedTasks {
 		if t != nil && t.ID != "" {
 			t.SyncLastMessageMeta()
 			b.SetTaskDevice(t.ID, deviceID)
 			prev := oldTaskMap[t.ID]
+			if ev, shouldPush := buildTaskWebPushEvent(deviceID, prev, t, wasOnline); shouldPush {
+				pushEvents = append(pushEvents, ev)
+			}
 			if taskSnapshotChanged(prev, t) {
 				anyTaskChanged = true
 				b.BroadcastTask(deviceID, t)
@@ -1030,6 +1037,9 @@ func (s *Server) HandleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	activeSubscribedTasks := b.GetActiveSubscribedTasks(deviceID)
 	update := b.observeAgentUpdateLocked(deviceID, req.AgentRuntime, req.CompletedActions, len(actions) == 0)
 	b.persistDeviceLocked(deviceID, !wasOnline || anyTaskChanged || reposChanged || len(req.CompletedActions) > 0 || len(actions) > 0)
+	if len(pushEvents) > 0 {
+		s.dispatchWebPushEvents(pushEvents)
+	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(proto.HeartbeatResponse{

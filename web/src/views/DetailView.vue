@@ -125,13 +125,14 @@
           >
             <div class="approval-gate-header">
               <span class="approval-gate-badge">APPROVAL REQUIRED</span>
-              <span v-if="pendingApproval?.engine" class="approval-gate-engine font-mono">{{ pendingApproval.engine }}</span>
+              <span v-if="pendingApproval?.toolName" class="approval-gate-engine font-mono">{{ pendingApproval.toolName }}</span>
+              <span v-else-if="pendingApproval?.engine" class="approval-gate-engine font-mono">{{ pendingApproval.engine }}</span>
             </div>
             <div class="approval-gate-title">
               {{ pendingApproval?.summary || '检测到代码变更/写入意图，等待确认放行' }}
             </div>
-            <div v-if="pendingApproval?.promptPreview" class="approval-gate-preview">
-              {{ pendingApproval.promptPreview }}
+            <div v-if="pendingApproval?.command || pendingApproval?.promptPreview || pendingApproval?.prompt" class="approval-gate-preview font-mono">
+              {{ pendingApproval.command || pendingApproval.promptPreview || pendingApproval.prompt }}
             </div>
             <div class="approval-gate-actions">
               <button

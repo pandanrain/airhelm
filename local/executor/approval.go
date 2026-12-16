@@ -45,11 +45,16 @@ func ResolveApprovalMode(task *model.Task, cfg *config.AgentConfig) string {
 }
 
 // NeedsApprovalGate evaluates whether a headless turn must pause for explicit user confirmation.
+// Engines with native runtime tool-level approval callbacks (Claude Code, Codex, Antigravity)
+// bypass the coarse pre-turn prompt gate and intercept mutating tool calls at runtime instead.
 func NeedsApprovalGate(task *model.Task, cfg *config.AgentConfig, nativeContinuation bool) (bool, *model.ApprovalRequest) {
 	if task == nil || nativeContinuation {
 		return false, nil
 	}
 	if ResolveApprovalMode(task, cfg) != ApprovalModeAsk {
+		return false, nil
+	}
+	if SupportsRuntimeToolApproval(model.ResolveEngine(task.ID, task.Engine)) {
 		return false, nil
 	}
 	version := task.CurrentVersion

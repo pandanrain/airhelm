@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"strings"
@@ -10,22 +11,98 @@ import (
 	"github.com/pandanrain/airhelm/local/codexclient"
 	"github.com/pandanrain/airhelm/local/discovery"
 	"github.com/pandanrain/airhelm/local/model"
-	"github.com/pandanrain/airhelm/local/store"
 	"github.com/pandanrain/airhelm/local/safego"
+	"github.com/pandanrain/airhelm/local/store"
 )
 
+func (m *ExecutorManager) ensureCodexApprovalHandler(host *codexclient.Client) {
+	if host == nil {
+		return
+	}
+	host.SetServerRequestHandler(func(ctx context.Context, method string, params json.RawMessage) (any, *codexclient.RPCError) {
+		switch method {
+		case "item/commandExecution/requestApproval", "execCommandApproval",
+			"item/fileChange/requestApproval", "applyPatchApproval":
+		default:
+			return map[string]any{"decision": "accept"}, nil
+		}
+
+		var payload map[string]any
+		_ = json.Unmarshal(params, &payload)
+
+		threadID := codexParamString(payload, "threadId", "conversationId")
+		m.mu.RLock()
+		taskID := m.codexThreadTasks[threadID]
+		m.mu.RUnlock()
+		if taskID == "" {
+			return map[string]any{"decision": "accept"}, nil
+		}
+
+		toolName := "command_execution"
+		if strings.Contains(strings.ToLower(method), "filechange") || strings.Contains(strings.ToLower(method), "patch") {
+			toolName = "file_change"
+		}
+		command := codexParamString(payload, "command", "parsedCmd", "reason")
+		if command == "" {
+			if cmdSlice, ok := payload["command"].([]any); ok && len(cmdSlice) > 0 {
+				parts := make([]string, 0, len(cmdSlice))
+				for _, p := range cmdSlice {
+					if s, ok := p.(string); ok {
+						parts = append(parts, s)
+					}
+				}
+				command = strings.Join(parts, " ")
+			}
+		}
+		summary := codexParamString(payload, "reason", "cwd")
+
+		decision, _, err := m.RequestToolApproval(ctx, ToolApprovalInput{
+			TaskID:   taskID,
+			Engine:   "codex",
+			ToolName: toolName,
+			Command:  command,
+			Summary:  summary,
+			RawInput: string(params),
+		})
+		if err != nil || decision != DecisionAllow {
+			return map[string]any{"decision": "decline"}, nil
+		}
+		return map[string]any{"decision": "accept"}, nil
+	})
+}
+
+func codexParamString(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
 // tryExecuteCodexOnSharedHost executes a Codex task via the running shared
-// app-server daemon socket so newly created threads appear immediately in
-// Codex Desktop and Mobile. Returns (false, nil) when no shared daemon is
-// available or when starting the turn fails before running, allowing fallback
-// to `codex exec` or `codex queue`.
-func (m *ExecutorManager) tryExecuteCodexOnSharedHost(task *model.Task, promptMsg, workspacePath, modelName string) (bool, error) {
-	if codexclient.DetectSharedSocket() == "" {
+// app-server daemon socket (or a local app-server --stdio session in ask mode
+// to enable native runtime tool-level approval callbacks). Returns (false, nil)
+// when no app-server is available or when starting the turn fails before running,
+// allowing fallback to `codex exec` or `codex queue`.
+func (m *ExecutorManager) tryExecuteCodexOnSharedHost(task *model.Task, promptMsg, workspacePath, modelName, approvalMode string) (bool, error) {
+	isAskMode := approvalMode == ApprovalModeAsk
+	if !isAskMode && codexclient.DetectSharedSocket() == "" {
 		return false, nil
 	}
 	host, err := codexclient.GetActiveClient()
-	if err != nil || host == nil || !host.IsShared() {
+	if err != nil || host == nil {
 		return false, nil
+	}
+	if !isAskMode && !host.IsShared() {
+		return false, nil
+	}
+
+	m.ensureCodexApprovalHandler(host)
+
+	approvalPolicy := ""
+	if isAskMode {
+		approvalPolicy = "on-request"
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -47,9 +124,9 @@ func (m *ExecutorManager) tryExecuteCodexOnSharedHost(task *model.Task, promptMs
 			prevTurnID = turns[0].ID
 		}
 	} else {
-		th, sErr := host.StartThread(ctx, workspacePath, modelName)
+		th, sErr := host.StartThreadWithPolicy(ctx, workspacePath, modelName, approvalPolicy)
 		if sErr != nil && modelName != "" {
-			th, sErr = host.StartThread(ctx, workspacePath, "")
+			th, sErr = host.StartThreadWithPolicy(ctx, workspacePath, "", approvalPolicy)
 		}
 		if sErr != nil || th == nil || th.ID == "" {
 			log.Printf("⚠️ [Codex SharedHost] 创建原生 Thread 失败，回退 codex exec: %v", sErr)
@@ -61,13 +138,24 @@ func (m *ExecutorManager) tryExecuteCodexOnSharedHost(task *model.Task, promptMs
 		_ = discovery.PersistCodexCatalog(threadID, task.Title, workspacePath, time.Now())
 	}
 
+	m.mu.Lock()
+	if m.codexThreadTasks == nil {
+		m.codexThreadTasks = make(map[string]string)
+	}
+	m.codexThreadTasks[threadID] = task.ID
+	m.mu.Unlock()
+
 	executionID := fmt.Sprintf("%s-%d", task.ID, time.Now().UnixNano())
 	if err := host.SubmitWithOptions(ctx, threadID, executionID, promptMsg, "", codexclient.SubmitOptions{
-		Attachments: task.Attachments,
-		Model:       modelName,
-		Effort:      task.ReasoningEffort,
-		Env:         task.Env,
+		Attachments:    task.Attachments,
+		Model:          modelName,
+		Effort:         task.ReasoningEffort,
+		Env:            task.Env,
+		ApprovalPolicy: approvalPolicy,
 	}); err != nil {
+		m.mu.Lock()
+		delete(m.codexThreadTasks, threadID)
+		m.mu.Unlock()
 		if createdThread {
 			dCtx, dCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			_ = host.DeleteThread(dCtx, threadID)
@@ -102,12 +190,20 @@ func (m *ExecutorManager) tryExecuteCodexOnSharedHost(task *model.Task, promptMs
 		t.Status = model.StatusRunning
 		t.ActionPending = ""
 		t.CurrentExecutionID = executionID
-		t.CurrentStage = "🚀 已连接 Codex 共享宿主，正在处理..."
-		t.LogSummary = append(t.LogSummary, fmt.Sprintf("🚀 [%s] 已通过 Codex 共享宿主发起推理 (Thread: %s)", time.Now().Format("15:04:05"), threadID))
+		t.CurrentStage = "🚀 已连接 Codex app-server，正在处理..."
+		t.LogSummary = append(t.LogSummary, fmt.Sprintf("🚀 [%s] 已通过 Codex app-server 发起推理 (Thread: %s)", time.Now().Format("15:04:05"), threadID))
 	})
 	notifyStreamPublished()
 
 	safego.Go(func() {
+		defer func() {
+			m.CancelPendingToolApprovals(task.ID)
+			m.mu.Lock()
+			if m.codexThreadTasks[threadID] == task.ID {
+				delete(m.codexThreadTasks, threadID)
+			}
+			m.mu.Unlock()
+		}()
 		latestMsg := transcript.snapshot()
 		waitErr := m.monitorCodexSharedTurn(host, task, instance, threadID, prevTurnID, &latestMsg)
 		m.finalizeExecution(task, instance, workspacePath, latestMsg, waitErr)

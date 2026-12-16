@@ -9,10 +9,9 @@ func TestWriteReadAllAndPermissions(t *testing.T) {
 	home := t.TempDir()
 
 	if err := WriteProvider(home, ProviderRelay, map[string]any{
-		"serverUrl":     "https://relay.example.com",
-		"token":         "relay-tok-1",
-		"prodDataToken": "prod-tok-1",
-		"user":          "alice",
+		"serverUrl": "https://relay.example.com",
+		"token":     "relay-tok-1",
+		"user":      "alice",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -23,10 +22,10 @@ func TestWriteReadAllAndPermissions(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteProvider(home, "chatops", map[string]any{
-		"appId":             "cli_abc",
-		"appSecret":         "sec_xyz",
-		"tenantAccessToken": "tok-1",
+	if err := WriteProvider(home, "notifier", map[string]any{
+		"appId":       "cli_abc",
+		"appSecret":   "sec_xyz",
+		"accessToken": "tok-1",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -42,13 +41,13 @@ func TestWriteReadAllAndPermissions(t *testing.T) {
 	if err != nil || tr["account"] != "alice_tr" {
 		t.Fatalf("ReadProvider tracker failed: %v, %+v", err, tr)
 	}
-	ch, err := ReadProvider(home, "chatops")
-	if err != nil || ch["appId"] != "cli_abc" {
-		t.Fatalf("ReadProvider chatops failed: %v, %+v", err, ch)
+	nf, err := ReadProvider(home, "notifier")
+	if err != nil || nf["appId"] != "cli_abc" {
+		t.Fatalf("ReadProvider notifier failed: %v, %+v", err, nf)
 	}
 
 	all := LoadAll(home)
-	if all.Relay["user"] != "alice" || all.Providers["tracker"]["account"] != "alice_tr" || all.Providers["chatops"]["appId"] != "cli_abc" {
+	if all.Relay["user"] != "alice" || all.Providers["tracker"]["account"] != "alice_tr" || all.Providers["notifier"]["appId"] != "cli_abc" {
 		t.Fatalf("LoadAll mismatch: %+v", all)
 	}
 

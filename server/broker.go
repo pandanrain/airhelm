@@ -121,6 +121,7 @@ type Server struct {
 	cfg     Config
 	pairing *PairingStore
 	broker  *Broker
+	webpush *webPushManager
 }
 
 func New(cfg Config) *Server {
@@ -193,6 +194,7 @@ func New(cfg Config) *Server {
 		cfg:     cfg,
 		pairing: NewPairingStore(dataDir),
 		broker:  b,
+		webpush: newWebPushManager(b.sqlite),
 	}
 }
 

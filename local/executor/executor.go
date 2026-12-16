@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,9 +22,9 @@ import (
 	"github.com/pandanrain/airhelm/local/deepseekclient"
 	"github.com/pandanrain/airhelm/local/discovery"
 	"github.com/pandanrain/airhelm/local/engines"
-	"github.com/pandanrain/airhelm/local/paths"
 	"github.com/pandanrain/airhelm/local/hubclient"
 	"github.com/pandanrain/airhelm/local/model"
+	"github.com/pandanrain/airhelm/local/paths"
 	"github.com/pandanrain/airhelm/local/safego"
 	"github.com/pandanrain/airhelm/local/sandbox"
 	"github.com/pandanrain/airhelm/local/store"
@@ -38,31 +37,7 @@ var (
 
 	executionFinishedHookMu sync.RWMutex
 	onExecutionFinishedHook func(taskID string, stopped bool)
-
-	reGitLabMR = regexp.MustCompile(`https?://[^\s"'` + "`" + `<>]+/merge_requests/(\d+)`)
 )
-
-func extractGitLabMR(content string, parts []model.ChatPart) (string, int) {
-	// 优先以受控 GitLab 工具调用的结构化产出作为权威事实凭据
-	for _, p := range parts {
-		if p.Kind == "tool" && (strings.Contains(strings.ToLower(p.Name), "merge_request") || strings.Contains(strings.ToLower(p.Name), "gitlab")) {
-			if m := reGitLabMR.FindStringSubmatch(p.Output); len(m) >= 2 {
-				iid, _ := strconv.Atoi(m[1])
-				return m[0], iid
-			}
-		}
-	}
-	// 严格检查部件输出：绝不直接从模型闲聊/引用旧链接的普通 content 中误判 MR
-	for _, p := range parts {
-		if p.Kind == "tool" {
-			if m := reGitLabMR.FindStringSubmatch(p.Output); len(m) >= 2 {
-				iid, _ := strconv.Atoi(m[1])
-				return m[0], iid
-			}
-		}
-	}
-	return "", 0
-}
 
 // SetOnStreamPublished 注册模型输出流式事件发布时的回调 (用于触发 broker 快速节流同步)
 func SetOnStreamPublished(fn func()) {
@@ -285,11 +260,14 @@ type slotMeta struct {
 }
 
 type ExecutorManager struct {
-	mu             sync.RWMutex
-	processes      map[string]*ProcessInstance
-	slotQueue      []string                // 等待设备执行槽的任务 ID 队列
-	pendingRunners map[string]func() error // 排队任务的启动执行闭包
-	pendingMeta    map[string]slotMeta
+	mu                  sync.RWMutex
+	processes           map[string]*ProcessInstance
+	slotQueue           []string                // 等待设备执行槽的任务 ID 队列
+	pendingRunners      map[string]func() error // 排队任务的启动执行闭包
+	pendingMeta         map[string]slotMeta
+	toolApprovals       map[string]*pendingToolApproval
+	toolApprovalTimeout time.Duration
+	codexThreadTasks    map[string]string
 }
 
 var (
@@ -300,10 +278,12 @@ var (
 func GetManager() *ExecutorManager {
 	managerOnce.Do(func() {
 		defaultManager = &ExecutorManager{
-			processes:      make(map[string]*ProcessInstance),
-			slotQueue:      make([]string, 0),
-			pendingRunners: make(map[string]func() error),
-			pendingMeta:    make(map[string]slotMeta),
+			processes:        make(map[string]*ProcessInstance),
+			slotQueue:        make([]string, 0),
+			pendingRunners:   make(map[string]func() error),
+			pendingMeta:      make(map[string]slotMeta),
+			toolApprovals:    make(map[string]*pendingToolApproval),
+			codexThreadTasks: make(map[string]string),
 		}
 	})
 	return defaultManager
@@ -552,9 +532,11 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 
 	var cmd *exec.Cmd
 	var instanceEngineMaxConc int
+	var hookCleanup func()
 	disableSessionCapture := false
 	promptMsg := buildExecutionPrompt(task)
-	readOnly := ResolveApprovalMode(task, cfg) == ApprovalModeReadOnly
+	approvalMode := ResolveApprovalMode(task, cfg)
+	readOnly := approvalMode == ApprovalModeReadOnly
 
 	switch engine {
 	case "codex":
@@ -565,7 +547,7 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 		modelName = mapCodexModel(modelName)
 		if !interactive && !readOnly {
 			m.mu.Unlock()
-			handled, err := m.tryExecuteCodexOnSharedHost(task, promptMsg, workspacePath, modelName)
+			handled, err := m.tryExecuteCodexOnSharedHost(task, promptMsg, workspacePath, modelName, approvalMode)
 			if handled {
 				return err
 			}
@@ -599,7 +581,16 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 		if modelName == "" {
 			modelName = cfg.GetEngineModel("claude")
 		}
-		cmd = exec.Command(claudePath, claudeclient.BuildHeadlessArgs(promptMsg, modelName, task.NativeSessionID, readOnly)...)
+		claudeArgs := claudeclient.BuildHeadlessArgs(promptMsg, modelName, task.NativeSessionID, readOnly)
+		if !interactive && approvalMode == ApprovalModeAsk {
+			if settingsPath, cleanup, hookErr := PrepareHookSettingsFile(task.ID, "claude"); hookErr == nil && settingsPath != "" {
+				claudeArgs = append(claudeArgs, "--settings", settingsPath)
+				hookCleanup = cleanup
+			} else if hookErr != nil {
+				log.Printf("⚠️ [Claude] 生成工具审批 Hook 配置失败，降级继续执行: %v", hookErr)
+			}
+		}
+		cmd = exec.Command(claudePath, claudeArgs...)
 
 	case "codebuddy":
 		if _, err := codebuddyclient.LookCodeBuddyPath(); err != nil {
@@ -724,8 +715,18 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 			args = append(args, "--conversation", task.NativeSessionID)
 		}
 		args = append(args, "-p", promptMsg, "--output-format", "stream-json")
-		if !nativeContinuation && !readOnly {
+		if readOnly {
+			args = append(args, "--mode", "plan")
+		} else if !nativeContinuation {
 			args = append(args, "--dangerously-skip-permissions")
+			if approvalMode == ApprovalModeAsk {
+				if settingsPath, cleanup, hookErr := PrepareHookSettingsFile(task.ID, "antigravity"); hookErr == nil && settingsPath != "" {
+					args = append(args, "--settings", settingsPath)
+					hookCleanup = cleanup
+				} else if hookErr != nil {
+					log.Printf("⚠️ [Antigravity] 生成工具审批 Hook 配置失败，降级继续执行: %v", hookErr)
+				}
+			}
 		}
 		if modelName != "" {
 			args = append(args, "--model", modelName)
@@ -776,6 +777,14 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 	policy := sandbox.ResolvePolicy(task, nativeContinuation)
 	homeDir, _ := os.UserHomeDir()
 	scopedCredsDir, scopedCleanup, _ := sandbox.PrepareScopedCredsDir(homeDir, task.ID, policy)
+	combinedCleanup := func() {
+		if scopedCleanup != nil {
+			scopedCleanup()
+		}
+		if hookCleanup != nil {
+			hookCleanup()
+		}
+	}
 	cmd.Env = sandbox.BuildChildEnv(cmd.Environ(), scopedCredsDir, policy)
 	if task.Env != "" || task.Model != "" || task.ReasoningEffort != "" {
 		cmd.Env = append(cmd.Env,
@@ -786,6 +795,7 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 	}
 	cmd.Env = append(cmd.Env,
 		"AIRHELM_TASK_ID="+task.ID,
+		"AIRHELM_TOOL_APPROVAL_TASK_ID="+task.ID,
 		"AIRHELM_ORCH_DEPTH="+strconv.Itoa(task.OrchDepth),
 		"AIRHELM_SOCKET="+daemonipc.GetSocketPath(),
 	)
@@ -805,18 +815,14 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
-		if scopedCleanup != nil {
-			scopedCleanup()
-		}
+		combinedCleanup()
 		m.mu.Unlock()
 		return fmt.Errorf("创建 stdout 管道失败: %v", err)
 	}
 	cmd.Stderr = cmd.Stdout // 合并 stderr
 
 	if err := cmd.Start(); err != nil {
-		if scopedCleanup != nil {
-			scopedCleanup()
-		}
+		combinedCleanup()
 		m.mu.Unlock()
 		return fmt.Errorf("启动模型进程 (%s) 失败: %v", engine, err)
 	}
@@ -844,7 +850,7 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 		StartTime:            time.Now(),
 		CancelCh:             make(chan struct{}),
 		DoneCh:               doneCh,
-		Cleanup:              scopedCleanup,
+		Cleanup:              combinedCleanup,
 	}
 	m.processes[task.ID] = instance
 	m.mu.Unlock()
@@ -902,16 +908,7 @@ func (m *ExecutorManager) publishExecutionProgress(taskID, executionID string, m
 		if t.CurrentExecutionID != executionID {
 			return
 		}
-		if mrURL, mrIID := extractGitLabMR(message.Content, message.Parts); mrURL != "" && (t.DiffSummary != "" || len(message.Parts) > 0) {
-			message.MRURL = mrURL
-			message.MRIID = mrIID
-			if t.MRURL == "" {
-				t.MRURL = mrURL
-				t.MRIID = mrIID
-				t.Status = model.StatusMRCreated
-				t.CurrentStage = fmt.Sprintf("🚀 GitLab Draft MR !%d 已就绪: %s", mrIID, mrURL)
-			}
-		}
+
 		replaceExecutionMessage(t, message)
 		if len(message.Parts) > 0 {
 			part := message.Parts[len(message.Parts)-1]
@@ -929,6 +926,8 @@ func (m *ExecutorManager) publishExecutionProgress(taskID, executionID string, m
 }
 
 func (m *ExecutorManager) finalizeExecution(task *model.Task, instance *ProcessInstance, executionDir string, message model.ChatMessage, waitErr error) {
+	m.CancelPendingToolApprovals(task.ID)
+
 	// 刷新最新 diff 摘要：普通任务使用隔离 Worktree，受 Gov 接管的
 	// 原生镜像会话使用发送前记录的不可变 Git 基线。
 	diff := collectExecutionDiff(task, executionDir)
@@ -953,17 +952,6 @@ func (m *ExecutorManager) finalizeExecution(task *model.Task, instance *ProcessI
 		finishMessage(&message, status, time.Now())
 		if diff != "" {
 			message.DiffSummary = diff
-		}
-		if mrURL, mrIID := extractGitLabMR(message.Content, message.Parts); mrURL != "" {
-			message.MRURL = mrURL
-			message.MRIID = mrIID
-			t.MRURL = mrURL
-			t.MRIID = mrIID
-			t.Status = model.StatusMRCreated
-			t.CurrentStage = fmt.Sprintf("🚀 GitLab Draft MR !%d 已就绪: %s", mrIID, mrURL)
-		} else if t.MRURL != "" {
-			message.MRURL = t.MRURL
-			message.MRIID = t.MRIID
 		}
 
 		replaceExecutionMessage(t, message)

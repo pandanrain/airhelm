@@ -21,16 +21,16 @@ type TaskAttachment struct {
 
 // ChatMessage 表示多轮交互中的一条消息
 type ChatMessage struct {
-	ID          string           `json:"id,omitempty"`
-	ExecutionID string           `json:"executionId,omitempty"`
-	Role        string           `json:"role"`             // user | assistant | system
-	Content     string           `json:"content"`          // 消息内容
-	CreatedAt   time.Time        `json:"createdAt"`        // 发送时间
-	Status      string           `json:"status,omitempty"` // running | completed | stopped | failed
-	EndedAt     *time.Time       `json:"endedAt,omitempty"`
-	Parts       []ChatPart       `json:"parts,omitempty"`
-	Attachments []TaskAttachment `json:"attachments,omitempty"`
-	Error       string           `json:"error,omitempty"`
+	ID           string           `json:"id,omitempty"`
+	ExecutionID  string           `json:"executionId,omitempty"`
+	Role         string           `json:"role"`             // user | assistant | system
+	Content      string           `json:"content"`          // 消息内容
+	CreatedAt    time.Time        `json:"createdAt"`        // 发送时间
+	Status       string           `json:"status,omitempty"` // running | completed | stopped | failed
+	EndedAt      *time.Time       `json:"endedAt,omitempty"`
+	Parts        []ChatPart       `json:"parts,omitempty"`
+	Attachments  []TaskAttachment `json:"attachments,omitempty"`
+	Error        string           `json:"error,omitempty"`
 	DiffSummary  string           `json:"diffSummary,omitempty"`
 	MRURL        string           `json:"mrUrl,omitempty"`
 	MRIID        int              `json:"mrIid,omitempty"`
@@ -94,14 +94,14 @@ func EnrichOrchMessage(m *ChatMessage) {
 type TaskStatus string
 
 const (
-	StatusCreated     TaskStatus = "CREATED"
-	StatusUnassigned  TaskStatus = "UNASSIGNED"
-	StatusClaimed     TaskStatus = "CLAIMED"
-	StatusRunning     TaskStatus = "RUNNING"
-	StatusPaused      TaskStatus = "PAUSED"
-	StatusTesting     TaskStatus = "TESTING"
-	StatusMRCreated   TaskStatus = "MR_CREATED"
-	StatusResolved    TaskStatus = "RESOLVED"
+	StatusCreated         TaskStatus = "CREATED"
+	StatusUnassigned      TaskStatus = "UNASSIGNED"
+	StatusClaimed         TaskStatus = "CLAIMED"
+	StatusRunning         TaskStatus = "RUNNING"
+	StatusPaused          TaskStatus = "PAUSED"
+	StatusTesting         TaskStatus = "TESTING"
+	StatusMRCreated       TaskStatus = "MR_CREATED"
+	StatusResolved        TaskStatus = "RESOLVED"
 	StatusFinished        TaskStatus = "FINISHED"
 	StatusFailed          TaskStatus = "FAILED"
 	StatusQueued          TaskStatus = "QUEUED"
@@ -112,10 +112,12 @@ const (
 // ApprovalRequest describes a pending human-in-the-loop gate confirmation shown on Web/Mobile.
 type ApprovalRequest struct {
 	ID          string    `json:"id"`
-	Kind        string    `json:"kind"` // "write_execution" | "push_mr" | "shell_command"
+	Kind        string    `json:"kind"` // "write_execution" | "push_mr" | "shell_command" | "tool_approval"
 	Title       string    `json:"title"`
 	Summary     string    `json:"summary"`
+	ToolName    string    `json:"toolName,omitempty"`
 	Command     string    `json:"command,omitempty"`
+	Runtime     bool      `json:"runtime,omitempty"`
 	RepoName    string    `json:"repoName,omitempty"`
 	BranchName  string    `json:"branchName,omitempty"`
 	Prompt      string    `json:"prompt,omitempty"`
@@ -242,12 +244,12 @@ func StripEnginePrefix(taskID string) string {
 }
 
 type QueuedPromptItem struct {
-	ID          string           `json:"id"`
-	Prompt      string           `json:"prompt"`
-	Repo        string           `json:"repo,omitempty"`
-	Engine      string           `json:"engine,omitempty"`
-	Model       string           `json:"model,omitempty"`
-	Env         string           `json:"env,omitempty"`
+	ID           string           `json:"id"`
+	Prompt       string           `json:"prompt"`
+	Repo         string           `json:"repo,omitempty"`
+	Engine       string           `json:"engine,omitempty"`
+	Model        string           `json:"model,omitempty"`
+	Env          string           `json:"env,omitempty"`
 	Effort       string           `json:"effort,omitempty"`
 	Attachments  []TaskAttachment `json:"attachments,omitempty"`
 	CreatedAt    time.Time        `json:"createdAt"`

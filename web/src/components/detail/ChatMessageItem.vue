@@ -561,12 +561,6 @@ function unwrapShellCommand(cmd: string): string {
 function formatToolName(name?: string): string {
   if (!name) return '工具调用'
   const mapping: Record<string, string> = {
-    'execute_data_commands': '数据库/缓存执行 (DataQuery)',
-    'query_service_logs': '服务物理日志查询 (RemoteLog)',
-    'search_es_logs': '网关访问日志检索 (ES)',
-    'get_protocol_schema': '接口协议字典 (Schema)',
-    'send_protocol_request': '单接口受控调试 (Debug)',
-    'run_integration_tests': '业务集成测试 (Test)',
     'command_execution': '执行终端命令 (Bash)',
     'commandExecution': '执行终端命令 (Bash)',
     'run_command': '执行终端命令 (Bash)',
@@ -577,7 +571,7 @@ function formatToolName(name?: string): string {
     'edit_file': '编辑文件 (Edit)',
     'web_search': '代码与网络搜索 (Search)',
     'search_web': '代码与网络搜索 (Search)',
-    'call_mcp_tool': 'MCP 治理工具调用',
+    'call_mcp_tool': 'MCP 工具调用',
     'mcp_tool_call': 'MCP 治理工具调用',
     'mcpToolCall': 'MCP 治理工具调用',
     'dynamicToolCall': '动态工具调用',
@@ -647,12 +641,6 @@ function getToolAction(part: ChatPart): string {
   if (isEditToolName(name)) return 'edit'
   if (isWriteToolName(name)) return 'write'
   if (name === 'web_search' || name === 'search_web') return 'search'
-  if (name === 'execute_data_commands') return 'data'
-  if (name === 'query_service_logs') return 'log'
-  if (name === 'search_es_logs') return 'es'
-  if (name === 'get_protocol_schema') return 'schema'
-  if (name === 'send_protocol_request') return 'request'
-  if (name === 'run_integration_tests') return 'test'
   if (name === 'mcpToolCall' || name === 'mcp_tool_call' || name === 'call_mcp_tool' || name === 'dynamicToolCall') return 'tool'
   if (isCommandToolName(name)) {
     const parsed = parseInputJson(part.input)
@@ -1029,76 +1017,7 @@ function getToolRowMeta(part: ChatPart): { icon: string; action: string; target:
     }
   }
 
-  // 4. 数据查询 / Redis / MySQL
-  if (name === 'execute_data_commands') {
-    let cmd = ''
-    if (parsedObj?.commands) {
-      cmd = Array.isArray(parsedObj.commands) ? parsedObj.commands.join('; ') : String(parsedObj.commands)
-    } else if (parsedObj?.command) {
-      cmd = String(parsedObj.command)
-    } else {
-      cmd = inputClean
-    }
-    cmd = cmd.replace(/[\r\n]+/g, ' ').trim()
-    return {
-      icon: '🗄️',
-      action: 'Data',
-      target: cmd.slice(0, 80)
-    }
-  }
-
-  // 5. 远程物理日志
-  if (name === 'query_service_logs') {
-    const s = parsedObj?.service || ''
-    const q = parsedObj?.keyword || parsedObj?.pattern || ''
-    return {
-      icon: '📋',
-      action: 'RemoteLog',
-      target: `${s} ${q}`.trim() || inputClean.slice(0, 70)
-    }
-  }
-
-  // 6. ES 网关日志
-  if (name === 'search_es_logs') {
-    const q = parsedObj?.query || parsedObj?.keyword || inputClean
-    return {
-      icon: '📊',
-      action: 'ES',
-      target: String(q).slice(0, 70)
-    }
-  }
-
-  // 7. 协议字典
-  if (name === 'get_protocol_schema') {
-    const op = parsedObj?.op || parsedObj?.command_id || ''
-    return {
-      icon: '📑',
-      action: 'Schema',
-      target: op ? `OP ${op}` : inputClean.slice(0, 60)
-    }
-  }
-
-  // 8. 单接口调试
-  if (name === 'send_protocol_request') {
-    const op = parsedObj?.op || ''
-    return {
-      icon: '⚡',
-      action: 'Debug',
-      target: op ? `OP ${op}` : inputClean.slice(0, 60)
-    }
-  }
-
-  // 9. 集成测试
-  if (name === 'run_integration_tests') {
-    const suite = parsedObj?.suite || parsedObj?.target || inputClean
-    return {
-      icon: '🧪',
-      action: 'Test',
-      target: String(suite).slice(0, 70)
-    }
-  }
-
-  // 10. 搜索
+  // 4. 搜索
   if (name === 'web_search' || name === 'search_web') {
     const q = parsedObj?.query || inputClean
     return {
