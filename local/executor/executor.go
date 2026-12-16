@@ -487,7 +487,7 @@ func (m *ExecutorManager) StartNativeContinuation(task *model.Task) error {
 		cfg = config.DefaultConfig()
 	}
 
-	if gated, req := NeedsApprovalGate(task, cfg, false); gated && req != nil {
+	if gated, req := NeedsApprovalGate(task, cfg, true); gated && req != nil {
 		_ = store.GetStore().UpdateTask(task.ID, func(t *model.Task) {
 			t.Status = model.StatusWaitingApproval
 			t.PendingApproval = req

@@ -508,3 +508,84 @@ func TestStreamTranscriptExternalEngineSessionID(t *testing.T) {
 		t.Fatalf("snapshot.Content = %q, want %q", got, "外部引擎已完成分析。")
 	}
 }
+
+func TestStartNativeContinuationBypassesApprovalGateInAskMode(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+
+	airhelmDir := filepath.Join(tempHome, ".airhelm")
+	if err := os.MkdirAll(airhelmDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(airhelmDir, "config.yaml"), []byte("approval_mode: ask\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	workDir := filepath.Join(tempHome, "repo")
+	if err := os.MkdirAll(workDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeBin := filepath.Join(tempHome, "fake-agy.sh")
+	argsLog := filepath.Join(tempHome, "invoked.txt")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"" + argsLog + "\"\nprintf '%s\\n' '{\"type\":\"result\",\"result\":\"ok\"}'\n"
+	if err := os.WriteFile(fakeBin, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANTIGRAVITY_BIN", fakeBin)
+
+	testStore := store.NewLocalStore(filepath.Join(tempHome, "tasks.json"))
+	store.SetDefaultStoreForTest(testStore)
+
+	task := &model.Task{
+		ID:               "agy:sess-ask-1",
+		Engine:           "antigravity",
+		NativeSessionID:  "sess-ask-1",
+		IsExternalMirror: true,
+		RepoPath:         workDir,
+		RepoName:         "repo",
+		CurrentPrompt:    "继续排查",
+		Status:           model.StatusFinished,
+		CreatedAt:        time.Now(),
+		UpdatedAt:        time.Now(),
+	}
+	if err := testStore.SaveTask(task); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := &ExecutorManager{
+		processes:      make(map[string]*ProcessInstance),
+		pendingRunners: make(map[string]func() error),
+		pendingMeta:    make(map[string]slotMeta),
+	}
+	if err := mgr.StartNativeContinuation(task); err != nil {
+		t.Fatalf("StartNativeContinuation error = %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(argsLog); err == nil {
+			got, gErr := testStore.GetTask(task.ID)
+			if gErr == nil && got.Status != model.StatusRunning {
+				break
+			}
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+
+	invokedBytes, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatalf("expected fake agy CLI to be invoked, got read error: %v", err)
+	}
+	if !strings.Contains(string(invokedBytes), "--conversation sess-ask-1") {
+		t.Fatalf("unexpected invoked args: %q", string(invokedBytes))
+	}
+
+	got, err := testStore.GetTask(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status == model.StatusWaitingApproval || got.PendingApproval != nil {
+		t.Fatalf("native continuation entered approval gate: status=%s pending=%+v", got.Status, got.PendingApproval)
+	}
+}

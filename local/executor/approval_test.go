@@ -51,6 +51,12 @@ func TestNeedsApprovalGate_Lifecycle(t *testing.T) {
 		t.Fatal("expected bumped version 3 to trigger fresh gate")
 	}
 
+	// Native continuations bypass the write gate even in ask mode.
+	task.ApprovalMode = ApprovalModeAsk
+	if gatedNative, _ := NeedsApprovalGate(task, cfg, true); gatedNative {
+		t.Fatal("native continuation should bypass approval gate")
+	}
+
 	// Read-only mode never triggers the write gate.
 	task.ApprovalMode = ApprovalModeReadOnly
 	if gatedRO, _ := NeedsApprovalGate(task, cfg, false); gatedRO {
