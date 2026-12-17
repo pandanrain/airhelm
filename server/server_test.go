@@ -1087,3 +1087,75 @@ func TestDetailOmittedHeartbeatHydratesOnDetailOpenAndListOmitsDiff(t *testing.T
 		t.Fatalf("expected cached detail preserved after omitted heartbeat, got %+v", detailResp2.Data)
 	}
 }
+
+func TestNativePromptTransitionsStatusToRunningAcrossPreActionHeartbeat(t *testing.T) {
+	t.Parallel()
+	srv := New(Config{DataDir: t.TempDir(), BinDir: t.TempDir()})
+	mux := http.NewServeMux()
+	srv.RegisterRoutes(mux)
+
+	const deviceID = "dev-native-running"
+	const deviceSecret = "secret-native-running-0123456789ab"
+	pair, err := srv.pairing.StartPair(deviceID, "mac-native.local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := srv.pairing.ConfirmPair(pair.Code, "iphone", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sendHB := func(status proto.TaskStatus, ack ...proto.ActionACK) {
+		body, _ := json.Marshal(proto.HeartbeatRequest{
+			DeviceID:         deviceID,
+			Hostname:         "mac-native.local",
+			CompletedActions: ack,
+			Tasks: []*proto.Task{{
+				ID:               "agy:conv-run-1",
+				Engine:           "antigravity",
+				IsExternalMirror: true,
+				NativeSessionID:  "conv-run-1",
+				NativeControl:    "idle",
+				NativeCapabilities: &proto.NativeCapabilities{
+					Send: true, Queue: true, HostConnected: true, SessionLoaded: true,
+				},
+				Status: status,
+			}},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/agent/heartbeat", bytes.NewReader(body))
+		req.Header.Set("X-Agent-Device-ID", deviceID)
+		req.Header.Set("Authorization", "Bearer "+deviceSecret)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("heartbeat failed: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+
+	sendHB(proto.StatusFinished)
+
+	actReq := httptest.NewRequest(http.MethodPost, "/api/agent/tasks/action?id=agy:conv-run-1", strings.NewReader(`{"action":"prompt","payload":{"prompt":"continue work"}}`))
+	actReq.Header.Set("Authorization", "Bearer "+token)
+	actRec := httptest.NewRecorder()
+	mux.ServeHTTP(actRec, actReq)
+	if actRec.Code != http.StatusOK {
+		t.Fatalf("action failed: %d %s", actRec.Code, actRec.Body.String())
+	}
+
+	// Pre-action heartbeat still reporting StatusFinished must stay StatusRunning while prompt is pending.
+	sendHB(proto.StatusFinished)
+
+	detailReq := httptest.NewRequest(http.MethodGet, "/api/agent/tasks/detail?id=agy:conv-run-1", nil)
+	detailReq.Header.Set("Authorization", "Bearer "+token)
+	detailRec := httptest.NewRecorder()
+	mux.ServeHTTP(detailRec, detailReq)
+	var detail struct {
+		Data proto.Task `json:"data"`
+	}
+	if err := json.Unmarshal(detailRec.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Data.Status != proto.StatusRunning {
+		t.Fatalf("expected StatusRunning while prompt action is pending, got %s", detail.Data.Status)
+	}
+}

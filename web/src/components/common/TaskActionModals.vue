@@ -198,6 +198,7 @@ function handleArchive() {
   padding: 10px 12px;
   border-radius: 8px;
   border: 1px solid var(--agent-border-strong, #d1d5db);
+  background: var(--agent-bg, #ffffff);
   font-size: 14px;
   color: var(--agent-text, #111827);
   outline: none;

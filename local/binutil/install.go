@@ -155,6 +155,15 @@ func downloadFromRelay(client *http.Client, serverURL, binaryName string) ([]byt
 	return io.ReadAll(io.LimitReader(resp.Body, 128<<20))
 }
 
+// DownloadFromGitHubRelease downloads the named binary from the latest GitHub Release tarball.
+func DownloadFromGitHubRelease(client *http.Client, binaryName string) ([]byte, error) {
+	if client == nil {
+		client = &http.Client{Timeout: 60 * time.Second}
+	}
+	data, _, err := downloadFromGitHubRelease(client, binaryName)
+	return data, err
+}
+
 func downloadFromGitHubRelease(client *http.Client, binaryName string) ([]byte, string, error) {
 	repo := resolveGitHubRepo()
 	assetName := fmt.Sprintf("airhelm-%s-%s.tar.gz", runtime.GOOS, runtime.GOARCH)

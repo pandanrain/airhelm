@@ -20,6 +20,16 @@ function loadStoredNotifyPref(): boolean {
 
 export const taskAlertsEnabled = ref<boolean>(loadStoredNotifyPref())
 export const webPushSubscribed = ref<boolean>(false)
+export const webPushError = ref<string>('')
+let syncedPushKey = ''
+let syncedPrefsOnce = false
+
+export function isIOSHomeScreenRequired(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false
+  const ua = navigator.userAgent || ''
+  const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1)
+  return isIOS && !('Notification' in window)
+}
 
 export function canUseBrowserNotifications(): boolean {
   return typeof window !== 'undefined' && 'Notification' in window
@@ -67,48 +77,77 @@ async function getReadyServiceWorkerRegistration(): Promise<ServiceWorkerRegistr
   if (!canUseWebPush()) return null
   try {
     const existing = await navigator.serviceWorker.getRegistration()
-    if (existing) return existing
-    const timeout = new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000))
-    return await Promise.race([navigator.serviceWorker.ready, timeout])
+    if (existing?.active) return existing
+    const timeout = new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 8000))
+    const ready = await Promise.race([navigator.serviceWorker.ready, timeout])
+    if (ready?.active) return ready
+    return existing || null
   } catch {
     return null
   }
 }
 
+function arrayBuffersEqual(a?: ArrayBuffer | null, b?: Uint8Array | null): boolean {
+  if (!a || !b) return false
+  const viewA = new Uint8Array(a)
+  if (viewA.length !== b.length) return false
+  for (let i = 0; i < viewA.length; i++) {
+    if (viewA[i] !== b[i]) return false
+  }
+  return true
+}
+
 export async function ensureWebPushSubscription(): Promise<boolean> {
   if (!canUseWebPush() || Notification.permission !== 'granted') {
     webPushSubscribed.value = false
+    webPushError.value = !canUseWebPush() ? 'Web Push is unavailable in this browser context' : ''
+    syncedPushKey = ''
     return false
   }
   try {
     const reg = await getReadyServiceWorkerRegistration()
-    if (!reg || !reg.pushManager) {
+    if (!reg || !reg.active || !reg.pushManager) {
       webPushSubscribed.value = false
+      webPushError.value = 'Service Worker is not active yet — try refreshing the page'
       return false
     }
     const vapid = await getWebPushVapidPublicKey()
     if (!vapid?.enabled || !vapid.publicKey) {
       webPushSubscribed.value = false
+      webPushError.value = 'Server Web Push VAPID key is not enabled'
       return false
     }
+    const expectedServerKey = urlBase64ToUint8Array(vapid.publicKey)
 
     let sub = await reg.pushManager.getSubscription()
+    if (sub && sub.options?.applicationServerKey && !arrayBuffersEqual(sub.options.applicationServerKey, expectedServerKey)) {
+      await sub.unsubscribe().catch(() => {})
+      sub = null
+      syncedPushKey = ''
+    }
     if (!sub) {
       sub = await reg.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(vapid.publicKey)
+        applicationServerKey: expectedServerKey
       })
     }
     const payload = serializePushSubscription(sub)
     if (!payload) {
       webPushSubscribed.value = false
+      webPushError.value = 'Browser returned an incomplete push subscription'
       return false
     }
-    await postWebPushSubscribe(payload)
+    const cacheKey = `${vapid.publicKey}::${payload.endpoint}`
+    if (syncedPushKey !== cacheKey) {
+      await postWebPushSubscribe(payload)
+      syncedPushKey = cacheKey
+    }
     webPushSubscribed.value = true
+    webPushError.value = ''
     return true
-  } catch {
+  } catch (err: any) {
     webPushSubscribed.value = false
+    webPushError.value = err?.message || 'Push subscription failed'
     return false
   }
 }
@@ -126,6 +165,8 @@ export async function removeWebPushSubscription(): Promise<void> {
     }
   } catch {}
   webPushSubscribed.value = false
+  webPushError.value = ''
+  syncedPushKey = ''
   try {
     await postWebPushUnsubscribe(endpoint)
   } catch {}
@@ -134,6 +175,10 @@ export async function removeWebPushSubscription(): Promise<void> {
 export async function syncWebPushSubscriptionIfEnabled(): Promise<void> {
   if (!taskAlertsEnabled.value) return
   if (!canUseWebPush() || Notification.permission !== 'granted') return
+  if (!syncedPrefsOnce) {
+    syncedPrefsOnce = true
+    syncSessionPrefsPatch({ notifyOnComplete: true })
+  }
   await ensureWebPushSubscription()
 }
 

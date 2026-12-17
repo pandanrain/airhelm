@@ -41,3 +41,34 @@ func TestRemoteUpdateCapabilityRequiresVerifiedHeartbeat(t *testing.T) {
 	}
 	resp.Body.Close()
 }
+
+func TestEnableEmbeddedUpdatesAllowsLoopbackHTTPOnly(t *testing.T) {
+	noop := func(proto.AgentUpdateOrder) error { return nil }
+
+	remoteHTTP := NewBrokerClient(&config.AgentConfig{
+		WorkspaceRoot: t.TempDir(),
+		RemoteControl: config.RemoteControlConfig{ServerURL: "http://relay.example.com"},
+	})
+	remoteHTTP.EnableEmbeddedUpdates(noop)
+	if remoteHTTP.agentRuntime != nil {
+		t.Fatalf("expected non-loopback HTTP not to enable embedded updates")
+	}
+
+	localHTTP := NewBrokerClient(&config.AgentConfig{
+		WorkspaceRoot: t.TempDir(),
+		RemoteControl: config.RemoteControlConfig{ServerURL: "http://127.0.0.1:6790"},
+	})
+	localHTTP.EnableEmbeddedUpdates(noop)
+	if localHTTP.agentRuntime == nil || localHTTP.agentRuntime.BootID == "" {
+		t.Fatalf("expected loopback embedded relay to advertise AgentRuntimeInfo")
+	}
+	resp := &BrokerClient{
+		cfg:          localHTTP.cfg,
+		httpClient:   localHTTP.httpClient,
+		updateClient: localHTTP.updateClient,
+		agentRuntime: localHTTP.agentRuntime,
+	}
+	if resp.agentRuntime.Revision == "" {
+		t.Fatalf("expected fallback revision to be populated")
+	}
+}

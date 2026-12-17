@@ -106,3 +106,66 @@ func TestAgentUpdateRoutesAndHeartbeat(t *testing.T) {
 		t.Fatal("expired update was delivered")
 	}
 }
+
+func TestEmbeddedGitHubUpdateFlow(t *testing.T) {
+	srv := New(Config{DataDir: t.TempDir(), BinDir: t.TempDir(), AllowGitHubUpdate: true})
+	mux := http.NewServeMux()
+	srv.RegisterRoutes(mux)
+
+	const device = "mac-embedded"
+	const secret = "embedded-secret-0123456789abcdef"
+	start, err := srv.pairing.StartPair(device, "mac-embedded.local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := srv.pairing.ConfirmPair(start.Code, "web", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	postHB := func(rt proto.AgentRuntimeInfo, ack ...proto.ActionACK) proto.HeartbeatResponse {
+		body, _ := json.Marshal(proto.HeartbeatRequest{DeviceID: device, AgentRuntime: &rt, CompletedActions: ack})
+		req := httptest.NewRequest(http.MethodPost, "/api/agent/heartbeat", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+secret)
+		req.Header.Set("X-Agent-Device-ID", device)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("heartbeat status = %d: %s", rec.Code, rec.Body.String())
+		}
+		var out proto.HeartbeatResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out
+	}
+
+	rt1 := proto.AgentRuntimeInfo{BootID: "boot-1", Revision: "rev-1", OS: "darwin", Arch: "arm64"}
+	postHB(rt1)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/agent/devices/update?deviceId="+device, bytes.NewReader([]byte("{}")))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected AllowGitHubUpdate POST to succeed, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	hb := postHB(rt1)
+	if hb.AgentUpdate == nil || hb.AgentUpdate.Revision != "github:latest" {
+		t.Fatalf("expected github:latest order, got %+v", hb.AgentUpdate)
+	}
+	postHB(rt1, proto.ActionACK{ID: hb.AgentUpdate.ID, Action: proto.AgentUpdateAction, Status: "ACKED"})
+
+	rt2 := proto.AgentRuntimeInfo{BootID: "boot-2", Revision: "rev-2", OS: "darwin", Arch: "arm64"}
+	postHB(rt2)
+
+	getReq := httptest.NewRequest(http.MethodGet, "/api/agent/devices/update?deviceId="+device, nil)
+	getReq.Header.Set("Authorization", "Bearer "+token)
+	getRec := httptest.NewRecorder()
+	mux.ServeHTTP(getRec, getReq)
+	var statusResp struct{ Data agentUpdateStatus }
+	_ = json.Unmarshal(getRec.Body.Bytes(), &statusResp)
+	if statusResp.Data.Status != "succeeded" {
+		t.Fatalf("expected succeeded after restart, got %+v", statusResp.Data)
+	}
+}

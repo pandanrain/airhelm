@@ -29,6 +29,10 @@ func isLoopbackRelay(rawURL string) bool {
 }
 
 func buildSecurityCategory(home string, cfg doctorConfigSummary, relayURL string) (CheckCategory, string, bool) {
+	return buildSecurityCategoryWithPlugins(home, cfg, relayURL, plugins.NewManager(home, "").DiscoverManifests())
+}
+
+func buildSecurityCategoryWithPlugins(home string, cfg doctorConfigSummary, relayURL string, manifests []plugins.Manifest) (CheckCategory, string, bool) {
 	cat := CheckCategory{
 		Key:    "security_posture",
 		Title:  "安全边界与暴露自检",
@@ -187,7 +191,6 @@ func buildSecurityCategory(home string, cfg doctorConfigSummary, relayURL string
 	}
 
 	// 4. Local Source Plugins & Sandbox Isolation
-	manifests := plugins.NewManager(home, "").DiscoverManifests()
 	if len(manifests) == 0 {
 		cat.Items = append(cat.Items, CheckItem{
 			Key:     "sec_plugin_sandbox",

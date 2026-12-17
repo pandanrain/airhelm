@@ -431,7 +431,7 @@ func handleDaemonLogs() {
 	_ = cmd.Run()
 }
 
-func runDaemonWithConfig(cfg *config.AgentConfig, sigCh <-chan os.Signal, quiet bool) error {
+func runDaemonWithConfig(cfg *config.AgentConfig, sigCh <-chan os.Signal, quiet bool, embeddedRelay ...bool) error {
 	lockFile, err := daemon.AcquireDaemonLock()
 	if err != nil {
 		return err
@@ -461,9 +461,14 @@ func runDaemonWithConfig(cfg *config.AgentConfig, sigCh <-chan os.Signal, quiet 
 	client := brokerclient.NewBrokerClient(cfg)
 	ipcServer.SetBrokerBridge(client)
 	client.SetOrchManager(ipcServer.OrchManager())
-	client.EnableRemoteUpdates(func(order proto.AgentUpdateOrder) error {
+	updateHandler := func(order proto.AgentUpdateOrder) error {
 		return installRemoteAgentUpdate(cfg.RemoteControl.ServerURL, order)
-	})
+	}
+	if len(embeddedRelay) > 0 && embeddedRelay[0] {
+		client.EnableEmbeddedUpdates(updateHandler)
+	} else {
+		client.EnableRemoteUpdates(updateHandler)
+	}
 	safego.Go(func() {
 		client.StartSyncLoop(stopCh)
 	})

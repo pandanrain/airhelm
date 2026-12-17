@@ -324,7 +324,9 @@ func (c *HubClient) ResolveProjectID(ctx context.Context, workspacePath string) 
 	if err != nil {
 		return "", err
 	}
+	sort.Strings(pids)
 
+	var prefixMatch, nameMatch string
 	for _, pid := range pids {
 		if pid == "default-cli-project" || pid == "outside-of-project" {
 			continue
@@ -334,14 +336,26 @@ func (c *HubClient) ResolveProjectID(ctx context.Context, workspacePath string) 
 			continue
 		}
 		for _, r := range proj.ProjectResources.Resources {
-			folderURI := r.GitFolder.FolderURI
-			if folderURI == targetURI || strings.HasPrefix(targetURI, folderURI) || folderURI == "file://"+clean {
+			folderURI := strings.TrimRight(r.GitFolder.FolderURI, "/")
+			if folderURI == "" {
+				continue
+			}
+			if folderURI == targetURI {
 				return proj.ID, nil
 			}
+			if prefixMatch == "" && strings.HasPrefix(targetURI, folderURI+"/") {
+				prefixMatch = proj.ID
+			}
 		}
-		if proj.Name == baseName {
-			return proj.ID, nil
+		if nameMatch == "" && proj.Name == baseName {
+			nameMatch = proj.ID
 		}
+	}
+	if prefixMatch != "" {
+		return prefixMatch, nil
+	}
+	if nameMatch != "" {
+		return nameMatch, nil
 	}
 	return "", fmt.Errorf("未找到与路径 %s 匹配的原生工程", workspacePath)
 }

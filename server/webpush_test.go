@@ -186,4 +186,46 @@ func TestBuildTaskWebPushEvent(t *testing.T) {
 	if _, dup := buildTaskWebPushEvent("dev-1", next, next, true); dup {
 		t.Fatal("expected no duplicate push for unchanged status")
 	}
+
+	// COMPLETED transition should also emit completed push
+	completed := &proto.Task{ID: "t-1", RepoName: "airhelm", Title: "Fix bug", Status: "COMPLETED"}
+	evDone, okDone := buildTaskWebPushEvent("dev-1", prev, completed, true)
+	if !okDone || evDone.Payload.Kind != "completed" {
+		t.Fatalf("expected completed push event for COMPLETED status, got ok=%v ev=%+v", okDone, evDone)
+	}
+}
+
+func TestWebPush_MigratesLocalhostVAPIDSubject(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "airhelm-server.db")
+	st, err := openBrokerSQLiteStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	mgr1 := newWebPushManager(st)
+	pub1 := mgr1.PublicKey()
+
+	// Simulate an older v1.1.6 DB row persisted with mailto:airhelm@localhost
+	var raw string
+	if err := st.db.QueryRow(`SELECT value FROM webpush_meta WHERE key = 'vapid_keys'`).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var kp vapidKeyPair
+	if err := json.Unmarshal([]byte(raw), &kp); err != nil {
+		t.Fatal(err)
+	}
+	kp.Subject = "mailto:airhelm@localhost"
+	legacyJSON, _ := json.Marshal(kp)
+	if _, err := st.db.Exec(`UPDATE webpush_meta SET value = ? WHERE key = 'vapid_keys'`, string(legacyJSON)); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr2 := newWebPushManager(st)
+	if mgr2.PublicKey() != pub1 {
+		t.Fatalf("expected preserved public key %q, got %q", pub1, mgr2.PublicKey())
+	}
+	if mgr2.subject != defaultVAPIDSubject || strings.HasSuffix(mgr2.subject, "@localhost") {
+		t.Fatalf("expected @localhost VAPID subject to be migrated, got %q", mgr2.subject)
+	}
 }

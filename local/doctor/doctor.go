@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pandanrain/airhelm/local/binutil"
@@ -147,6 +148,121 @@ func RunDoctor(appVersion string) *DoctorReport {
 	hasError := false
 	hasWarn := false
 
+	// 并发执行耗时探针 (Relay /healthz, Git, CodeBuddy/Claude/DeepSeek CLI, 外部引擎插件, codesign)
+	var (
+		probeWG         sync.WaitGroup
+		relayStatus     = -1
+		relayLatencyMs  int64
+		relayErr        error
+		gitUser         string
+		cbPath          string
+		cbVer           string
+		ccPath          string
+		ccVer           string
+		hasDsh          bool
+		dshAccount      string
+		extInfos        []proto.EngineInfo
+		hasExtManifests bool
+		needsCodesign   bool
+		resolvedBin     string
+	)
+	installedPlugins := plugins.NewManager(home, "").DiscoverManifests()
+
+	relayURL := strings.TrimRight(strings.TrimSpace(cfg.RemoteControl.ServerURL), "/")
+	if relayURL != "" {
+		probeWG.Add(1)
+		go func() {
+			defer probeWG.Done()
+			startTime := time.Now()
+			client := http.Client{Timeout: 2 * time.Second}
+			resp, err := client.Get(relayURL + "/healthz")
+			relayLatencyMs = time.Since(startTime).Milliseconds()
+			if err != nil {
+				relayErr = err
+				return
+			}
+			relayStatus = resp.StatusCode
+			_ = resp.Body.Close()
+		}()
+	}
+
+	probeWG.Add(1)
+	go func() {
+		defer probeWG.Done()
+		gitCtx, gitCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer gitCancel()
+		if gitOut, err := exec.CommandContext(gitCtx, "git", "config", "user.name").Output(); err == nil {
+			gitUser = string(bytes.TrimSpace(gitOut))
+		}
+	}()
+
+	probeWG.Add(1)
+	go func() {
+		defer probeWG.Done()
+		if p, err := codebuddyclient.LookCodeBuddyPath(); err == nil {
+			cbPath = p
+			cbVer = codebuddyclient.GetVersion()
+		}
+	}()
+
+	probeWG.Add(1)
+	go func() {
+		defer probeWG.Done()
+		if p, err := claudeclient.LookClaudePath(); err == nil {
+			ccPath = p
+			ccVer = claudeclient.GetVersion()
+		}
+	}()
+
+	probeWG.Add(1)
+	go func() {
+		defer probeWG.Done()
+		hasDsh = deepseekclient.IsAppInstalled()
+		if !hasDsh {
+			if _, err := deepseekclient.LookDshPath(); err == nil {
+				hasDsh = true
+			}
+		}
+		if hasDsh {
+			dshAccount = deepseekclient.GetAccountInfo()
+		}
+	}()
+
+	extMgr := engines.NewManager(home, cfg.WorkspaceRoot)
+	if extManifests := extMgr.DiscoverManifests(); len(extManifests) > 0 {
+		hasExtManifests = true
+		probeWG.Add(1)
+		go func() {
+			defer probeWG.Done()
+			probeCtx, probeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer probeCancel()
+			extInfos = extMgr.DiscoverEngines(probeCtx)
+		}()
+	}
+
+	agentBinPath, _ := exec.LookPath("airhelm")
+	if agentBinPath == "" {
+		for _, cand := range []string{"/usr/local/bin/airhelm", filepath.Join(home, ".local", "bin", "airhelm")} {
+			if _, err := os.Stat(cand); err == nil {
+				agentBinPath = cand
+				break
+			}
+		}
+	}
+	if runtime.GOOS == "darwin" && agentBinPath != "" {
+		resolvedBin = agentBinPath
+		if realPath, rErr := filepath.EvalSymlinks(agentBinPath); rErr == nil && realPath != "" {
+			resolvedBin = realPath
+		}
+		probeWG.Add(1)
+		go func() {
+			defer probeWG.Done()
+			needsCodesign = binutil.BinaryNeedsStableSignature(resolvedBin)
+		}()
+	}
+
+	probeWG.Wait()
+
 	// ==========================================
 	// 1. Core Connectivity & Device Credentials
 	// ==========================================
@@ -162,8 +278,8 @@ func RunDoctor(appVersion string) *DoctorReport {
 	// 1.1 Airhelm CLI
 	cliBinPath := "airhelm (not in PATH)"
 	cliStatus := StatusWarn
-	if p, err := exec.LookPath("airhelm"); err == nil {
-		cliBinPath = p
+	if agentBinPath != "" {
+		cliBinPath = agentBinPath
 		cliStatus = StatusOk
 	} else if exe, err := os.Executable(); err == nil {
 		cliBinPath = exe
@@ -178,7 +294,6 @@ func RunDoctor(appVersion string) *DoctorReport {
 	fmt.Fprintf(&rawBuf, "  - Airhelm CLI:  ✓ %s (v%s)\n", cliBinPath, appVersion)
 
 	// 1.2 Relay Server Connectivity
-	relayURL := strings.TrimRight(strings.TrimSpace(cfg.RemoteControl.ServerURL), "/")
 	if relayURL == "" {
 		cat1.Items = append(cat1.Items, CheckItem{
 			Key:     "relay_server",
@@ -190,44 +305,36 @@ func RunDoctor(appVersion string) *DoctorReport {
 		cat1.Status = StatusWarn
 		hasWarn = true
 		fmt.Fprintf(&rawBuf, "  - 中继服务端:   ⚠️ 未配置中继地址，可执行 `airhelm pair --server <url>`\n")
-	} else {
-		startTime := time.Now()
-		client := http.Client{Timeout: 4 * time.Second}
-		resp, err := client.Get(relayURL + "/healthz")
-		latency := time.Since(startTime).Milliseconds()
-
-		if err == nil {
-			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				cat1.Items = append(cat1.Items, CheckItem{
-					Key:     "relay_server",
-					Title:   "中继服务端",
-					Status:  StatusOk,
-					Message: fmt.Sprintf("%s (HTTP 200 · %dms)", relayURL, latency),
-				})
-				fmt.Fprintf(&rawBuf, "  - 中继服务端:   ✓ %s (HTTP 200 · %dms)\n", relayURL, latency)
-			} else {
-				cat1.Items = append(cat1.Items, CheckItem{
-					Key:     "relay_server",
-					Title:   "中继服务端",
-					Status:  StatusWarn,
-					Message: fmt.Sprintf("%s (状态码: %d · %dms)", relayURL, resp.StatusCode, latency),
-				})
-				cat1.Status = StatusWarn
-				hasWarn = true
-				fmt.Fprintf(&rawBuf, "  - 中继服务端:   ⚠️ %s (状态码: %d · %dms)\n", relayURL, resp.StatusCode, latency)
-			}
+	} else if relayErr == nil {
+		if relayStatus == http.StatusOK {
+			cat1.Items = append(cat1.Items, CheckItem{
+				Key:     "relay_server",
+				Title:   "中继服务端",
+				Status:  StatusOk,
+				Message: fmt.Sprintf("%s (HTTP 200 · %dms)", relayURL, relayLatencyMs),
+			})
+			fmt.Fprintf(&rawBuf, "  - 中继服务端:   ✓ %s (HTTP 200 · %dms)\n", relayURL, relayLatencyMs)
 		} else {
 			cat1.Items = append(cat1.Items, CheckItem{
 				Key:     "relay_server",
 				Title:   "中继服务端",
-				Status:  StatusError,
-				Message: fmt.Sprintf("%s 连通失败 (%v)", relayURL, err),
+				Status:  StatusWarn,
+				Message: fmt.Sprintf("%s (状态码: %d · %dms)", relayURL, relayStatus, relayLatencyMs),
 			})
-			cat1.Status = StatusError
-			hasError = true
-			fmt.Fprintf(&rawBuf, "  - 中继服务端:   ❌ %s 连通失败 (%v)\n", relayURL, err)
+			cat1.Status = StatusWarn
+			hasWarn = true
+			fmt.Fprintf(&rawBuf, "  - 中继服务端:   ⚠️ %s (状态码: %d · %dms)\n", relayURL, relayStatus, relayLatencyMs)
 		}
+	} else {
+		cat1.Items = append(cat1.Items, CheckItem{
+			Key:     "relay_server",
+			Title:   "中继服务端",
+			Status:  StatusError,
+			Message: fmt.Sprintf("%s 连通失败 (%v)", relayURL, relayErr),
+		})
+		cat1.Status = StatusError
+		hasError = true
+		fmt.Fprintf(&rawBuf, "  - 中继服务端:   ❌ %s 连通失败 (%v)\n", relayURL, relayErr)
 	}
 
 	// 1.3 设备凭据目录 (~/.airhelm/creds/)
@@ -267,8 +374,7 @@ func RunDoctor(appVersion string) *DoctorReport {
 	}
 
 	// Git 身份检测
-	if gitOut, err := exec.Command("git", "config", "user.name").Output(); err == nil && len(bytes.TrimSpace(gitOut)) > 0 {
-		gitUser := string(bytes.TrimSpace(gitOut))
+	if gitUser != "" {
 		cat1.Items = append(cat1.Items, CheckItem{
 			Key:     "auth_git",
 			Title:   "Git 身份配置",
@@ -292,7 +398,7 @@ func RunDoctor(appVersion string) *DoctorReport {
 	fmt.Fprintf(&rawBuf, "\n🔌 [2/5] 受控 MCP 协议与 IDE 配置 (自适应):\n")
 
 	// 检查本地数据源插件 (~/.airhelm/plugins/*/plugin.yaml)
-	if installedPlugins := plugins.NewManager(home, "").DiscoverManifests(); len(installedPlugins) > 0 {
+	if len(installedPlugins) > 0 {
 		names := make([]string, 0, len(installedPlugins))
 		for _, p := range installedPlugins {
 			names = append(names, p.ID)
@@ -394,7 +500,7 @@ func RunDoctor(appVersion string) *DoctorReport {
 	if hasCodex {
 		detectedIDECount++
 		codexMsg := "就绪"
-		if client, err := codexclient.GetActiveClient(); err == nil && client.IsAlive() {
+		if codexclient.HasAliveClient() {
 			codexMsg = "已连接原生 AppServer"
 		}
 		cat2.Items = append(cat2.Items, CheckItem{
@@ -407,15 +513,9 @@ func RunDoctor(appVersion string) *DoctorReport {
 	}
 
 	// 4. DeepSeek Harness
-	hasDsh := deepseekclient.IsAppInstalled()
-	if !hasDsh {
-		if _, err := deepseekclient.LookDshPath(); err == nil {
-			hasDsh = true
-		}
-	}
 	if hasDsh {
 		detectedIDECount++
-		dshMsg := "已就绪 (" + deepseekclient.GetAccountInfo() + ")"
+		dshMsg := "已就绪 (" + dshAccount + ")"
 		cat2.Items = append(cat2.Items, CheckItem{
 			Key:     "ide_deepseek",
 			Title:   "DeepSeek Harness",
@@ -426,11 +526,11 @@ func RunDoctor(appVersion string) *DoctorReport {
 	}
 
 	// 5. CodeBuddy
-	if _, err := codebuddyclient.LookCodeBuddyPath(); err == nil {
+	if cbPath != "" {
 		detectedIDECount++
 		cbMsg := "已就绪"
-		if ver := codebuddyclient.GetVersion(); ver != "" {
-			cbMsg = "已就绪 (v" + ver + ")"
+		if cbVer != "" {
+			cbMsg = "已就绪 (v" + cbVer + ")"
 		}
 		cat2.Items = append(cat2.Items, CheckItem{
 			Key:     "ide_codebuddy",
@@ -442,11 +542,11 @@ func RunDoctor(appVersion string) *DoctorReport {
 	}
 
 	// 6. Claude Code
-	if _, err := claudeclient.LookClaudePath(); err == nil {
+	if ccPath != "" {
 		detectedIDECount++
 		ccMsg := "已就绪"
-		if ver := claudeclient.GetVersion(); ver != "" {
-			ccMsg = "已就绪 (" + ver + ")"
+		if ccVer != "" {
+			ccMsg = "已就绪 (" + ccVer + ")"
 		}
 		cat2.Items = append(cat2.Items, CheckItem{
 			Key:     "ide_claude",
@@ -458,11 +558,7 @@ func RunDoctor(appVersion string) *DoctorReport {
 	}
 
 	// 7. 外部引擎插件 (~/.airhelm/engines/*/engine.yaml)
-	extMgr := engines.NewManager(home, cfg.WorkspaceRoot)
-	if extManifests := extMgr.DiscoverManifests(); len(extManifests) > 0 {
-		probeCtx, probeCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		extInfos := extMgr.DiscoverEngines(probeCtx)
-		probeCancel()
+	if hasExtManifests {
 		for _, eng := range extInfos {
 			if eng.Available {
 				detectedIDECount++
@@ -567,15 +663,6 @@ func RunDoctor(appVersion string) *DoctorReport {
 
 	pid := daemonipc.GetDaemonPID()
 	isRunning := pid > 0 && daemonipc.IsDaemonRunning()
-	agentBinPath, _ := exec.LookPath("airhelm")
-	if agentBinPath == "" {
-		for _, cand := range []string{"/usr/local/bin/airhelm", filepath.Join(home, ".local", "bin", "airhelm")} {
-			if _, err := os.Stat(cand); err == nil {
-				agentBinPath = cand
-				break
-			}
-		}
-	}
 
 	if isRunning {
 		cat4.Items = append(cat4.Items, CheckItem{
@@ -616,11 +703,7 @@ func RunDoctor(appVersion string) *DoctorReport {
 	}
 
 	if runtime.GOOS == "darwin" && agentBinPath != "" {
-		resolvedBin := agentBinPath
-		if realPath, rErr := filepath.EvalSymlinks(agentBinPath); rErr == nil && realPath != "" {
-			resolvedBin = realPath
-		}
-		if binutil.BinaryNeedsStableSignature(resolvedBin) {
+		if needsCodesign {
 			cat4.Items = append(cat4.Items, CheckItem{
 				Key:     "agent_codesign",
 				Title:   "代码签名",
@@ -667,7 +750,7 @@ func RunDoctor(appVersion string) *DoctorReport {
 	// ==========================================
 	// 5. 安全边界与暴露自检
 	// ==========================================
-	cat5, secLog, secWarn := buildSecurityCategory(home, cfg, relayURL)
+	cat5, secLog, secWarn := buildSecurityCategoryWithPlugins(home, cfg, relayURL, installedPlugins)
 	categories = append(categories, cat5)
 	rawBuf.WriteString(secLog)
 	if secWarn {

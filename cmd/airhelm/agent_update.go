@@ -32,6 +32,59 @@ func runningAgentPath() (string, error) {
 	return filepath.EvalSymlinks(path)
 }
 
+func verifyAgentBinary(path, expectedRevision string, requireClean bool) error {
+	info, err := buildinfo.ReadFile(path)
+	if err != nil || info.Path != "github.com/pandanrain/airhelm/cmd/airhelm" {
+		return fmt.Errorf("Agent 更新包无法识别")
+	}
+	settings := map[string]string{}
+	for _, setting := range info.Settings {
+		settings[setting.Key] = setting.Value
+	}
+	if settings["GOOS"] != runtime.GOOS || settings["GOARCH"] != runtime.GOARCH {
+		return fmt.Errorf("Agent 更新包平台不匹配")
+	}
+	if expectedRevision != "" && settings["vcs.revision"] != expectedRevision {
+		return fmt.Errorf("Agent 更新包与目标版本不匹配")
+	}
+	if requireClean && settings["vcs.modified"] == "true" {
+		return fmt.Errorf("Agent 更新包未处于干净发布状态")
+	}
+	return nil
+}
+
+func downloadGitHubAgentRelease(client *http.Client) (string, error) {
+	data, err := binutil.DownloadFromGitHubRelease(client, "airhelm")
+	if err != nil {
+		return "", err
+	}
+	if len(data) < 1<<20 || len(data) > maxAgentReleaseSize {
+		return "", fmt.Errorf("Agent 更新包大小异常")
+	}
+	tmp, err := os.CreateTemp("", "airhelm-release-*")
+	if err != nil {
+		return "", err
+	}
+	valid := false
+	defer func() {
+		if !valid {
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	if err := verifyAgentBinary(tmp.Name(), "", false); err != nil {
+		return "", err
+	}
+	valid = true
+	return tmp.Name(), nil
+}
+
 func downloadAgentRelease(client *http.Client, relay string, order proto.AgentUpdateOrder) (string, error) {
 	endpoint, err := url.Parse(relay)
 	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" || endpoint.User != nil ||
@@ -66,17 +119,8 @@ func downloadAgentRelease(client *http.Client, relay string, order proto.AgentUp
 		hex.EncodeToString(hash.Sum(nil)) != order.SHA256 {
 		return "", fmt.Errorf("Agent 更新包下载不完整或校验不匹配")
 	}
-	info, err := buildinfo.ReadFile(tmp.Name())
-	if err != nil || info.Path != "github.com/pandanrain/airhelm/cmd/airhelm" {
-		return "", fmt.Errorf("Agent 更新包无法识别")
-	}
-	settings := map[string]string{}
-	for _, setting := range info.Settings {
-		settings[setting.Key] = setting.Value
-	}
-	if settings["GOOS"] != runtime.GOOS || settings["GOARCH"] != runtime.GOARCH ||
-		settings["vcs.revision"] != order.Revision || settings["vcs.modified"] == "true" {
-		return "", fmt.Errorf("Agent 更新包与目标版本或平台不匹配")
+	if err := verifyAgentBinary(tmp.Name(), order.Revision, true); err != nil {
+		return "", err
 	}
 	valid = true
 	return tmp.Name(), nil
@@ -91,7 +135,12 @@ func installRemoteAgentUpdate(relay string, order proto.AgentUpdateOrder) error 
 		Timeout:       90 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	release, err := downloadAgentRelease(client, relay, order)
+	var release string
+	if order.Revision == "github:latest" {
+		release, err = downloadGitHubAgentRelease(client)
+	} else {
+		release, err = downloadAgentRelease(client, relay, order)
+	}
 	if err != nil {
 		return err
 	}

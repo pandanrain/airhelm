@@ -30,9 +30,10 @@ type AssetStore interface {
 
 // Config 定义 agentserver 的外部依赖与目录配置
 type Config struct {
-	DataDir    string
-	BinDir     string
-	AssetStore AssetStore
+	DataDir           string
+	BinDir            string
+	AssetStore        AssetStore
+	AllowGitHubUpdate bool
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

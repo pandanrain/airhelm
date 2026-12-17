@@ -235,7 +235,10 @@ func RegisterAntigravitySession(convID, title, workspacePath string, t time.Time
 	}
 
 	timeStr := t.UTC().Format("2006-01-02 15:04:05.999999+00:00")
-	projectID := ResolveAntigravityProjectID(workspacePath)
+	projectID := ResolveAntigravityProjectIDBySessionID(convID)
+	if projectID == "" {
+		projectID = ResolveAntigravityProjectID(workspacePath)
+	}
 
 	// 初始化官方 brain 目录骨架结构
 	brainDir := filepath.Join(home, ".gemini", "antigravity", "brain", convID)

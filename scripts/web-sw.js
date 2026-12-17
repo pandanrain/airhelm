@@ -174,7 +174,7 @@ self.addEventListener('notificationclick', (event) => {
       for (const client of clientList) {
         if (client.url && new URL(client.url).origin === self.location.origin) {
           try {
-            if ('navigate' in client && typeof client.navigate === 'function') {
+            if (client.url !== targetUrl && 'navigate' in client && typeof client.navigate === 'function') {
               await client.navigate(targetUrl)
             }
             if ('focus' in client && typeof client.focus === 'function') {

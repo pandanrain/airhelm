@@ -13,8 +13,8 @@
           </svg>
         </button>
 
-        <!-- 本地数据源插件入口 (仅当当前设备安装了 ~/.airhelm/plugins/ 插件时显示) -->
-        <div v-if="agentAuth.authenticated && sourcePlugins.length > 0" class="navbar-right">
+        <!-- 右侧操作区：数据源插件 + 通知提醒状态按钮 -->
+        <div v-if="agentAuth.authenticated" class="navbar-right">
           <button
             v-for="plugin in sourcePlugins.slice(0, 3)"
             :key="plugin.id"
@@ -35,6 +35,21 @@
           >
             <span class="nav-action-emoji">🔌</span>
             <span class="nav-badge is-source">{{ sourcePlugins.length }}</span>
+          </button>
+          <button
+            v-if="showAlertBell"
+            type="button"
+            class="btn-nav-action btn-nav-alerts"
+            :class="{ 'is-active': alertsBellActive }"
+            :title="alertsBellTitle"
+            :aria-label="alertsBellTitle"
+            @click="handleAlertBellClick"
+          >
+            <svg class="nav-bell-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
+              <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+            </svg>
+            <span v-if="alertsBellDotClass" class="nav-alert-dot" :class="alertsBellDotClass" aria-hidden="true"></span>
           </button>
         </div>
       </div>
@@ -701,6 +716,16 @@ import AgentPairCard from '@agent/components/common/AgentPairCard.vue'
 import TaskActionModals from '@agent/components/common/TaskActionModals.vue'
 import ChatInputBar, { type AttachedFile } from '@agent/components/detail/ChatInputBar.vue'
 import type { AgentTask } from '@agent/api/agent'
+import {
+  canUseBrowserNotifications,
+  ensureWebPushSubscription,
+  getNotificationPermission,
+  isIOSHomeScreenRequired,
+  setTaskAlertsEnabled,
+  taskAlertsEnabled,
+  webPushError,
+  webPushSubscribed
+} from '@agent/utils/notifications'
 
 const {
   agentAuth,
@@ -745,6 +770,48 @@ onActivated(() => {
   }
 })
 const showFilterSheet = ref(false)
+const showAlertBell = canUseBrowserNotifications() || isIOSHomeScreenRequired()
+const alertsBellActive = computed(() => canUseBrowserNotifications() && taskAlertsEnabled.value && getNotificationPermission() === 'granted' && webPushSubscribed.value)
+const alertsBellDotClass = computed(() => {
+  if (alertsBellActive.value) return 'is-ok'
+  if (taskAlertsEnabled.value && getNotificationPermission() === 'granted' && !webPushSubscribed.value) return 'is-warn'
+  return ''
+})
+const alertsBellTitle = computed(() => {
+  if (isIOSHomeScreenRequired()) return 'Add to Home Screen in Safari to enable Web Push alerts'
+  if (getNotificationPermission() === 'denied') return 'Notifications blocked in browser settings'
+  if (alertsBellActive.value) return 'Web Push alerts active (click to manage or test)'
+  if (taskAlertsEnabled.value && getNotificationPermission() === 'granted') return 'Web Push not subscribed yet (click to retry)'
+  return 'Enable Web Push task & approval alerts'
+})
+async function handleAlertBellClick() {
+  if (isIOSHomeScreenRequired() || getNotificationPermission() === 'denied' || alertsBellActive.value) {
+    showDevicesSheet.value = true
+    return
+  }
+  if (taskAlertsEnabled.value && getNotificationPermission() === 'granted' && !webPushSubscribed.value) {
+    const ok = await ensureWebPushSubscription()
+    if (ok) {
+      toast.success('Web Push alerts connected')
+    } else {
+      toast.warning(webPushError.value || 'Web Push failed to subscribe')
+      showDevicesSheet.value = true
+    }
+    return
+  }
+  const res = await setTaskAlertsEnabled(true)
+  if (res.ok && res.webPush) {
+    toast.success('Web Push alerts enabled')
+  } else if (res.ok) {
+    toast.warning(webPushError.value || 'Browser alerts enabled, Web Push inactive')
+    showDevicesSheet.value = true
+  } else if (res.permission === 'denied') {
+    toast.warning('Notifications blocked in browser settings')
+    showDevicesSheet.value = true
+  } else {
+    showDevicesSheet.value = true
+  }
+}
 const actionSheetTask = ref<AgentTask | null>(null)
 const modalTargetTask = ref<AgentTask | null>(null)
 const showHomeRenameModal = ref(false)

@@ -73,7 +73,8 @@ func (s *Server) dispatchNativeActionLocked(w http.ResponseWriter, deviceID stri
 	if task.ReasoningEffort != "" {
 		req.Payload["effort"] = task.ReasoningEffort
 	}
-	if proto.IsNativePromptAction(req.Action) && (task.Status == proto.StatusRunning || len(task.QueuedPrompts) > 0) && req.Action != "steer" {
+	isQueued := proto.IsNativePromptAction(req.Action) && (task.Status == proto.StatusRunning || len(task.QueuedPrompts) > 0) && req.Action != "steer"
+	if isQueued {
 		qID, _ := req.Payload["queueId"].(string)
 		if qID == "" {
 			qID = fmt.Sprintf("q-%d", time.Now().UnixNano())
@@ -94,6 +95,9 @@ func (s *Server) dispatchNativeActionLocked(w http.ResponseWriter, deviceID stri
 				Engine: task.Engine, Model: modelVal, Env: task.Env, Effort: effort, CreatedAt: time.Now(),
 			})
 		}
+	} else if proto.IsNativePromptAction(req.Action) && req.Action != "steer" {
+		task.Status = proto.StatusRunning
+		task.CurrentStage = "正在派发至原生引擎..."
 	}
 	cmd := &proto.ActionCommand{
 		ID: fmt.Sprintf("act-%d", time.Now().UnixNano()), TaskID: task.ID,

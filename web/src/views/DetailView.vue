@@ -12,6 +12,7 @@
         :show-action-menu="showActionMenu"
         :action-submitting="actionSubmitting"
         :has-running-child="hasRunningOrchChild"
+        :is-busy="isStatusEffectivelyRunning"
         @go-back="handleNavBack"
         @back="handleNavBack"
         @select-repo="showMountRepoModal = true"
@@ -183,7 +184,7 @@
         v-model="userPrompt"
         :task-id="task?.id"
         :repo-name="task?.repoName"
-        :is-task-running="nativeMirror ? nativeCanStop : isWorking"
+        :is-task-running="nativeMirror ? nativeCanStop : isStatusEffectivelyRunning"
         :action-submitting="actionSubmitting"
         :native-session="nativeMirror"
         :send-disabled="!nativeCanSend"
@@ -235,10 +236,10 @@
         </template>
 
         <template #top>
-          <div v-if="nativeMirror || task" class="detail-top-status-row">
-            <div v-if="nativeMirror" class="native-control-hint" role="status">
+          <div v-if="nativeMirror || actionReceipt || task" class="detail-top-status-row">
+            <div v-if="nativeMirror || actionReceipt" class="native-control-hint" role="status">
               <template v-if="actionReceipt">{{ actionReceipt.title }}<span v-if="actionReceipt.detail"> · {{ actionReceipt.detail }}</span></template>
-              <template v-else>
+              <template v-else-if="nativeMirror">
                 {{ nativeControlHint }}
               </template>
             </div>
@@ -276,6 +277,7 @@
         :diff-summary="modalDiffSummary"
         :mr-url="task?.mrUrl"
         :action-submitting="actionSubmitting"
+        :initial-tab="diffTab"
       />
       <EngineSelectorSheet
         v-if="showEngineSheet"
@@ -368,6 +370,7 @@ const {
   task,
   loading,
   isWorking,
+  isStatusEffectivelyRunning,
   pendingApproval,
   effectiveApprovalMode,
   approvalModeLabel,
@@ -406,6 +409,7 @@ const {
   selectEngine,
   selectModelForEngine,
   showDiffModal,
+  diffTab,
   modalDiffSummary,
   diffStats,
   openChangesModal,

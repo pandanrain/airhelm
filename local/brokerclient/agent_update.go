@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,25 +21,49 @@ import (
 	"github.com/pandanrain/airhelm/proto"
 )
 
+func isLoopbackHostname(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
 // EnableRemoteUpdates is configured by the daemon before starting its heartbeat loop.
 func (c *BrokerClient) EnableRemoteUpdates(update func(proto.AgentUpdateOrder) error) {
+	c.enableUpdates(update, false)
+}
+
+// EnableEmbeddedUpdates enables updates for the same-machine embedded relay on loopback HTTP.
+func (c *BrokerClient) EnableEmbeddedUpdates(update func(proto.AgentUpdateOrder) error) {
+	c.enableUpdates(update, true)
+}
+
+func (c *BrokerClient) enableUpdates(update func(proto.AgentUpdateOrder) error, allowLoopbackHTTP bool) {
 	endpoint, err := url.Parse(c.cfg.RemoteControl.ServerURL)
-	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" || endpoint.User != nil ||
+	if err != nil || endpoint.Host == "" || endpoint.User != nil ||
 		endpoint.RawQuery != "" || endpoint.Fragment != "" {
 		return
 	}
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
+	isHTTPS := endpoint.Scheme == "https"
+	isEmbeddedLoopback := allowLoopbackHTTP && endpoint.Scheme == "http" && isLoopbackHostname(endpoint.Hostname())
+	if !isHTTPS && !isEmbeddedLoopback {
 		return
 	}
 	var revision string
-	for _, setting := range info.Settings {
-		if setting.Key == "vcs.revision" {
-			revision = setting.Value
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, setting := range info.Settings {
+			if setting.Key == "vcs.revision" {
+				revision = setting.Value
+			}
 		}
 	}
 	if revision == "" {
-		return
+		if !isEmbeddedLoopback {
+			return
+		}
+		revision = proto.Version
 	}
 	c.agentRuntime = &proto.AgentRuntimeInfo{
 		Revision: revision, BootID: fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano()),

@@ -545,6 +545,97 @@ func TestParseAntigravityHubTrajectory_EnrichesOrchReport(t *testing.T) {
 	}
 }
 
+func TestInspectNativeSessionPrefersTranscriptOverStaleHub(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+
+	sid := "44444444-5555-6666-7777-888888888888"
+	logDir := filepath.Join(tmpHome, ".gemini", "antigravity", "brain", sid, ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Join([]string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T01:54:00Z","content":"第一轮问题"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-16T01:54:50Z","content":"第一轮回复"}`,
+		`{"step_index":2,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T13:12:04Z","content":"续聊问题"}`,
+		`{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-16T13:12:16Z","content":"续聊回复"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(logDir, "transcript.jsonl"), []byte(lines), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	origFetch := fetchAntigravityHubTrajectory
+	defer func() { fetchAntigravityHubTrajectory = origFetch }()
+
+	fetchAntigravityHubTrajectory = func(cascadeID string) (*hubclient.CascadeTrajectoryResponse, error) {
+		return &hubclient.CascadeTrajectoryResponse{
+			Status: "CASCADE_RUN_STATUS_IDLE",
+			Trajectory: hubclient.CascadeTrajectory{
+				CascadeID: sid,
+				Steps: []hubclient.CascadeStep{
+					{
+						Type:     "CORTEX_STEP_TYPE_USER_INPUT",
+						Status:   "CORTEX_STEP_STATUS_DONE",
+						Metadata: hubclient.CascadeStepMetadata{CreatedAt: "2026-12-16T01:54:00Z"},
+						UserInput: &hubclient.CascadeUserInput{
+							Items: []hubclient.CascadeUserInputItem{{Text: "第一轮问题"}},
+						},
+					},
+					{
+						Type:     "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+						Status:   "CORTEX_STEP_STATUS_DONE",
+						Metadata: hubclient.CascadeStepMetadata{CreatedAt: "2026-12-16T01:54:50Z"},
+						PlannerResponse: &hubclient.CascadePlannerResponse{
+							ModifiedResponse: "第一轮回复",
+						},
+					},
+				},
+			},
+		}, nil
+	}
+
+	history, status, _, err := InspectNativeSession("antigravity", sid)
+	if err != nil {
+		t.Fatalf("InspectNativeSession failed: %v", err)
+	}
+	if status != model.StatusFinished {
+		t.Fatalf("expected StatusFinished, got %s", status)
+	}
+	if len(history) != 4 || history[2].Content != "续聊问题" || history[3].Content != "续聊回复" {
+		t.Fatalf("expected newer transcript continuation turns to override stale Hub cache, got: %#v", history)
+	}
+}
+
+func TestMergeMissingAntigravitySessionsUpdatesStaleHubTimestamp(t *testing.T) {
+	oldTime := time.Date(2026, 12, 16, 1, 54, 50, 0, time.UTC)
+	newTime := time.Date(2026, 12, 16, 13, 12, 28, 0, time.UTC)
+
+	hubTask := &model.Task{
+		ID:              "agy:shared",
+		NativeSessionID: "shared",
+		Title:           "Hub title",
+		Status:          model.StatusFinished,
+		UpdatedAt:       oldTime,
+	}
+	sqliteNewer := &model.Task{
+		ID:              "agy:shared",
+		NativeSessionID: "shared",
+		RepoName:        "airhelm",
+		RepoPath:        "/tmp/airhelm",
+		Status:          model.StatusFinished,
+		UpdatedAt:       newTime,
+	}
+	seen := map[string]*model.Task{"shared": hubTask}
+	mergeMissingAntigravitySessions(seen, []*model.Task{sqliteNewer})
+
+	if seen["shared"] != hubTask {
+		t.Fatalf("expected hubTask pointer identity to be preserved")
+	}
+	if !hubTask.UpdatedAt.Equal(newTime) || hubTask.RepoName != "airhelm" {
+		t.Fatalf("expected newer SQLite timestamp and repo to update stale Hub entry, got updatedAt=%v repo=%q", hubTask.UpdatedAt, hubTask.RepoName)
+	}
+}
+
 func min(a, b int) int {
 	if a < b {
 		return a

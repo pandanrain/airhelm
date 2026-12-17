@@ -717,7 +717,7 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 		args = append(args, "-p", promptMsg, "--output-format", "stream-json")
 		if readOnly {
 			args = append(args, "--mode", "plan")
-		} else if !nativeContinuation {
+		} else {
 			args = append(args, "--dangerously-skip-permissions")
 			if approvalMode == ApprovalModeAsk {
 				if settingsPath, cleanup, hookErr := PrepareHookSettingsFile(task.ID, "antigravity"); hookErr == nil && settingsPath != "" {
@@ -857,14 +857,19 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 
 	transcript := newStreamTranscriptWithEngine(executionID, engine, instance.StartTime)
 	if !disableSessionCapture {
+		syncedSID := task.NativeSessionID
 		transcript.onSessionID = func(eng, sid string) {
+			if sid == "" || sid == syncedSID {
+				return
+			}
+			syncedSID = sid
 			log.Printf("🔗 捕捉到模型底层会话 (%s: %s)，正在反向同步至原生宿主元数据...", eng, sid)
 			_ = store.GetStore().UpdateTask(task.ID, func(t *model.Task) {
 				t.NativeSessionID = sid
 			})
-			workPath := task.WorktreePath
+			workPath := task.RepoPath
 			if workPath == "" {
-				workPath = task.RepoPath
+				workPath = task.WorktreePath
 			}
 			_ = discovery.RegisterNativeSession(eng, sid, task.Title, workPath, time.Now())
 		}
@@ -965,6 +970,9 @@ func (m *ExecutorManager) finalizeExecution(task *model.Task, instance *ProcessI
 			t.Status = model.StatusFailed
 			t.ErrorMessage = waitErr.Error()
 			t.CurrentStage = "❌ 执行异常退出: " + waitErr.Error()
+		} else if len(t.QueuedPrompts) > 0 {
+			t.Status = model.StatusRunning
+			t.CurrentStage = fmt.Sprintf("🤖 本轮已完成，正在自动推进下一条排队指令 (剩余 %d 条)...", len(t.QueuedPrompts))
 		} else {
 			if t.Status != model.StatusMRCreated {
 				t.Status = model.StatusFinished

@@ -376,6 +376,13 @@ func parseAntigravityModels(output string) []EngineModelOption {
 }
 
 func probeCodexModels(client *codexclient.Client, socket string) ([]EngineModelOption, string) {
+	// Avoid spawning ephemeral `codex app-server` subprocesses every TTL cycle when
+	// no live Codex client/socket exists and `~/.codex/models_cache.json` already has models.
+	if (client == nil || !client.IsAlive()) && socket == "" && !codexclient.HasAliveClient() {
+		if cached, source := readCodexModelsCache(); len(cached) > 0 {
+			return cached, source
+		}
+	}
 	if models := fetchCodexModelsRPC(client, socket); len(models) > 0 {
 		return models, "codex_app_server"
 	}

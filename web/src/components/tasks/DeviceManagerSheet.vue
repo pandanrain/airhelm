@@ -104,22 +104,41 @@
           </div>
         </div>
 
-        <div v-if="alertsSupported" class="authorized-sessions-section">
+        <div v-if="alertsSupported || iosHomeScreenRequired" class="authorized-sessions-section">
           <div class="session-peer-row">
             <div class="session-peer-info">
               <div class="session-peer-title">Task Completion Alerts</div>
               <div class="session-peer-meta">
                 {{ alertsStatusText }}
               </div>
+              <div v-if="alertsEffectiveOn && !webPushSubscribed && webPushError" class="session-peer-meta" style="color: #dc2626; margin-top: 2px;">
+                {{ webPushError }}
+              </div>
             </div>
-            <button
-              type="button"
-              class="device-manager-action"
-              :class="{ 'is-primary': alertsEffectiveOn }"
-              @click="toggleAlerts"
-            >
-              {{ alertsEffectiveOn ? 'On' : 'Enable' }}
-            </button>
+            <div v-if="alertsSupported" class="device-manager-header-actions">
+              <button
+                v-if="alertsEffectiveOn && webPushSubscribed"
+                type="button"
+                class="device-manager-action"
+                :disabled="testingPush"
+                @click="sendTestPush"
+              >{{ testingPush ? 'Sending...' : 'Test' }}</button>
+              <button
+                v-else-if="alertsEffectiveOn && !webPushSubscribed"
+                type="button"
+                class="device-manager-action"
+                :disabled="retryingPush"
+                @click="retryWebPush"
+              >{{ retryingPush ? 'Retrying...' : 'Retry Push' }}</button>
+              <button
+                type="button"
+                class="device-manager-action"
+                :class="{ 'is-primary': alertsEffectiveOn }"
+                @click="toggleAlerts"
+              >
+                {{ alertsEffectiveOn ? 'On' : 'Enable' }}
+              </button>
+            </div>
           </div>
         </div>
 
@@ -162,6 +181,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   getAgentPairSessions,
   getAgentUpdateStatus,
+  postWebPushTest,
   requestAgentUpdate,
   revokeAgentPair,
   startAgentPairSync,
@@ -174,9 +194,13 @@ import { deviceDisplayName, useAgentAuthStore } from '@agent/stores/agentAuth'
 import { toast } from '@agent/utils/toast'
 import {
   canUseBrowserNotifications,
+  ensureWebPushSubscription,
   getNotificationPermission,
+  isIOSHomeScreenRequired,
   setTaskAlertsEnabled,
-  taskAlertsEnabled
+  taskAlertsEnabled,
+  webPushError,
+  webPushSubscribed
 } from '@agent/utils/notifications'
 
 const emit = defineEmits<{
@@ -206,20 +230,60 @@ const sessionsLoading = ref(false)
 const nowSec = ref(Math.floor(Date.now() / 1000))
 let syncClock: number | null = null
 const alertsSupported = canUseBrowserNotifications()
+const iosHomeScreenRequired = isIOSHomeScreenRequired()
 const alertPermission = ref(getNotificationPermission())
+const testingPush = ref(false)
+const retryingPush = ref(false)
 const alertsEffectiveOn = computed(() => alertsSupported && taskAlertsEnabled.value && alertPermission.value === 'granted')
 const alertsStatusText = computed(() => {
+  if (iosHomeScreenRequired) return 'In Safari, tap Share → Add to Home Screen, then open the installed app to enable Web Push alerts'
   if (!alertsSupported) return 'Not supported in this browser'
   if (alertPermission.value === 'denied') return 'Blocked in browser site settings'
-  if (alertsEffectiveOn.value) return 'Notify when background tasks finish or fail'
-  return 'Notify on task completion while tab is in background'
+  if (alertsEffectiveOn.value) {
+    return webPushSubscribed.value
+      ? 'Web Push active for background task & approval alerts'
+      : 'Browser alerts active when tab is in background (Web Push inactive)'
+  }
+  return 'Notify on task completion & approvals while tab is in background'
 })
+async function retryWebPush() {
+  if (retryingPush.value) return
+  retryingPush.value = true
+  try {
+    const ok = await ensureWebPushSubscription()
+    if (ok) {
+      toast.success('Web Push subscribed and active')
+    } else {
+      toast.warning(webPushError.value || 'Web Push subscription failed — try refreshing')
+    }
+  } finally {
+    retryingPush.value = false
+  }
+}
+async function sendTestPush() {
+  if (testingPush.value) return
+  testingPush.value = true
+  try {
+    const res = await postWebPushTest()
+    toast.success(`Test push sent (${res.sent}/${res.total})`)
+  } catch (err: any) {
+    toast.error(err?.message || 'Failed to send test push')
+  } finally {
+    testingPush.value = false
+  }
+}
 async function toggleAlerts() {
   const next = !alertsEffectiveOn.value
   const res = await setTaskAlertsEnabled(next)
   alertPermission.value = res.permission
   if (res.ok) {
-    toast.success(next ? 'Completion alerts enabled' : 'Completion alerts disabled')
+    if (!next) {
+      toast.success('Completion alerts disabled')
+    } else if (res.webPush) {
+      toast.success('Web Push alerts enabled')
+    } else {
+      toast.warning(webPushError.value || 'Browser alerts enabled, but background Web Push did not subscribe yet')
+    }
   } else if (res.permission === 'denied') {
     toast.warning('Notifications blocked by browser settings')
   } else if (res.permission === 'unsupported') {
@@ -255,6 +319,9 @@ const updateMessage = computed(() => {
 onMounted(() => {
   heading.value?.focus()
   alertPermission.value = getNotificationPermission()
+  if (alertsEffectiveOn.value && !webPushSubscribed.value) {
+    void ensureWebPushSubscription()
+  }
   void loadPeerSessions()
 })
 
@@ -301,7 +368,11 @@ watch(editor, (item, _, onCleanup) => {
       const result = await getAgentUpdateStatus(targetDeviceId)
       if (!closed && !saving.value) {
         if (!updateStatus.value) error.value = ''
+        const prevStatus = updateStatus.value?.status
         updateStatus.value = result
+        if (result.status === 'succeeded' && prevStatus !== 'succeeded') {
+          void agentAuth.ensureSession(true)
+        }
       }
     } catch (err) {
       if (!closed && !updateStatus.value) error.value = err instanceof Error ? err.message : 'Failed to load device build'

@@ -548,6 +548,47 @@ export const getAgentDoctor = (deviceId: string): Promise<AgentDoctorResponse> =
 export const postRefreshAgentDoctor = (deviceId: string): Promise<{ message: string; actionId: string; refreshed: boolean }> =>
   agentApi.post('/agent/doctor/refresh', undefined, { params: { deviceId } })
 
+const doctorReportMemoryCache = new Map<string, AgentDoctorResponse>()
+
+function doctorReportCacheKey(sessionId: string, deviceId: string): string {
+  return `airhelm_doctor_cache_${sessionId}_${deviceId}`
+}
+
+export function readCachedAgentDoctor(sessionId: string, deviceId: string): AgentDoctorResponse | null {
+  if (!sessionId || !deviceId) return null
+  const key = doctorReportCacheKey(sessionId, deviceId)
+  const mem = doctorReportMemoryCache.get(key)
+  if (mem?.report) return mem
+  try {
+    const raw = sessionStorage.getItem(key)
+    if (raw) {
+      const parsed = JSON.parse(raw) as AgentDoctorResponse
+      if (parsed?.report) {
+        doctorReportMemoryCache.set(key, parsed)
+        return parsed
+      }
+    }
+  } catch {}
+  return null
+}
+
+export function writeCachedAgentDoctor(sessionId: string, deviceId: string, res: AgentDoctorResponse | null | undefined) {
+  if (!sessionId || !deviceId || !res?.report) return
+  const key = doctorReportCacheKey(sessionId, deviceId)
+  doctorReportMemoryCache.set(key, res)
+  try {
+    sessionStorage.setItem(key, JSON.stringify(res))
+  } catch {}
+}
+
+export async function prefetchAgentDoctor(sessionId: string, deviceId: string): Promise<void> {
+  if (!sessionId || !deviceId || readCachedAgentDoctor(sessionId, deviceId)) return
+  try {
+    const res = await getAgentDoctor(deviceId)
+    writeCachedAgentDoctor(sessionId, deviceId, res)
+  } catch {}
+}
+
 export interface WebPushVapidKeyResponse {
   enabled: boolean
   publicKey: string

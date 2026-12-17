@@ -47,7 +47,7 @@
           :class="{ 'is-active': activeView === 'cards' }"
           @click="activeView = 'cards'"
         >
-          <span>📋 结构化报告 (6项)</span>
+          <span>📋 结构化报告 ({{ report.categories?.length || 5 }}项)</span>
         </button>
         <button
           type="button"
@@ -106,7 +106,7 @@
         </div>
 
         <!-- 3. 在线且有体检结果 -->
-        <div v-else-if="report">
+        <div v-else-if="report" class="doctor-report-stack">
           <!-- 总体健康状态总览卡片 -->
           <div
             class="doctor-summary-banner"
@@ -193,7 +193,10 @@
             <pre class="doctor-terminal-box"><code>{{ report.rawOutput }}</code></pre>
           </div>
         </div>
-        <div v-else class="doctor-loading-state">暂无体检结果，可点击刷新重试。</div>
+        <div v-else class="doctor-loading-state">
+          <div>暂无体检结果，可点击刷新重试。</div>
+          <button v-if="isOnline" type="button" class="btn-footer-refresh" @click="handleRefresh">立即体检</button>
+        </div>
       </div>
 
       <!-- 底部控制栏 -->
@@ -219,7 +222,15 @@
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
-import { getAgentDoctor, postRefreshAgentDoctor, type DoctorReport, type AgentDoctorResponse, type PairedDeviceInfo } from '@agent/api/agent'
+import {
+  getAgentDoctor,
+  postRefreshAgentDoctor,
+  readCachedAgentDoctor,
+  writeCachedAgentDoctor,
+  type DoctorReport,
+  type AgentDoctorResponse,
+  type PairedDeviceInfo
+} from '@agent/api/agent'
 import { deviceDisplayName, useAgentAuthStore } from '@agent/stores/agentAuth'
 
 const props = defineProps<{
@@ -291,10 +302,21 @@ const copyText = async (text: string, key: string) => {
   }
 }
 
-const fetchDoctorReport = async (deviceId: string, requestId: number) => {
+const fetchDoctorReport = async (deviceId: string, requestId: number, retryMissing = true) => {
   try {
-    const res = await getAgentDoctor(deviceId)
-    if (requestId === doctorRequestId) doctorData.value = res
+    for (let attempt = 0; attempt < (retryMissing ? 4 : 1); attempt++) {
+      const res = await getAgentDoctor(deviceId)
+      if (requestId !== doctorRequestId) return
+      if (res?.report || !res?.isOnline || !retryMissing || attempt === 3) {
+        if (res?.report || !doctorData.value?.report) {
+          doctorData.value = res
+        }
+        writeCachedAgentDoctor(agentAuth.sessionId, deviceId, res)
+        return
+      }
+      await new Promise(resolve => setTimeout(resolve, 600))
+      if (requestId !== doctorRequestId || !props.visible) return
+    }
   } catch (err) {
     console.error('Failed to fetch doctor report', err)
   } finally {
@@ -309,24 +331,60 @@ const handleRefresh = async () => {
   const deviceId = props.device?.deviceId
   if (!deviceId || !isOnline.value) return
   const requestId = ++doctorRequestId
+  const prevTimestamp = report.value?.timestamp || 0
   refreshing.value = true
   try {
     await postRefreshAgentDoctor(deviceId)
-    await new Promise(resolve => setTimeout(resolve, 600))
-  } catch {}
-  if (requestId !== doctorRequestId) return
-  await fetchDoctorReport(deviceId, requestId)
+    for (let attempt = 0; attempt < 6; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 350))
+      if (requestId !== doctorRequestId) return
+      const res = await getAgentDoctor(deviceId)
+      if (requestId !== doctorRequestId) return
+      if (res?.report) {
+        doctorData.value = res
+        writeCachedAgentDoctor(agentAuth.sessionId, deviceId, res)
+        if ((res.report.timestamp || 0) !== prevTimestamp) {
+          break
+        }
+      }
+    }
+  } catch (err) {
+    console.error('Failed to refresh doctor report', err)
+  } finally {
+    if (requestId === doctorRequestId) {
+      refreshing.value = false
+      loading.value = false
+    }
+  }
   if (requestId === doctorRequestId) emit('refreshed')
 }
 
 watch(
   [() => props.visible, () => props.device?.deviceId, isOnline, () => agentAuth.sessionId],
-  ([visible, deviceId, online, sessionId]) => {
+  ([visible, deviceId, online, sessionId], prev) => {
+    const [prevVisible, prevDeviceId, prevOnline, prevSessionId] = prev || []
+    const sameTarget = visible && prevVisible && deviceId === prevDeviceId && online === prevOnline && sessionId === prevSessionId
+    if (sameTarget) return
+
     const requestId = ++doctorRequestId
-    doctorData.value = null
     refreshing.value = false
-    loading.value = Boolean(visible && deviceId && online && sessionId)
-    if (visible && deviceId && online && sessionId) void fetchDoctorReport(deviceId, requestId)
+    if (!visible || !deviceId || !online || !sessionId) {
+      loading.value = false
+      if (!online || deviceId !== prevDeviceId || sessionId !== prevSessionId) {
+        doctorData.value = null
+      }
+      return
+    }
+
+    const cached = readCachedAgentDoctor(sessionId, deviceId)
+    if (cached?.report) {
+      doctorData.value = cached
+      loading.value = false
+    } else {
+      doctorData.value = null
+      loading.value = true
+    }
+    void fetchDoctorReport(deviceId, requestId)
   },
   { immediate: true }
 )
@@ -338,24 +396,28 @@ watch(
   inset: 0;
   background: rgba(15, 23, 42, 0.45);
   backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
   z-index: 1200;
   display: flex;
   justify-content: center;
   align-items: flex-end;
-  animation: fadeIn 0.18s ease-out;
 }
 
 .doctor-drawer-card {
   width: 100%;
   max-width: 760px;
   max-height: 86vh;
+  max-height: 86dvh;
   background: var(--agent-surface, #ffffff);
+  border: 1px solid var(--agent-border, #e2e8f0);
+  border-bottom: none;
   border-radius: 18px 18px 0 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
   box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.18);
-  animation: slideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform;
+  animation: slideUp 0.18s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .drawer-drag-pill {
@@ -364,6 +426,7 @@ watch(
   border-radius: 2px;
   background: var(--agent-border-strong, #cbd5e1);
   margin: 8px auto 2px;
+  flex-shrink: 0;
 }
 
 /* 顶部标题栏 */
@@ -371,6 +434,7 @@ watch(
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   padding: 12px 18px;
   border-bottom: 1px solid var(--agent-border, #f1f5f9);
   flex-shrink: 0;
@@ -380,6 +444,8 @@ watch(
   display: flex;
   align-items: center;
   gap: 12px;
+  min-width: 0;
+  flex: 1;
 }
 
 .doctor-icon-box {
@@ -392,24 +458,29 @@ watch(
   align-items: center;
   justify-content: center;
   font-size: 18px;
+  flex-shrink: 0;
 }
 
 .doctor-titles {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
+  flex: 1;
 }
 
 .doctor-title-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
 }
 
 .doctor-title {
   font-size: 15px;
   font-weight: 700;
   color: var(--agent-text, #0f172a);
+  white-space: nowrap;
 }
 
 .doctor-badge-cmd {
@@ -419,6 +490,8 @@ watch(
   background: var(--agent-soft, #f1f5f9);
   color: var(--agent-text-secondary, #475569);
   font-family: ui-monospace, monospace;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .doctor-sub-row {
@@ -459,6 +532,7 @@ watch(
   height: 6px;
   border-radius: 50%;
   background: #9ca3af;
+  flex-shrink: 0;
 }
 
 .host-pill.is-online .dot {
@@ -482,6 +556,7 @@ watch(
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .btn-doctor-refresh {
@@ -571,14 +646,22 @@ watch(
 
 .doctor-view-tab.is-active {
   color: var(--agent-blue-text, #2563eb);
-  border-bottom-color: #2563eb;
+  border-bottom-color: currentColor;
 }
 
 /* 主体滚动区 */
 .doctor-body {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   padding: 14px 18px 30px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.doctor-report-stack {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -655,6 +738,7 @@ watch(
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   background: var(--agent-canvas, #f8fafc);
   border: 1px solid var(--agent-border, #e2e8f0);
   border-radius: 6px;
@@ -666,6 +750,9 @@ watch(
   color: var(--agent-text, #0f172a);
   font-weight: 600;
   font-family: ui-monospace, monospace;
+  min-width: 0;
+  overflow-x: auto;
+  white-space: nowrap;
 }
 
 .btn-copy-cmd {
@@ -676,6 +763,8 @@ watch(
   color: var(--agent-blue-text, #2563eb);
   border-radius: 4px;
   cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .btn-copy-cmd:hover {
@@ -809,10 +898,10 @@ watch(
 
 .check-item-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
-  padding: 7px 0;
+  padding: 8px 0;
   border-bottom: 1px dashed var(--agent-border, #f1f5f9);
 }
 
@@ -831,6 +920,11 @@ watch(
 .item-status-icon {
   font-size: 12px;
   line-height: 1.5;
+  flex-shrink: 0;
+}
+
+.item-right {
+  flex-shrink: 0;
 }
 
 .item-status-ok .item-status-icon {
@@ -863,8 +957,10 @@ watch(
 .item-msg {
   font-size: 11px;
   color: var(--agent-text-muted, #64748b);
-  word-break: break-all;
-  margin-top: 1px;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  margin-top: 2px;
+  line-height: 1.45;
 }
 
 .btn-item-action {
@@ -968,8 +1064,8 @@ watch(
   background: #0f172a;
   overflow-x: auto;
   white-space: pre-wrap;
-  word-break: break-all;
-  max-height: 480px;
+  overflow-wrap: anywhere;
+  word-break: normal;
 }
 
 /* 底部操作 */
@@ -1084,8 +1180,20 @@ watch(
     padding: 0;
     border-radius: 8px;
   }
+  .doctor-view-tab {
+    padding: 8px 10px;
+    font-size: 12px;
+  }
   .doctor-body {
     padding: 12px 14px 28px;
+  }
+  .check-item-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .item-right {
+    padding-left: 20px;
   }
   .footer-left-tip {
     display: none;

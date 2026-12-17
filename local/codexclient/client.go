@@ -338,6 +338,18 @@ func (c *Client) IsShared() bool {
 	return c != nil && c.shared
 }
 
+// HasAliveClient reports whether a Codex AppServer client or shared socket is already
+// active without spawning a new background app-server process.
+func HasAliveClient() bool {
+	if DetectSharedSocket() != "" {
+		return true
+	}
+	clientMu.RLock()
+	alive := defaultClient != nil && defaultClient.IsAlive()
+	clientMu.RUnlock()
+	return alive
+}
+
 // GetActiveClient 获取或创建全局单例 Client (优先复用共享宿主 socket，不存在时回退本地 app-server --stdio)
 func GetActiveClient() (*Client, error) {
 	sharedSock := DetectSharedSocket()

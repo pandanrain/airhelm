@@ -33,7 +33,7 @@ import (
 )
 
 const (
-	defaultVAPIDSubject = "mailto:airhelm@localhost"
+	defaultVAPIDSubject = "mailto:push@airhelm.dev"
 	webPushRecordSize   = 4096
 	webPushHTTPTimeout  = 10 * time.Second
 )
@@ -131,8 +131,15 @@ func (m *webPushManager) loadOrCreateVAPIDKeys() error {
 					m.privKey = priv
 					m.pubKeyRaw = pub
 					m.pubKeyB64 = base64.RawURLEncoding.EncodeToString(pub)
-					if kp.Subject != "" && strings.TrimSpace(os.Getenv("AIRHELM_VAPID_SUBJECT")) == "" {
-						m.subject = kp.Subject
+					if isUsableVAPIDSubject(kp.Subject) {
+						if strings.TrimSpace(os.Getenv("AIRHELM_VAPID_SUBJECT")) == "" {
+							m.subject = kp.Subject
+						}
+					} else if strings.TrimSpace(os.Getenv("AIRHELM_VAPID_SUBJECT")) == "" {
+						kp.Subject = m.subject
+						if encoded, mErr := json.Marshal(kp); mErr == nil {
+							_, _ = m.db.Exec(`UPDATE webpush_meta SET value = ?, updated_at = ? WHERE key = 'vapid_keys'`, string(encoded), time.Now().Unix())
+						}
 					}
 					return nil
 				}
@@ -521,15 +528,31 @@ func (m *webPushManager) Send(ctx context.Context, sub webPushSubscription, payl
 		return false, err
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	errBodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
 		return true, fmt.Errorf("push subscription expired (HTTP %d)", resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		detail := strings.TrimSpace(string(errBodyBytes))
+		if detail != "" {
+			return false, fmt.Errorf("push service returned HTTP %d: %s", resp.StatusCode, detail)
+		}
 		return false, fmt.Errorf("push service returned HTTP %d", resp.StatusCode)
 	}
 	return false, nil
+}
+
+func isUsableVAPIDSubject(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasSuffix(lower, "@localhost") || strings.HasPrefix(lower, "https://localhost") || strings.HasPrefix(lower, "http://localhost") {
+		return false
+	}
+	return strings.HasPrefix(lower, "mailto:") || strings.HasPrefix(lower, "https://")
 }
 
 // ============================================================================
@@ -712,7 +735,7 @@ func buildTaskWebPushEvent(deviceID string, prev, next *proto.Task, wasOnline bo
 				RequireInteraction: true,
 			},
 		}, true
-	case proto.StatusFinished, proto.StatusResolved:
+	case proto.StatusFinished, proto.StatusResolved, "COMPLETED":
 		if !isActivePrev {
 			return webPushEvent{}, false
 		}
@@ -760,6 +783,8 @@ func (s *Server) dispatchWebPushEvents(events []webPushEvent) {
 
 	safego.Go(func() {
 		for _, ev := range events {
+			delivered := 0
+			matched := 0
 			for _, sub := range subs {
 				sess := s.pairing.GetSessionSnapshot(sub.SessionID)
 				if sess == nil || !slices.Contains(sess.DeviceIDs, ev.DeviceID) {
@@ -770,6 +795,7 @@ func (s *Server) dispatchWebPushEvents(events []webPushEvent) {
 						continue
 					}
 				}
+				matched++
 				ctx, cancel := context.WithTimeout(context.Background(), webPushHTTPTimeout)
 				expired, err := s.webpush.Send(ctx, sub, ev.Payload, ev.Urgency)
 				cancel()
@@ -777,7 +803,12 @@ func (s *Server) dispatchWebPushEvents(events []webPushEvent) {
 					_ = s.webpush.DeleteSubscription("", sub.Endpoint)
 				} else if err != nil {
 					log.Printf("[WebPush] 推送失败 (session=%s, task=%s): %v", sub.SessionID, ev.Payload.TaskID, err)
+				} else {
+					delivered++
 				}
+			}
+			if matched > 0 {
+				log.Printf("🔔 [WebPush] 已向 %d/%d 个订阅端推送: %s (%s)", delivered, matched, ev.Payload.Kind, ev.Payload.TaskID)
 			}
 		}
 	})

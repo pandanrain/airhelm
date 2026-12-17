@@ -4,7 +4,7 @@ import { toast } from '@agent/utils/toast'
 import { getAgentTasks, getAgentTaskDetail, postAgentTaskAction, deleteAgentTask, uploadAgentAsset, getStoredAgentSessionToken, type EngineInfo, type AgentTask, type QueuedPromptItem } from '@agent/api/agent'
 import { useAgentAuthStore } from '@agent/stores/agentAuth'
 import { syncSessionPrefsPatch } from '@agent/utils/sessionPrefs'
-import { isTerminalTaskStatus, notifyTaskFinished } from '@agent/utils/notifications'
+import { isTerminalTaskStatus, notifyTaskFinished, syncWebPushSubscriptionIfEnabled } from '@agent/utils/notifications'
 import { agentDeviceStorageKey, patchTaskSummaryInCache, removeTaskFromCache } from '@agent/utils/tasksCache'
 import { markTaskAsRead } from '@agent/composables/useAgentTasksPage'
 import {
@@ -127,7 +127,34 @@ function writeDetailCacheNow(targetTask: AgentTask) {
     const val = JSON.stringify(snapshot)
     const cacheKey = getDetailCacheKey(targetTask.id, deviceId)
     sessionStorage.setItem(cacheKey, val)
-    try { localStorage.removeItem(cacheKey) } catch {}
+    // Also store a compact history snapshot in localStorage so reopening PWA renders immediately without 5s skeleton.
+    try {
+      const compactSnapshot: any = {
+        ...snapshot,
+        diffSummary: snapshot.diffSummary && snapshot.diffSummary.length > 16384 ? '' : snapshot.diffSummary,
+        chatHistory: targetTask.chatHistory ? targetTask.chatHistory.slice(-20) : []
+      }
+      localStorage.setItem(cacheKey, JSON.stringify(compactSnapshot))
+      const prefix = `airhelm_detail_cache_`
+      const detailKeys: Array<{ key: string; ts: number }> = []
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i)
+        if (!k || !k.includes(prefix)) continue
+        try {
+          const parsed = JSON.parse(localStorage.getItem(k) || '{}')
+          const ts = new Date(parsed.updatedAt || parsed.lastMessageAt || parsed.createdAt || 0).getTime()
+          detailKeys.push({ key: k, ts: Number.isFinite(ts) ? ts : 0 })
+        } catch {
+          detailKeys.push({ key: k, ts: 0 })
+        }
+      }
+      if (detailKeys.length > 15) {
+        detailKeys.sort((a, b) => a.ts - b.ts)
+        for (let i = 0; i < detailKeys.length - 15; i++) {
+          localStorage.removeItem(detailKeys[i].key)
+        }
+      }
+    } catch {}
     syncDetailToTasksCache(targetTask)
   } catch {}
 }
@@ -289,11 +316,37 @@ function countUserPromptMatches(messages: any[], promptText: string): number {
   return count
 }
 
+function applyOutgoingStatusGuard(incoming: AgentTask): AgentTask {
+  const upper = (incoming.status || '').toUpperCase()
+  if (!['FINISHED', 'COMPLETED', 'TESTING', 'RESOLVED', 'PAUSED', 'FAILED', 'CREATED'].includes(upper)) {
+    return incoming
+  }
+  const actStatus = (incoming.lastAction?.status || '').toLowerCase()
+  if (actStatus === 'failed' || actStatus === 'unknown') {
+    return incoming
+  }
+  if (['pause', 'reject_gate'].includes(incoming.actionPending || '')) {
+    return incoming
+  }
+  const hasQueued = Array.isArray(incoming.queuedPrompts) && incoming.queuedPrompts.length > 0
+  const hasPendingAction = ['prompt', 'correct', 'chat', 'resume', 'approve_gate', 'approve_readonly'].includes(incoming.actionPending || '') ||
+    Array.from(pendingNativePromptActions.values()).some(p => p.taskId === incoming.id)
+  const hasOptimistic = incoming.id === taskId.value && (
+    optimisticMessages.value.length > 0 ||
+    optimisticQueuedPrompts.value.length > 0 ||
+    actionSubmitting.value
+  )
+  if (hasQueued || hasPendingAction || hasOptimistic) {
+    return { ...incoming, status: 'RUNNING' }
+  }
+  return incoming
+}
+
 function acceptTaskSnapshot(incoming: AgentTask): boolean {
   if (incoming.id !== taskId.value) return false
   const current = task.value
   if (!current || current.id !== incoming.id) return true
-  if (current.syncRevision) return (incoming.syncRevision || 0) >= current.syncRevision
+  if (current.syncRevision && incoming.syncRevision) return incoming.syncRevision >= current.syncRevision
   return !current.currentVersion || !incoming.currentVersion || incoming.currentVersion >= current.currentVersion
 }
 
@@ -923,8 +976,9 @@ function connectTaskSSE() {
       taskSseConnected.value = true
       try {
         const prevStatus = (task.value?.status || '').toLowerCase()
-        const updatedTask = JSON.parse(e.data)
-        if (updatedTask && acceptTaskSnapshot(updatedTask)) {
+        const rawTask = JSON.parse(e.data)
+        if (rawTask && acceptTaskSnapshot(rawTask)) {
+          const updatedTask = applyOutgoingStatusGuard(rawTask)
           task.value = updatedTask
           const nextStatus = (updatedTask.status || '').toLowerCase()
           if (prevStatus === 'running' && isTerminalTaskStatus(updatedTask.status)) {
@@ -1046,10 +1100,12 @@ function syncOptimisticStateFromTask(serverTask: AgentTask, wasRunning = false) 
   }
 
   const lastHist = history.length > 0 ? history[history.length - 1] : null
+  const hasPendingAction = ['prompt', 'correct', 'chat', 'resume', 'approve_gate', 'approve_readonly'].includes(serverTask.actionPending || '') ||
+    Array.from(pendingNativePromptActions.values()).some(p => p.taskId === serverTask.id)
   const assistantHasAnswered = lastHist && lastHist.role === 'assistant' &&
     (Boolean(lastHist.content) || (Array.isArray(lastHist.parts) && lastHist.parts.length > 0) || serverTask.status !== 'RUNNING')
   const endedAfterRun = wasRunning && (serverTask.status || '').toUpperCase() !== 'RUNNING'
-  if (optimisticMessages.value.length === 0 &&
+  if (optimisticMessages.value.length === 0 && !hasPendingAction && serverQueued.length === 0 &&
     (assistantHasAnswered || endedAfterRun || (!actionSubmitting.value && (serverTask.status === 'FAILED' || serverTask.status === 'PAUSED' || serverTask.status === 'CANCELLED')))) {
     isAwaitingAssistant.value = false
   }
@@ -1406,10 +1462,11 @@ async function fetchTask() {
 
     if (found && found.id) {
       if (!acceptTaskSnapshot(found)) return
+      const guardedFound = applyOutgoingStatusGuard(found)
       const prevStatus = (task.value?.status || '').toUpperCase()
-      const statusChanged = prevStatus !== (found.status || '').toUpperCase()
-      task.value = found
-      saveDetailCache(found, isFirstDetailLoad.value || statusChanged)
+      const statusChanged = prevStatus !== (guardedFound.status || '').toUpperCase()
+      task.value = guardedFound
+      saveDetailCache(guardedFound, isFirstDetailLoad.value || statusChanged)
       fetchRetryCount.value = 0
       if (fetchRetryTimer) {
         clearTimeout(fetchRetryTimer)
@@ -1417,7 +1474,7 @@ async function fetchTask() {
       }
       lastSyncTime.value = new Date()
       isClientOnline.value = true
-      checkActionStatusFromTask(found)
+      checkActionStatusFromTask(guardedFound)
 
       // 实时同步当前会话为已读状态，确保返回列表时不误爆未读蓝点
       try {
@@ -1573,6 +1630,11 @@ async function handleSend(isUrgent = false) {
         return
       }
     }
+    const oversizedNative = detailFiles.value.find(f => f.size > 2 * 1024 * 1024)
+    if (oversizedNative) {
+      toast.warning(`附件 ${oversizedNative.name} 超过 2MB，请截取关键区域重新上传`)
+      return
+    }
 
     const savedText = userPrompt.value
     const savedFiles = [...detailFiles.value]
@@ -1722,7 +1784,11 @@ async function handleSend(isUrgent = false) {
   clearInputAfterSend()
 
   // 2. 0毫秒无感知乐观上屏：根据当前任务状态，区分是排队 (Queued 卡片) 还是立即首发/紧急插话 (常规对话气泡)
-  const isBusy = isTaskRunning.value || (displayQueuedPrompts.value && displayQueuedPrompts.value.length > 0)
+  const isBusy = isTaskRunning.value ||
+    (displayQueuedPrompts.value && displayQueuedPrompts.value.length > 0) ||
+    optimisticMessages.value.length > 0 ||
+    isAwaitingAssistant.value ||
+    actionSubmitting.value
   const shouldQueue = isBusy && !isUrgent
 
   const optId = `opt-${Date.now()}`
@@ -1768,6 +1834,11 @@ async function handleSend(isUrgent = false) {
 
   if (task.value) {
     task.value.isArchived = false
+    task.value.updatedAt = new Date().toISOString()
+    if (!shouldQueue) {
+      task.value.status = 'RUNNING'
+    }
+    syncDetailToTasksCache(task.value)
   }
 
   isUserScrolledUp.value = false
@@ -2470,6 +2541,7 @@ async function startDetailSync() {
     armHistorySyncTimeout()
   }
 
+  void syncWebPushSubscriptionIfEnabled()
   loadOrchChildrenFromCache()
   refreshOrchChildren(true)
   // 2. 异步网络刷新
@@ -2563,11 +2635,15 @@ watch([taskId, routeDeviceId], ([newId]) => {
       fetchRetryTimer = null
     }
     displayedMessageCount.value = 15
-    loadOrchChildrenFromCache()
+    void syncWebPushSubscriptionIfEnabled()
+  loadOrchChildrenFromCache()
     refreshOrchChildren(true)
     connectTaskSSE()
     mountTimestamp = Date.now()
     fetchTask().then(() => {
+      if (task.value?.id && !task.value.isExternalMirror && (task.value.worktreePath || task.value.repoPath)) {
+        sendTaskAction(task.value.id, 'refresh_diff').catch(() => {})
+      }
       scheduleAdaptivePoll()
     })
   }
@@ -2589,6 +2665,14 @@ const selectedModelsMap = computed<Record<string, string>>(() => {
 
   
 const isWorking = computed(() => task.value?.status === 'RUNNING')
+const isStatusEffectivelyRunning = computed(() => Boolean(
+  isWorking.value ||
+  isAwaitingAssistant.value ||
+  actionSubmitting.value ||
+  optimisticMessages.value.length > 0 ||
+  displayQueuedPrompts.value.length > 0 ||
+  (task.value?.actionPending && ['prompt', 'correct', 'chat', 'resume', 'approve_gate', 'approve_readonly'].includes(task.value.actionPending))
+))
 const pendingApproval = computed(() => task.value?.pendingApproval || null)
 const effectiveApprovalMode = computed<'auto' | 'ask' | 'read-only'>(() => {
   const m = (task.value?.approvalMode || '').toLowerCase()
@@ -2727,6 +2811,7 @@ async function doMountRepo(repoName: string) {
     task,
     loading,
     isWorking,
+    isStatusEffectivelyRunning,
     pendingApproval,
     effectiveApprovalMode,
     approvalModeLabel,
@@ -2770,6 +2855,7 @@ async function doMountRepo(repoName: string) {
     selectEngine,
     selectModelForEngine,
     showDiffModal,
+    diffTab,
     modalDiffSummary,
     diffStats,
     diffBlocks,

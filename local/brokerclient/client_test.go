@@ -805,6 +805,9 @@ func TestSendHeartbeatOnceOmitsDetailForIdleUnsubscribedTasksAndCompresses(t *te
 		RemoteControl: config.RemoteControlConfig{ServerURL: srv.URL},
 	})
 	client.lastDoctorCheck = time.Now() // skip slow doctor run in unit test
+	client.lastEngineScan = time.Now()
+	client.engineModelWarmup = true
+	client.cachedEngines = []config.EngineInfo{{Value: "codex"}}
 
 	if _, err := client.SendHeartbeatOnce(); err != nil {
 		t.Fatalf("SendHeartbeatOnce failed: %v", err)
@@ -909,6 +912,9 @@ func TestSendHeartbeatOnceSkipsUnchangedMetaUntilNeedMetaSync(t *testing.T) {
 		RemoteControl: config.RemoteControlConfig{ServerURL: srv.URL},
 	})
 	client.lastDoctorCheck = time.Now()
+	client.lastEngineScan = time.Now()
+	client.engineModelWarmup = true
+	client.cachedEngines = []config.EngineInfo{{Value: "codex"}}
 	client.cachedDoctor = &doctor.DoctorReport{OverallStatus: doctor.StatusOk}
 
 	if _, err := client.SendHeartbeatOnce(); err != nil {
@@ -932,5 +938,137 @@ func TestSendHeartbeatOnceSkipsUnchangedMetaUntilNeedMetaSync(t *testing.T) {
 	}
 	if reqs[2].DoctorReport == nil {
 		t.Fatalf("expected third heartbeat after needMetaSync=true to include DoctorReport")
+	}
+}
+
+func TestActionWakeupStreamSetsActiveTasksBeforeSync(t *testing.T) {
+	wakeSent := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/agent/actions/stream" {
+			http.NotFound(w, r)
+			return
+		}
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			http.Error(w, "no flusher", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "event: ready\ndata: {\"ok\":true}\n\n")
+		flusher.Flush()
+		fmt.Fprint(w, "event: wakeup\ndata: {\"reason\":\"action\",\"activeTasks\":[\"agy:sess-hydrate-1\"]}\n\n")
+		flusher.Flush()
+		close(wakeSent)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	client := NewBrokerClient(&config.AgentConfig{
+		WorkspaceRoot: t.TempDir(),
+		RemoteControl: config.RemoteControlConfig{
+			ServerURL:       srv.URL,
+			SyncIntervalSec: 60,
+		},
+	})
+
+	stopCh := make(chan struct{})
+	defer close(stopCh)
+	client.startActionWakeupStream(stopCh)
+
+	select {
+	case <-wakeSent:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for wakeup stream")
+	}
+	select {
+	case <-client.urgentSyncCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for urgentSyncCh")
+	}
+	if !client.GetActiveSubscribedTaskMap()["agy:sess-hydrate-1"] {
+		t.Fatalf("expected activeTasks from wakeup SSE to be registered before sync, got %+v", client.GetActiveSubscribedTaskMap())
+	}
+}
+
+func TestProjectNativeMetadataPreservesNewerLocalContinuation(t *testing.T) {
+	oldTime := time.Date(2026, 12, 16, 1, 54, 50, 0, time.UTC)
+	newTime := time.Date(2026, 12, 16, 13, 12, 28, 0, time.UTC)
+
+	client := NewBrokerClient(&config.AgentConfig{WorkspaceRoot: t.TempDir()})
+	snapshot := &model.Task{
+		ID:                 "agy:cont-1",
+		Engine:             "antigravity",
+		Status:             model.StatusFinished,
+		UpdatedAt:          oldTime,
+		NativeHistoryReady: true,
+		ChatHistory: []model.ChatMessage{
+			{ID: "u1", Role: "user", Content: "old q", CreatedAt: oldTime},
+			{ID: "a1", Role: "assistant", Content: "old a", CreatedAt: oldTime},
+		},
+	}
+	local := &model.Task{
+		ID:        "agy:cont-1",
+		Engine:    "antigravity",
+		Status:    model.StatusFinished,
+		UpdatedAt: newTime,
+		ChatHistory: []model.ChatMessage{
+			{ID: "a2", Role: "assistant", Content: "new continuation reply", CreatedAt: newTime},
+		},
+	}
+
+	client.projectNativeMetadata(snapshot, local, true)
+	if !snapshot.UpdatedAt.Equal(newTime) {
+		t.Fatalf("expected UpdatedAt %v, got %v", newTime, snapshot.UpdatedAt)
+	}
+	if len(snapshot.ChatHistory) != 3 || snapshot.ChatHistory[2].Content != "new continuation reply" {
+		t.Fatalf("expected newer local continuation message to be preserved, got %#v", snapshot.ChatHistory)
+	}
+}
+
+func TestProjectNativeMetadataKeepsRunningWhileQueued(t *testing.T) {
+	client := NewBrokerClient(&config.AgentConfig{WorkspaceRoot: t.TempDir()})
+	snapshot := &model.Task{
+		ID:     "agy:queued-1",
+		Engine: "antigravity",
+		Status: model.StatusFinished,
+	}
+	local := &model.Task{
+		ID:     "agy:queued-1",
+		Engine: "antigravity",
+		Status: model.StatusFinished,
+		QueuedPrompts: []model.QueuedPromptItem{
+			{ID: "q-1", Prompt: "next prompt"},
+		},
+	}
+
+	client.projectNativeMetadata(snapshot, local, true)
+	if snapshot.Status != model.StatusRunning {
+		t.Fatalf("expected StatusRunning while QueuedPrompts is non-empty, got %s", snapshot.Status)
+	}
+}
+
+func TestGetCachedNativeSessionsDoesNotBlockAfterInvalidation(t *testing.T) {
+	client := NewBrokerClient(&config.AgentConfig{WorkspaceRoot: t.TempDir()})
+	client.nativeScanMu.Lock()
+	client.cachedNativeSessions = []*model.Task{{ID: "agy:warm-1", Engine: "antigravity"}}
+	client.lastNativeScanTime = time.Now()
+	client.nativeScanDone = true
+	client.nativeScanMu.Unlock()
+
+	client.invalidateNativeScanCache()
+	got := client.getCachedNativeSessions(nil)
+	if len(got) != 1 || got[0].ID != "agy:warm-1" {
+		t.Fatalf("expected warm cached native session to be returned immediately after invalidation, got %+v", got)
+	}
+}
+
+func TestGetOrRefreshDoctorColdStartIsNonBlocking(t *testing.T) {
+	client := NewBrokerClient(&config.AgentConfig{WorkspaceRoot: t.TempDir()})
+	client.doctorMu.Lock()
+	client.doctorInFlight = true
+	client.doctorMu.Unlock()
+
+	if rep := client.GetOrRefreshDoctor(false); rep != nil {
+		t.Fatalf("expected nil cached report while in-flight cold start, got %+v", rep)
 	}
 }

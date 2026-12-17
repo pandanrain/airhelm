@@ -135,11 +135,18 @@ func (s *Server) publishedAgentRevision(agent proto.AgentRuntimeInfo) string {
 	return rev
 }
 
-func (s *Server) publishedAgentUpdate(agent proto.AgentRuntimeInfo) (proto.AgentUpdateOrder, error) {
-	var order proto.AgentUpdateOrder
+func isSupportedUpdatePlatform(agent proto.AgentRuntimeInfo) bool {
 	switch agent.OS + "-" + agent.Arch {
 	case "darwin-arm64", "darwin-amd64", "linux-arm64", "linux-amd64":
+		return true
 	default:
+		return false
+	}
+}
+
+func (s *Server) publishedAgentUpdate(agent proto.AgentRuntimeInfo) (proto.AgentUpdateOrder, error) {
+	var order proto.AgentUpdateOrder
+	if !isSupportedUpdatePlatform(agent) {
 		return order, fmt.Errorf("当前设备平台不支持远程更新")
 	}
 	filename := filepath.Join(s.cfg.BinDir, "dist", "airhelm-"+agent.OS+"-"+agent.Arch)
@@ -221,8 +228,11 @@ func (s *Server) HandleAgentUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	order, err := s.publishedAgentUpdate(agent)
 	if err != nil {
-		writeError(w, http.StatusConflict, err.Error())
-		return
+		if !s.cfg.AllowGitHubUpdate || !isSupportedUpdatePlatform(agent) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		order = proto.AgentUpdateOrder{Revision: "github:latest"}
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -263,7 +273,7 @@ func (b *Broker) observeAgentUpdateLocked(deviceID string, runtime *proto.AgentR
 	previous := b.agentUpdates[deviceID]
 	record := previous.checked(time.Now())
 	if record.active() && runtime.BootID != record.BootID {
-		if runtime.Revision == record.Order.Revision {
+		if record.Order.Revision == "github:latest" || runtime.Revision == record.Order.Revision {
 			record.Status = "succeeded"
 		} else {
 			record.Status, record.Error = "failed", "设备重启后未运行目标版本"

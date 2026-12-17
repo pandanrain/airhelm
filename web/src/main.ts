@@ -26,7 +26,7 @@ if (legacyTarget && (legacyTarget.pathname !== window.location.pathname || legac
   })
 
   if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-    window.addEventListener('load', () => {
+    const registerSW = () => {
       const hadController = Boolean(navigator.serviceWorker.controller)
       let updateNotified = false
       const notifyUpdate = () => {
@@ -54,6 +54,11 @@ if (legacyTarget && (legacyTarget.pathname !== window.location.pathname || legac
           void reg.update().catch(() => {})
         })
         .catch(() => {})
-    })
+    }
+    if (document.readyState === 'complete') {
+      registerSW()
+    } else {
+      window.addEventListener('load', registerSW, { once: true })
+    }
   }
 }

@@ -215,7 +215,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { toast } from '@agent/utils/toast'
 import { parseDiffStats, parseDiffBlocks, type DiffFileBlock } from '@agent/utils/agentChat'
 
@@ -225,13 +225,22 @@ const props = defineProps<{
   diffSummary?: string
   mrUrl?: string
   actionSubmitting?: boolean
+  initialTab?: 'modified' | 'all'
 }>()
 
 defineEmits<{
   (e: 'update:modelValue', val: boolean): void
 }>()
 
-const diffTab = ref<'modified' | 'all'>('modified')
+const diffTab = ref<'modified' | 'all'>(props.initialTab || 'modified')
+watch(
+  () => [props.modelValue, props.initialTab] as const,
+  ([open, tab]) => {
+    if (open && tab) {
+      diffTab.value = tab
+    }
+  }
+)
 const isDiffFullscreen = ref(false)
 const expandedDiffFiles = ref<Record<string, boolean>>({})
 const collapsedHunks = ref<Record<string, boolean>>({})

@@ -26,10 +26,10 @@
             <span class="sub-sep">·</span>
             <span
               class="sub-status-pill"
-              :class="hasRunningChild && normalizeStatusClass(task.status) !== 'running' ? 'status-running' : ('status-' + normalizeStatusClass(task.status))"
+              :class="hasRunningChild && effectiveStatusClass !== 'running' ? 'status-running' : ('status-' + effectiveStatusClass)"
             >
               <span class="sub-status-dot"></span>
-              <span>{{ hasRunningChild && normalizeStatusClass(task.status) !== 'running' ? 'Collaborating' : formatTaskStatus(task.status) }}</span>
+              <span>{{ hasRunningChild && effectiveStatusClass !== 'running' ? 'Collaborating' : effectiveStatusLabel }}</span>
             </span>
           </template>
         </div>
@@ -53,7 +53,7 @@
           type="button"
           class="btn-header-more"
           title="More actions"
-          @click.stop="showMenu = !showMenu"
+          @click.stop="toggleHeaderMenu"
         >
           <svg class="more-svg" viewBox="0 0 24 24" fill="currentColor">
             <circle cx="5" cy="12" r="2"/>
@@ -63,7 +63,7 @@
         </button>
 
         <!-- Codex 风格浮动快捷卡片 (无需重复显示Title) -->
-        <div v-if="showMenu" class="codex-menu-card" @click.stop>
+        <div v-if="isMenuOpen" class="codex-menu-card" @click.stop>
           <div class="menu-items-group">
             <!-- Pin -->
             <button type="button" class="codex-menu-row" @click.stop="triggerAction('togglePin')">
@@ -152,13 +152,16 @@ const props = defineProps<{
   isPinned: boolean
   isClientOnline: boolean
   lastSyncTime: Date
+  showActionMenu?: boolean
   hasRunningChild?: boolean
+  isBusy?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'back'): void
   (e: 'newChat'): void
   (e: 'selectRepo'): void
+  (e: 'toggleMenu'): void
   (e: 'togglePin'): void
   (e: 'rename'): void
   (e: 'copyThreadId'): void
@@ -168,7 +171,15 @@ const emit = defineEmits<{
   (e: 'promptDelete'): void
 }>()
 
-const showMenu = ref(false)
+const internalShowMenu = ref(false)
+const isMenuOpen = computed(() => props.showActionMenu !== undefined ? props.showActionMenu : internalShowMenu.value)
+function toggleHeaderMenu() {
+  if (props.showActionMenu !== undefined) {
+    emit('toggleMenu')
+  } else {
+    internalShowMenu.value = !internalShowMenu.value
+  }
+}
 
 const displayHeaderTitle = computed(() => {
   if (props.task?.title) return props.task.title
@@ -181,7 +192,7 @@ const displayHeaderTitle = computed(() => {
 })
 
 const clientHostname = computed(() => {
-  return (props.task as any)?.assignedHost || 'Local Device'
+  return props.task?.clientHostname || (props.task as any)?.assignedHost || 'Local Device'
 })
 
 const displayClientHost = computed(() => {
@@ -225,8 +236,26 @@ function formatTaskStatus(s?: string): string {
   return map[s.toLowerCase()] || s
 }
 
+const effectiveStatusClass = computed(() => {
+  const cls = normalizeStatusClass(props.task?.status)
+  if (props.isBusy && cls !== 'waiting_approval' && cls !== 'running') return 'running'
+  return cls
+})
+
+const effectiveStatusLabel = computed(() => {
+  const cls = normalizeStatusClass(props.task?.status)
+  if (props.isBusy && cls !== 'waiting_approval' && cls !== 'running') {
+    return 'Running'
+  }
+  return formatTaskStatus(props.task?.status)
+})
+
 function triggerAction(actionName: 'togglePin' | 'rename' | 'copyThreadId' | 'openChanges' | 'openFiles' | 'toggleArchive' | 'promptDelete') {
-  showMenu.value = false
+  if (props.showActionMenu !== undefined && props.showActionMenu) {
+    emit('toggleMenu')
+  } else {
+    internalShowMenu.value = false
+  }
   if (actionName === 'togglePin') emit('togglePin')
   else if (actionName === 'rename') emit('rename')
   else if (actionName === 'copyThreadId') emit('copyThreadId')

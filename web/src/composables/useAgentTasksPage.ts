@@ -9,6 +9,7 @@ import {
   deleteAgentTask,
   getAgentSourcePlugins,
   postAgentAssetPresign,
+  prefetchAgentDoctor,
   uploadAgentAsset,
   type EngineInfo,
   type AgentTask,
@@ -530,6 +531,9 @@ watch(
       void fetchTasks()
       void fetchSourcePlugins()
       void loadEngines()
+      if (agentAuth.devices.some(d => d.deviceId === deviceId && d.online)) {
+        void prefetchAgentDoctor(sessionId, deviceId)
+      }
     } else {
       sourcePlugins.value = []
     }
@@ -1713,7 +1717,8 @@ function isTaskUnread(task: AgentTask): boolean {
   }
 
   // 3. 稳态防误触：对于没有消息元数据的已完成/历史任务，一旦用户看过了，绝不因后台心跳刷新 updatedAt 而反复冒蓝点
-  const isFinished = (task.status || '').toUpperCase() === 'FINISHED' || (task.status || '').toUpperCase() === 'COMPLETED'
+  const stUpper = (task.status || '').toUpperCase()
+  const isFinished = stUpper === 'FINISHED' || stUpper === 'COMPLETED' || stUpper === 'RESOLVED'
   if (isFinished) {
     return false
   }
@@ -2359,6 +2364,7 @@ onMounted(async () => {
 
   hydrateCachedDeviceData(selectedDeviceId.value)
   lastSessionCheckAt = Date.now()
+  void syncWebPushSubscriptionIfEnabled()
   if (pairParam) {
     showPairModal.value = true
   }
@@ -2367,6 +2373,9 @@ onMounted(async () => {
     void fetchTasks()
     void fetchSourcePlugins()
     void loadEngines()
+    if (agentAuth.devices.some(d => d.deviceId === selectedDeviceId.value && d.online)) {
+      void prefetchAgentDoctor(agentAuth.sessionId, selectedDeviceId.value)
+    }
   }
   connectHomeSse()
   scheduleNextPoll()

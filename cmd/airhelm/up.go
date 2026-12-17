@@ -138,8 +138,9 @@ func runUpCommand(args []string, out io.Writer) error {
 		dataDir := filepath.Join(rootDir, "server-data")
 		binDir := filepath.Join(rootDir, "bin")
 		embeddedSrv = agentserver.New(agentserver.Config{
-			DataDir: dataDir,
-			BinDir:  binDir,
+			DataDir:           dataDir,
+			BinDir:            binDir,
+			AllowGitHubUpdate: true,
 		})
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -223,7 +224,7 @@ func runUpCommand(args []string, out io.Writer) error {
 
 	daemonErrCh := make(chan error, 1)
 	safego.Go(func() {
-		daemonErrCh <- runDaemonWithConfig(cfg, sigCh, true)
+		daemonErrCh <- runDaemonWithConfig(cfg, sigCh, true, useEmbedded)
 	})
 
 	// Wait briefly for first local heartbeat / readiness before starting pair prompt

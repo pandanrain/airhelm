@@ -46,9 +46,23 @@ func (c *BrokerClient) getCachedNativeSessions(activeSubscribed map[string]bool)
 	var discovered []*model.Task
 	if c != nil {
 		c.nativeScanMu.Lock()
-		if c.lastNativeScanTime.IsZero() || time.Since(c.lastNativeScanTime) >= 10*time.Minute {
+		needsScan := c.lastNativeScanTime.IsZero() || time.Since(c.lastNativeScanTime) >= 10*time.Minute
+		if needsScan && !c.nativeScanDone {
 			c.cachedNativeSessions = discovery.ScanNativeSessions(100)
 			c.lastNativeScanTime = time.Now()
+			c.nativeScanDone = true
+		} else if needsScan && !c.nativeScanInFlight {
+			c.nativeScanInFlight = true
+			safego.Go(func() {
+				scanned := discovery.ScanNativeSessions(100)
+				c.nativeScanMu.Lock()
+				c.cachedNativeSessions = scanned
+				c.lastNativeScanTime = time.Now()
+				c.nativeScanDone = true
+				c.nativeScanInFlight = false
+				c.nativeScanMu.Unlock()
+				c.TriggerFastSync()
+			})
 		}
 		discovered = append([]*model.Task(nil), c.cachedNativeSessions...)
 		c.nativeScanMu.Unlock()
@@ -213,6 +227,8 @@ type BrokerClient struct {
 	nativeScanMu         sync.Mutex
 	cachedNativeSessions []*model.Task
 	lastNativeScanTime   time.Time
+	nativeScanDone       bool
+	nativeScanInFlight   bool
 
 	// 当前由 Web/移动端在控制台打开并活跃订阅的任务 (按需定向流式)
 	activeSubscribedTasks   map[string]bool
@@ -280,7 +296,7 @@ func (c *BrokerClient) GetOrRefreshDoctor(force bool) *doctor.DoctorReport {
 	inFlight := c.doctorInFlight
 	c.doctorMu.RUnlock()
 
-	if !force && rep != nil && time.Since(last) < 45*time.Second {
+	if !force && (rep != nil || !last.IsZero()) && time.Since(last) < 45*time.Second {
 		return rep
 	}
 
@@ -294,31 +310,29 @@ func (c *BrokerClient) GetOrRefreshDoctor(force bool) *doctor.DoctorReport {
 		return newRep
 	}
 
-	if rep != nil {
-		if !inFlight {
-			c.doctorMu.Lock()
-			if !c.doctorInFlight && time.Since(c.lastDoctorCheck) >= 45*time.Second {
-				c.doctorInFlight = true
-				safego.Go(func() {
-					newRep := doctor.RunDoctor(proto.Version)
-					c.doctorMu.Lock()
-					c.cachedDoctor = newRep
-					c.lastDoctorCheck = time.Now()
-					c.doctorInFlight = false
-					c.doctorMu.Unlock()
-				})
-			}
-			c.doctorMu.Unlock()
+	if !inFlight {
+		c.doctorMu.Lock()
+		if !c.doctorInFlight && (c.cachedDoctor == nil || time.Since(c.lastDoctorCheck) >= 45*time.Second) {
+			wasEmpty := c.cachedDoctor == nil
+			c.doctorInFlight = true
+			safego.Go(func() {
+				newRep := doctor.RunDoctor(proto.Version)
+				c.doctorMu.Lock()
+				c.cachedDoctor = newRep
+				c.lastDoctorCheck = time.Now()
+				c.doctorInFlight = false
+				c.doctorMu.Unlock()
+				if wasEmpty {
+					c.metaMu.Lock()
+					c.forceMetaSync = true
+					c.metaMu.Unlock()
+					c.TriggerFastSync()
+				}
+			})
 		}
-		return rep
+		c.doctorMu.Unlock()
 	}
-
-	newRep := doctor.RunDoctor(proto.Version)
-	c.doctorMu.Lock()
-	c.cachedDoctor = newRep
-	c.lastDoctorCheck = time.Now()
-	c.doctorMu.Unlock()
-	return newRep
+	return rep
 }
 
 // GetEngines returns a snapshot for the heartbeat without blocking on provider calls.
@@ -427,6 +441,15 @@ func (c *BrokerClient) removeCachedNativeSession(taskID, nativeSessionID string)
 		filtered = append(filtered, ns)
 	}
 	c.cachedNativeSessions = filtered
+}
+
+func (c *BrokerClient) invalidateNativeScanCache() {
+	if c == nil {
+		return
+	}
+	c.nativeScanMu.Lock()
+	c.lastNativeScanTime = time.Time{}
+	c.nativeScanMu.Unlock()
 }
 
 func (c *BrokerClient) enqueueTaskAction(taskID string, act *model.ActionCommand) bool {
@@ -1162,6 +1185,9 @@ func (c *BrokerClient) handleExecutionFinished(taskID string, stopped bool) {
 		}
 		return // 用户显式停止时，保留待办队列不自动消耗，等待用户进一步决策
 	}
+	if model.IsNativeTaskID(taskID) {
+		c.invalidateNativeScanCache()
+	}
 
 	task, err := store.GetStore().GetTask(taskID)
 	if err != nil || task == nil {
@@ -1278,7 +1304,7 @@ func (c *BrokerClient) handleExecutionFinished(taskID string, stopped bool) {
 }
 
 func (c *BrokerClient) executeActionSerialized(act *model.ActionCommand) {
-	if act.Action != "claim" && act.TaskID != "" {
+	if act.Action != "claim" && act.Action != "refresh_diff" && act.TaskID != "" {
 		// 同一任务的控制变更串行化排队执行，杜绝并发竞争 (跨本地 IPC 与远程 Broker 统一互斥)
 		unlock := agentctx.GetCoordinator().LockTask(act.TaskID)
 		defer unlock()
@@ -1524,6 +1550,7 @@ func (c *BrokerClient) executeActionAsync(act *model.ActionCommand) {
 		} else if err != nil {
 			c.recordACK(act.ID, act.TaskID, act.Action, "FAILED", err.Error())
 		} else {
+			c.invalidateNativeScanCache()
 			c.recordACK(act.ID, act.TaskID, act.Action, "ACKED", "")
 		}
 		c.TriggerImmediateSync()
@@ -2097,6 +2124,7 @@ func (c *BrokerClient) startActionWakeupStream(stopCh <-chan struct{}) {
 			scanner := bufio.NewScanner(resp.Body)
 			scanner.Buffer(make([]byte, 8*1024), 64*1024)
 			eventName := ""
+			var eventData strings.Builder
 			for scanner.Scan() {
 				watchdog.Reset(40 * time.Second)
 				line := scanner.Text()
@@ -2106,9 +2134,18 @@ func (c *BrokerClient) startActionWakeupStream(stopCh <-chan struct{}) {
 						backoff = 500 * time.Millisecond
 					case "wakeup":
 						backoff = 500 * time.Millisecond
+						if raw := strings.TrimSpace(eventData.String()); raw != "" {
+							var payload struct {
+								ActiveTasks []string `json:"activeTasks"`
+							}
+							if json.Unmarshal([]byte(raw), &payload) == nil && len(payload.ActiveTasks) > 0 {
+								c.SetActiveSubscribedTasks(payload.ActiveTasks)
+							}
+						}
 						c.TriggerImmediateSync()
 					}
 					eventName = ""
+					eventData.Reset()
 					continue
 				}
 				if strings.HasPrefix(line, ":") {
@@ -2117,6 +2154,11 @@ func (c *BrokerClient) startActionWakeupStream(stopCh <-chan struct{}) {
 				}
 				if val, ok := strings.CutPrefix(line, "event:"); ok {
 					eventName = strings.TrimSpace(val)
+				} else if val, ok := strings.CutPrefix(line, "data:"); ok {
+					if eventData.Len() > 0 {
+						eventData.WriteByte('\n')
+					}
+					eventData.WriteString(strings.TrimSpace(val))
 				}
 			}
 			watchdog.Stop()

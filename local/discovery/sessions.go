@@ -155,6 +155,9 @@ func scanAntigravitySessions(home string, cutoff time.Time) []*model.Task {
 					fileModTime = fi.ModTime()
 				}
 				tTime := parseFlexibleTime(sum.LastModifiedTime, fileModTime)
+				if !fileModTime.IsZero() && fileModTime.After(tTime) {
+					tTime = fileModTime
+				}
 				if !cutoff.IsZero() && tTime.Before(cutoff) {
 					continue
 				}
@@ -209,8 +212,16 @@ func mergeMissingAntigravitySessions(seen map[string]*model.Task, tasks []*model
 		if task == nil || task.NativeSessionID == "" {
 			continue
 		}
-		if _, exists := seen[task.NativeSessionID]; !exists {
+		if existing, exists := seen[task.NativeSessionID]; !exists {
 			seen[task.NativeSessionID] = task
+		} else if existing != nil && existing.Status != model.StatusRunning && task.UpdatedAt.After(existing.UpdatedAt) {
+			// When headless `agy` CLI continues a session already cached in the Desktop IDE Hub,
+			// SQLite reflects the newer modification time while Hub memory retains the stale timestamp.
+			existing.UpdatedAt = task.UpdatedAt
+			if existing.RepoName == "" && task.RepoName != "" {
+				existing.RepoName = task.RepoName
+				existing.RepoPath = task.RepoPath
+			}
 		}
 	}
 }
@@ -1604,6 +1615,60 @@ func parseAntigravityHubTrajectory(home string, resp *hubclient.CascadeTrajector
 	return finalizeAntigravityHistory(chatHistory, isHubRunning, lastStepType, lastToolSummary, hasRunningTool)
 }
 
+func latestAntigravityHubStepTime(resp *hubclient.CascadeTrajectoryResponse) time.Time {
+	var latest time.Time
+	if resp == nil {
+		return latest
+	}
+	for _, step := range resp.Trajectory.Steps {
+		if step.Metadata.CreatedAt == "" {
+			continue
+		}
+		if t, err := time.Parse(time.RFC3339Nano, step.Metadata.CreatedAt); err == nil && t.After(latest) {
+			latest = t
+		}
+	}
+	return latest
+}
+
+// antigravityTranscriptHasNewerPlanner returns true when transcript.jsonl contains a
+// PLANNER_RESPONSE step strictly newer than hubLatest (by >2s), indicating a headless
+// CLI continuation wrote turns that the Desktop IDE Hub's in-memory cache hasn't loaded.
+func antigravityTranscriptHasNewerPlanner(transcriptPath string, hubLatest time.Time) bool {
+	f, err := os.Open(transcriptPath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 64*1024), 32<<20)
+	var latestPlanner time.Time
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.Contains(line, `"PLANNER_RESPONSE"`) {
+			continue
+		}
+		var item struct {
+			Type      string `json:"type"`
+			CreatedAt string `json:"created_at"`
+		}
+		if json.Unmarshal([]byte(line), &item) != nil || item.Type != "PLANNER_RESPONSE" || item.CreatedAt == "" {
+			continue
+		}
+		if t, err := time.Parse(time.RFC3339Nano, item.CreatedAt); err == nil && t.After(latestPlanner) {
+			latestPlanner = t
+		}
+	}
+	if latestPlanner.IsZero() {
+		return false
+	}
+	if hubLatest.IsZero() {
+		return true
+	}
+	return latestPlanner.After(hubLatest.Add(2 * time.Second))
+}
+
 // InspectNativeSession 深度解析原生会话状态与执行快照 (支持毫秒级尾部流式增量解析、工具调用与思考阶段识别)
 func InspectNativeSession(engine, nativeSessionID string) ([]model.ChatMessage, model.TaskStatus, string, error) {
 	status := model.StatusFinished
@@ -1624,15 +1689,22 @@ func InspectNativeSession(engine, nativeSessionID string) ([]model.ChatMessage, 
 
 	switch strings.ToLower(engine) {
 	case "antigravity", "agy":
-		// 优先读取 Hub 内存中的权威实时轨迹：IDE 撤回/撤销消息后 transcript.jsonl 不会回滚，Hub 会立即同步
-		if resp, hErr := fetchAntigravityHubTrajectory(nativeSessionID); hErr == nil && resp != nil && (resp.Trajectory.CascadeID != "" || len(resp.Trajectory.Steps) > 0) {
-			chatHistory, status, currentStage = parseAntigravityHubTrajectory(home, resp)
-			break
-		}
-
 		actualBrainDir := findAntigravityBrainDir(home, nativeSessionID)
 		targetFilePath = filepath.Join(actualBrainDir, ".system_generated", "logs", "transcript.jsonl")
 		fi, statErr := os.Stat(targetFilePath)
+
+		// 优先读取 Hub 内存中的权威实时轨迹：IDE 撤回/撤销消息后 transcript.jsonl 不会回滚，Hub 会立即同步。
+		// 但若无头 `agy` CLI 刚续聊过，transcript.jsonl 中会出现比 Hub 内存更新的 PLANNER_RESPONSE，此时改读磁盘轨迹。
+		if resp, hErr := fetchAntigravityHubTrajectory(nativeSessionID); hErr == nil && resp != nil && (resp.Trajectory.CascadeID != "" || len(resp.Trajectory.Steps) > 0) {
+			hubLatest := latestAntigravityHubStepTime(resp)
+			useTranscript := statErr == nil && resp.Status != "CASCADE_RUN_STATUS_RUNNING" &&
+				antigravityTranscriptHasNewerPlanner(targetFilePath, hubLatest)
+			if !useTranscript {
+				chatHistory, status, currentStage = parseAntigravityHubTrajectory(home, resp)
+				break
+			}
+		}
+
 		if statErr != nil {
 			return nil, status, currentStage, statErr
 		}

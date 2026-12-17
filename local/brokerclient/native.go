@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pandanrain/airhelm/local/claudeclient"
 	"github.com/pandanrain/airhelm/local/codebuddyclient"
 	"github.com/pandanrain/airhelm/local/codexclient"
 	"github.com/pandanrain/airhelm/local/deepseekclient"
@@ -490,7 +491,7 @@ func (c *BrokerClient) refreshNativeProjection(task *model.Task, subscribed bool
 				})
 			}
 		}
-	case "antigravity", "deepseek":
+	case "antigravity", "deepseek", "claude":
 		if executor.GetManager().IsRunning(task.ID) {
 			task.Status = model.StatusRunning
 			task.NativeControl = "idle"
@@ -710,17 +711,26 @@ func nativeIdleWorkspace(ctx context.Context, task *model.Task) (string, error) 
 		if deepseekclient.IsSessionLocked(task.NativeSessionID, cwd) {
 			return "", fmt.Errorf("DeepSeek 会话可能由原生宿主持有，请在原生端操作")
 		}
+	case "claude":
+		if _, err := claudeclient.LookClaudePath(); err != nil {
+			return "", err
+		}
+		if cwd == "" {
+			return "", fmt.Errorf("Claude Code 会话工作目录未知")
+		}
 	case "antigravity":
 		// 1. 若 Hub 在线，核实 Hub 中该会话是否处于运行态并获取工作区
 		if hub, err := hubclient.GetActiveClient(); err == nil {
-			summaries, sErr := hub.GetAllCascadeTrajectories(ctx)
+			hubCtx, hubCancel := context.WithTimeout(ctx, 800*time.Millisecond)
+			summaries, sErr := hub.GetAllCascadeTrajectories(hubCtx)
 			sum, ok := summaries[task.NativeSessionID]
-			if sErr != nil || !ok {
-				_ = hub.GetCascadeTrajectory(ctx, task.NativeSessionID)
-				if fresh, fErr := hub.GetAllCascadeTrajectories(ctx); fErr == nil {
+			if !ok && (sErr != nil || cwd == "") {
+				_ = hub.GetCascadeTrajectory(hubCtx, task.NativeSessionID)
+				if fresh, fErr := hub.GetAllCascadeTrajectories(hubCtx); fErr == nil {
 					sum, ok = fresh[task.NativeSessionID]
 				}
 			}
+			hubCancel()
 			if ok {
 				if sum.Status == "CASCADE_RUN_STATUS_RUNNING" {
 					return "", fmt.Errorf("Antigravity 会话正在原生端运行，请在原生应用中操作")
@@ -745,8 +755,12 @@ func nativeIdleWorkspace(ctx context.Context, task *model.Task) (string, error) 
 				}
 			}
 		}
-		// 2. 检查本地 transcript 日志推断是否正在运行
-		if _, st, _, err := discovery.InspectNativeSession("antigravity", task.NativeSessionID); err == nil {
+		// 2. 检查本地 transcript 日志推断是否正在运行 (若同一心跳内已检查过历史且非运行中则跳过重复解析)
+		if task.NativeHistoryReady {
+			if task.Status == model.StatusRunning {
+				return "", fmt.Errorf("Antigravity 会话正在运行，请在原生应用中操作")
+			}
+		} else if _, st, _, err := discovery.InspectNativeSession("antigravity", task.NativeSessionID); err == nil {
 			if st == model.StatusRunning {
 				return "", fmt.Errorf("Antigravity 会话正在运行，请在原生应用中操作")
 			}
@@ -930,6 +944,8 @@ func persistNativeRuntime(task *model.Task) error {
 		t.Env = task.Env
 		t.Model = task.Model
 		t.ReasoningEffort = task.ReasoningEffort
+		t.LastUsedAt = time.Now()
+		t.UpdatedAt = time.Now()
 		if t.BaseCommitSHA == "" {
 			t.BaseCommitSHA = task.BaseCommitSHA
 		}
@@ -1087,7 +1103,7 @@ func (c *BrokerClient) executeNativeAction(act *model.ActionCommand) error {
 			}
 			return executor.GetManager().StartNativeContinuation(task)
 		}
-	case "antigravity", "deepseek":
+	case "antigravity", "deepseek", "claude":
 		if isPrompt && act.Action != "steer" {
 			task := resumeTask
 			if task == nil {
@@ -1139,6 +1155,11 @@ func (c *BrokerClient) nativeTaskForResume(id string) *model.Task {
 	if model.NormalizeEngine(engine) == "antigravity" && session != "" {
 		if path := discovery.FindNativeSessionPath("antigravity", session); path != "" {
 			return &model.Task{ID: id, Engine: "antigravity", NativeSessionID: session, IsExternalMirror: true}
+		}
+	}
+	if model.NormalizeEngine(engine) == "claude" && session != "" {
+		if path := discovery.FindNativeSessionPath("claude", session); path != "" {
+			return &model.Task{ID: id, Engine: "claude", NativeSessionID: session, IsExternalMirror: true}
 		}
 	}
 	return nil
@@ -1303,13 +1324,29 @@ func (c *BrokerClient) projectNativeMetadataWithOptions(snapshot, local *model.T
 		snapshot.NativeCapabilities = &caps
 		snapshot.NativeControlReason = caps.Reason
 	}
+	if local.UpdatedAt.After(snapshot.UpdatedAt) {
+		snapshot.UpdatedAt = local.UpdatedAt
+	}
+	if subscribed && len(local.ChatHistory) > 0 && snapshot.NativeHistoryCursor == "" {
+		if len(snapshot.ChatHistory) == 0 {
+			snapshot.ChatHistory = slices.Clone(local.ChatHistory)
+			snapshot.NativeHistoryReady = true
+		} else {
+			lastSnapTime := snapshot.ChatHistory[len(snapshot.ChatHistory)-1].CreatedAt
+			for _, msg := range local.ChatHistory {
+				if !lastSnapTime.IsZero() && msg.CreatedAt.After(lastSnapTime.Add(2*time.Second)) {
+					snapshot.ChatHistory = append(snapshot.ChatHistory, msg)
+				}
+			}
+		}
+	}
 	if local.Status == model.StatusRunning || executor.GetManager().IsRunning(local.ID) {
 		snapshot.Status = model.StatusRunning
 		if local.CurrentStage != "" {
 			snapshot.CurrentStage = local.CurrentStage
 		}
 	}
-	if (snapshot.Engine == "antigravity" || snapshot.Engine == "deepseek") &&
+	if (snapshot.Engine == "antigravity" || snapshot.Engine == "deepseek" || snapshot.Engine == "claude") &&
 		snapshot.Status == model.StatusFinished && local.Status == model.StatusFailed && local.UpdatedAt.After(snapshot.UpdatedAt) {
 		snapshot.ErrorMessage = local.ErrorMessage
 	}
@@ -1325,7 +1362,14 @@ func (c *BrokerClient) projectNativeMetadataWithOptions(snapshot, local *model.T
 	if local.ReasoningEffort != "" {
 		snapshot.ReasoningEffort = local.ReasoningEffort
 	}
-	if len(local.QueuedPrompts) > 0 && snapshot.Status == model.StatusFinished &&
+	nativeIdleForQueue := snapshot.Status == model.StatusFinished
+	if len(local.QueuedPrompts) > 0 && local.Status != model.StatusPaused && local.Status != model.StatusFailed {
+		snapshot.Status = model.StatusRunning
+		if snapshot.CurrentStage == "" {
+			snapshot.CurrentStage = fmt.Sprintf("⏳ 排队待办 %d 条，准备继续推进...", len(local.QueuedPrompts))
+		}
+	}
+	if len(local.QueuedPrompts) > 0 && nativeIdleForQueue &&
 		snapshot.NativeCapabilities != nil && snapshot.NativeCapabilities.Send {
 		c.scheduleNativeQueueAdvance(local.ID)
 	}

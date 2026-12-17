@@ -496,6 +496,22 @@ func (s *Server) HandleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	prevRepos := b.clientRepos[deviceID]
 
 	// 智能合并任务历史与队列元信息
+	ackedInHeartbeat := make(map[string]bool, len(req.CompletedActions))
+	for _, ack := range req.CompletedActions {
+		if ack.ID != "" {
+			ackedInHeartbeat[ack.ID] = true
+		}
+	}
+	pendingResumeByTask := make(map[string]string)
+	for _, pAct := range b.pendingActions[deviceID] {
+		if pAct == nil || pAct.TaskID == "" || ackedInHeartbeat[pAct.ID] {
+			continue
+		}
+		switch pAct.Action {
+		case "correct", "prompt", "chat", "resume", "retry", "approve_gate", "approve_readonly":
+			pendingResumeByTask[pAct.TaskID] = pAct.Action
+		}
+	}
 	var oldTaskMap map[string]*proto.Task
 	if oldTasks, exists := b.clientTasks[deviceID]; exists && len(oldTasks) > 0 {
 		oldTaskMap = make(map[string]*proto.Task, len(oldTasks))
@@ -738,6 +754,17 @@ func (s *Server) HandleHeartbeat(w http.ResponseWriter, r *http.Request) {
 				}
 				nt.QueuedPrompts = deduped
 			}
+			if len(nt.QueuedPrompts) > 0 && nt.Status != proto.StatusPaused && nt.Status != proto.StatusFailed {
+				nt.Status = proto.StatusRunning
+			}
+			if pendingAction, hasPending := pendingResumeByTask[nt.ID]; hasPending {
+				if nt.ActionPending == "" {
+					nt.ActionPending = pendingAction
+				}
+				if nt.Status != proto.StatusRunning && nt.Status != proto.StatusPaused && nt.Status != proto.StatusFailed {
+					nt.Status = proto.StatusRunning
+				}
+			}
 		}
 	}
 
@@ -849,6 +876,7 @@ func (s *Server) HandleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	b.lastHeartbeat[deviceID] = time.Now()
 
 	anyTaskChanged := len(filteredTasks) != len(oldTaskMap)
+	anyStructuralChange := anyTaskChanged
 	var pushEvents []webPushEvent
 	for _, t := range acceptedTasks {
 		if t != nil && t.ID != "" {
@@ -857,6 +885,11 @@ func (s *Server) HandleHeartbeat(w http.ResponseWriter, r *http.Request) {
 			prev := oldTaskMap[t.ID]
 			if ev, shouldPush := buildTaskWebPushEvent(deviceID, prev, t, wasOnline); shouldPush {
 				pushEvents = append(pushEvents, ev)
+			}
+			if prev == nil || prev.Status != t.Status || prev.IsArchived != t.IsArchived ||
+				prev.IsPinned != t.IsPinned || prev.Title != t.Title || prev.ActionPending != t.ActionPending ||
+				(len(prev.ChatHistory) == 0 && len(t.ChatHistory) > 0) {
+				anyStructuralChange = true
 			}
 			if taskSnapshotChanged(prev, t) {
 				anyTaskChanged = true
@@ -1036,7 +1069,7 @@ func (s *Server) HandleHeartbeat(w http.ResponseWriter, r *http.Request) {
 
 	activeSubscribedTasks := b.GetActiveSubscribedTasks(deviceID)
 	update := b.observeAgentUpdateLocked(deviceID, req.AgentRuntime, req.CompletedActions, len(actions) == 0)
-	b.persistDeviceLocked(deviceID, !wasOnline || anyTaskChanged || reposChanged || len(req.CompletedActions) > 0 || len(actions) > 0)
+	b.persistDeviceLocked(deviceID, !wasOnline || anyStructuralChange || reposChanged || len(req.CompletedActions) > 0 || len(actions) > 0)
 	if len(pushEvents) > 0 {
 		s.dispatchWebPushEvents(pushEvents)
 	}
@@ -1545,10 +1578,20 @@ func (s *Server) HandleDeviceActionsSSE(w http.ResponseWriter, r *http.Request) 
 	ch, unsubscribe := s.broker.SubscribeDeviceActions(deviceID)
 	defer unsubscribe()
 
+	wakeupFrame := func(reason string) string {
+		payload := map[string]any{"reason": reason}
+		if active := s.broker.GetActiveSubscribedTasks(deviceID); len(active) > 0 {
+			payload["activeTasks"] = active
+		}
+		raw, _ := json.Marshal(payload)
+		return string(raw)
+	}
+
 	if !writeSSEFrame(w, controller, "event: ready\ndata: {\"ok\":true}\n\n") {
 		return
 	}
-	if s.broker.HasPendingActions(deviceID) && !writeSSEFrame(w, controller, "event: wakeup\ndata: {\"reason\":\"pending\"}\n\n") {
+	if (s.broker.HasPendingActions(deviceID) || len(s.broker.GetActiveSubscribedTasks(deviceID)) > 0) &&
+		!writeSSEFrame(w, controller, "event: wakeup\ndata: %s\n\n", wakeupFrame("pending")) {
 		return
 	}
 
@@ -1567,7 +1610,7 @@ func (s *Server) HandleDeviceActionsSSE(w http.ResponseWriter, r *http.Request) 
 			if !open {
 				return
 			}
-			if !writeSSEFrame(w, controller, "event: wakeup\ndata: {\"reason\":\"action\"}\n\n") {
+			if !writeSSEFrame(w, controller, "event: wakeup\ndata: %s\n\n", wakeupFrame("action")) {
 				return
 			}
 		}
