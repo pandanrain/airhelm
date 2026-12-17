@@ -104,6 +104,13 @@
           <span>Devices</span>
           <span v-if="agentAuth.devices.some(d => d.updateAvailable)" class="devices-update-dot" aria-hidden="true"></span>
         </button>
+        <button
+          type="button"
+          class="subbar-pill"
+          @click="router.push('/rooms')"
+        >
+          <span>Rooms</span>
+        </button>
       </div>
     </div>
 

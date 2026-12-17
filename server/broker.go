@@ -52,6 +52,25 @@ func (s *subscription) revoke() {
 	}
 }
 
+type roomEvent struct {
+	Reason string `json:"reason"`
+	RoomID string `json:"roomId"`
+}
+
+type roomSubscription struct {
+	roomID     string
+	sessionID  string
+	ch         chan roomEvent
+	revoked    chan struct{}
+	revokeOnce sync.Once
+}
+
+func (s *roomSubscription) revoke() {
+	if s != nil && s.revoked != nil {
+		s.revokeOnce.Do(func() { close(s.revoked) })
+	}
+}
+
 type homeEvent struct {
 	Reason   string `json:"reason"`
 	DeviceID string `json:"deviceId,omitempty"`
@@ -108,6 +127,7 @@ type Broker struct {
 	subscribersMu           sync.RWMutex
 	subscribers             map[string]map[*subscription]bool // taskId -> subscribers
 	homeSubscribers         map[*homeSubscription]bool        // active home page SSE streams
+	roomSubscribers         map[string]map[*roomSubscription]bool // roomId -> subscribers
 	deviceActionSubscribers map[string]map[chan struct{}]bool // deviceId -> wakeup channels
 	taskDevices             map[string]string                 // taskId -> deviceId
 	assetDevices      map[string]string                 // assetKey -> deviceId
@@ -118,10 +138,15 @@ type Broker struct {
 
 // Server 是可独立部署也可挂载到主站路由的 Agent 控制台服务端实例
 type Server struct {
-	cfg     Config
-	pairing *PairingStore
-	broker  *Broker
-	webpush *webPushManager
+	cfg                Config
+	pairing            *PairingStore
+	broker             *Broker
+	webpush            *webPushManager
+	githubLatestMu     sync.Mutex
+	githubLatestTag    string
+	githubLatestAt     time.Time
+	githubLatestFetching bool
+	githubLatestClient *http.Client
 }
 
 func New(cfg Config) *Server {
@@ -163,6 +188,7 @@ func New(cfg Config) *Server {
 		lastPersistAt:        make(map[string]time.Time),
 		subscribers:             make(map[string]map[*subscription]bool),
 		homeSubscribers:         make(map[*homeSubscription]bool),
+		roomSubscribers:         make(map[string]map[*roomSubscription]bool),
 		deviceActionSubscribers: make(map[string]map[chan struct{}]bool),
 		taskDevices:             make(map[string]string),
 		assetDevices:         make(map[string]string),

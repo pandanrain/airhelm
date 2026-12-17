@@ -197,6 +197,10 @@ type Task struct {
 	ApprovalMode         string              `json:"approvalMode,omitempty"` // "" | "auto" | "ask" | "read-only"
 	ApprovedVersion      int                 `json:"approvedVersion,omitempty"`
 	PendingApproval      *ApprovalRequest    `json:"pendingApproval,omitempty"`
+	RoomID               string              `json:"roomId,omitempty"`
+	RoomAgentID          string              `json:"roomAgentId,omitempty"`
+	RoomReplyMessageID   string              `json:"roomReplyMessageId,omitempty"`
+	RoomMentionName      string              `json:"roomMentionName,omitempty"`
 }
 
 func (t *Task) SyncLastMessageMeta() {
@@ -253,10 +257,12 @@ type QueuedPromptItem struct {
 	Effort       string           `json:"effort,omitempty"`
 	Attachments  []TaskAttachment `json:"attachments,omitempty"`
 	CreatedAt    time.Time        `json:"createdAt"`
-	MessageKind  string           `json:"messageKind,omitempty"`
-	SenderTaskID string           `json:"senderTaskId,omitempty"`
-	SenderEngine string           `json:"senderEngine,omitempty"`
-	SenderLabel  string           `json:"senderLabel,omitempty"`
+	MessageKind        string           `json:"messageKind,omitempty"`
+	SenderTaskID       string           `json:"senderTaskId,omitempty"`
+	SenderEngine       string           `json:"senderEngine,omitempty"`
+	SenderLabel        string           `json:"senderLabel,omitempty"`
+	RoomReplyMessageID string           `json:"roomReplyMessageId,omitempty"`
+	ApprovalMode       string           `json:"approvalMode,omitempty"`
 }
 
 type NativeCapabilities struct {

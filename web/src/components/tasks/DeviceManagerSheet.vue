@@ -48,8 +48,14 @@
           <small>Leave blank to restore hostname</small>
         </template>
         <template v-else-if="editor.action === 'update'">
-          <p>"{{ deviceDisplayName(editor.device) }}" will restart after installing and briefly disconnect.</p>
-          <p v-if="updateStatus?.revision">Current build <code>{{ updateStatus.revision.slice(0, 12) }}</code></p>
+          <p v-if="updateStatus?.status === 'up_to_date'">"{{ deviceDisplayName(editor.device) }}" is already on the latest version.</p>
+          <p v-else>"{{ deviceDisplayName(editor.device) }}" will restart after installing and briefly disconnect.</p>
+          <p v-if="updateStatus?.version || updateStatus?.revision">
+            Current version
+            <code v-if="updateStatus?.version">v{{ updateStatus.version }}</code>
+            <span v-if="updateStatus?.version && updateStatus?.revision"> · </span>
+            <code v-if="updateStatus?.revision">{{ updateStatus.revision.slice(0, 12) }}</code>
+          </p>
           <p role="status" aria-live="polite">{{ updateMessage }}</p>
         </template>
         <template v-else-if="editor.action === 'revokeBrowser'">
@@ -61,6 +67,7 @@
         <div class="device-editor-actions">
           <button type="button" class="device-manager-action" :disabled="saving" @click="close">{{ editor.action === 'update' ? 'Close' : 'Cancel' }}</button>
           <button
+            v-if="editor.action !== 'update' || updateStatus?.status !== 'up_to_date'"
             type="submit"
             class="device-manager-action"
             :class="{ danger: editor.action === 'unbind' || editor.action === 'revokeBrowser' }"
@@ -308,7 +315,7 @@ const updateMessage = computed(() => {
     case 'restarting': return 'Installed, waiting for restarted agent to come online.'
     case 'succeeded': return `Updated to ${status.targetRevision?.slice(0, 12) || 'new build'} and back online.`
     case 'failed': return status.error || 'Update did not complete. Please try again.'
-    case 'up_to_date': return 'Already running the published build.'
+    case 'up_to_date': return status.latestVersion ? `Already on the latest version (${status.latestVersion}).` : 'Already running the latest version.'
   }
   if (!status) return 'Loading device version...'
   if (!status.online) return 'Device offline. Update when online.'

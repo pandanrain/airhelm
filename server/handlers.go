@@ -69,7 +69,12 @@ func (s *Server) enrichSessionDevices(devices []proto.PairedDeviceInfo) []proto.
 				targetRev = s.publishedAgentRevision(rt)
 				targetRevByPlatform[platformKey] = targetRev
 			}
-			if targetRev != "" && !strings.EqualFold(rt.Revision, targetRev) && !rec.active() {
+			upToDate, _, latestVer := s.resolveAgentUpdateState(rt, false)
+			if upToDate && !rec.active() && rec.Status == "failed" {
+				devices[i].UpdateStatus = "up_to_date"
+			}
+			if !rec.active() && ((targetRev != "" && !strings.EqualFold(rt.Revision, targetRev)) ||
+				(targetRev == "" && latestVer != "" && rt.Version != "" && !upToDate)) {
 				devices[i].UpdateAvailable = true
 			}
 		}
@@ -1009,6 +1014,12 @@ func (s *Server) HandleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		}
 		if act.Action == "refresh_engines" && time.Since(act.CreatedAt) >= engineRefreshTimeout {
 			continue
+		}
+		if act.Action == "room_prompt" && act.TaskID != "" && b.isTaskDeletedLocked(deviceID, &proto.Task{ID: act.TaskID}) {
+			act.TaskID = ""
+			if act.Payload != nil {
+				act.Payload["localTaskId"] = ""
+			}
 		}
 		if act.Action != "delete" && b.isTaskDeletedLocked(deviceID, &proto.Task{ID: act.TaskID}) {
 			delete(b.actionHistory, act.ID)

@@ -17,10 +17,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pandanrain/airhelm/local/safego"
 	"github.com/pandanrain/airhelm/proto"
 )
 
-const agentUpdateTimeout = 5 * time.Minute
+const (
+	agentUpdateTimeout    = 5 * time.Minute
+	githubLatestCacheTTL  = 5 * time.Minute
+	githubLatestFailRetry = 30 * time.Second
+)
 
 type agentUpdateRecord struct {
 	Order  proto.AgentUpdateOrder `json:"order"`
@@ -42,12 +47,78 @@ func (u agentUpdateRecord) checked(now time.Time) agentUpdateRecord {
 }
 
 type agentUpdateStatus struct {
-	Supported bool   `json:"supported"`
-	Online    bool   `json:"online"`
-	Revision  string `json:"revision,omitempty"`
-	Target    string `json:"targetRevision,omitempty"`
-	Status    string `json:"status,omitempty"`
-	Error     string `json:"error,omitempty"`
+	Supported     bool   `json:"supported"`
+	Online        bool   `json:"online"`
+	Version       string `json:"version,omitempty"`
+	LatestVersion string `json:"latestVersion,omitempty"`
+	Revision      string `json:"revision,omitempty"`
+	Target        string `json:"targetRevision,omitempty"`
+	Status        string `json:"status,omitempty"`
+	Error         string `json:"error,omitempty"`
+}
+
+func (s *Server) latestGitHubReleaseTag(allowFetch bool) string {
+	if s == nil || !s.cfg.AllowGitHubUpdate {
+		return ""
+	}
+	now := time.Now()
+	s.githubLatestMu.Lock()
+	cached := s.githubLatestTag
+	fresh := !s.githubLatestAt.IsZero() && ((cached != "" && now.Sub(s.githubLatestAt) < githubLatestCacheTTL) ||
+		(cached == "" && now.Sub(s.githubLatestAt) < githubLatestFailRetry))
+	if fresh || !allowFetch {
+		shouldWarm := !fresh && !s.githubLatestFetching
+		if shouldWarm {
+			s.githubLatestFetching = true
+			client := s.githubLatestClient
+			if client == nil {
+				client = &http.Client{Timeout: 4 * time.Second}
+			}
+			s.githubLatestMu.Unlock()
+			safego.Go(func() {
+				tag, err := proto.FetchLatestGitHubReleaseTag(client)
+				s.githubLatestMu.Lock()
+				if err == nil && tag != "" {
+					s.githubLatestTag = tag
+				}
+				s.githubLatestAt = time.Now()
+				s.githubLatestFetching = false
+				s.githubLatestMu.Unlock()
+			})
+			return cached
+		}
+		s.githubLatestMu.Unlock()
+		return cached
+	}
+	client := s.githubLatestClient
+	if client == nil {
+		client = &http.Client{Timeout: 4 * time.Second}
+	}
+	s.githubLatestMu.Unlock()
+
+	tag, err := proto.FetchLatestGitHubReleaseTag(client)
+	s.githubLatestMu.Lock()
+	if err == nil && tag != "" {
+		s.githubLatestTag = tag
+		cached = tag
+	}
+	s.githubLatestAt = time.Now()
+	s.githubLatestMu.Unlock()
+	return cached
+}
+
+func (s *Server) resolveAgentUpdateState(agent proto.AgentRuntimeInfo, allowFetch bool) (upToDate bool, targetRev string, latestVer string) {
+	if published := s.publishedAgentRevision(agent); published != "" {
+		return strings.EqualFold(agent.Revision, published), published, ""
+	}
+	if s.cfg.AllowGitHubUpdate && isSupportedUpdatePlatform(agent) {
+		latestTag := s.latestGitHubReleaseTag(allowFetch)
+		if latestTag != "" && strings.TrimSpace(agent.Version) != "" {
+			return proto.IsReleaseVersionAtLeast(agent.Version, latestTag), "github:latest", latestTag
+		}
+		return false, "github:latest", latestTag
+	}
+	return false, "", ""
 }
 
 func (b *Broker) loadAgentUpdates() error {
@@ -206,7 +277,7 @@ func (s *Server) HandleAgentUpdate(w http.ResponseWriter, r *http.Request) {
 		online, _, _ := b.deviceStatusLocked(deviceID)
 		record := b.agentUpdates[deviceID].checked(time.Now())
 		return runtime, agentUpdateStatus{
-			Supported: runtime.BootID != "", Online: online, Revision: runtime.Revision,
+			Supported: runtime.BootID != "", Online: online, Version: runtime.Version, Revision: runtime.Revision,
 			Status: record.Status, Target: record.Order.Revision, Error: record.Error,
 		}
 	}
@@ -214,6 +285,22 @@ func (s *Server) HandleAgentUpdate(w http.ResponseWriter, r *http.Request) {
 	agent, status := snapshot()
 	b.mu.RUnlock()
 	if r.Method == http.MethodGet {
+		isActive := status.Status == "queued" || status.Status == "updating" || status.Status == "restarting"
+		if status.Online && status.Supported && !isActive {
+			upToDate, targetRev, latestVer := s.resolveAgentUpdateState(agent, true)
+			if latestVer != "" {
+				status.LatestVersion = latestVer
+			}
+			if upToDate {
+				status.Status = "up_to_date"
+				status.Error = ""
+				if latestVer != "" {
+					status.Target = latestVer
+				} else if targetRev != "" {
+					status.Target = targetRev
+				}
+			}
+		}
 		writeSuccess(w, status)
 		return
 	}
@@ -224,6 +311,19 @@ func (s *Server) HandleAgentUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if !status.Online || !status.Supported {
 		writeError(w, http.StatusConflict, "设备需要在线并且支持远程更新")
+		return
+	}
+	upToDate, targetRev, latestVer := s.resolveAgentUpdateState(agent, true)
+	if upToDate {
+		status.Status = "up_to_date"
+		status.Error = ""
+		if latestVer != "" {
+			status.LatestVersion = latestVer
+			status.Target = latestVer
+		} else if targetRev != "" {
+			status.Target = targetRev
+		}
+		writeSuccess(w, status)
 		return
 	}
 	order, err := s.publishedAgentUpdate(agent)

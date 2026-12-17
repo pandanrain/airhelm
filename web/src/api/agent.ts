@@ -27,7 +27,7 @@ export function setStoredAgentSessionToken(token?: string) {
 
 // 独立的 Agent 控制台请求客户端：默认依赖 HttpOnly Cookie (airhelm_session)，
 // 并在跨域或受限环境下自动附加隔离的 Agent 会话令牌，绝不注入治理平台 2FA Token，也不触发 2FA 登录弹窗。
-const agentApi = axios.create({
+export const agentApi = axios.create({
   baseURL: '/api',
   timeout: 20000,
   withCredentials: true,
@@ -145,6 +145,8 @@ export const renameAgentDevice = (deviceId: string, name: string): Promise<{ dev
 export interface AgentUpdateStatus {
   supported: boolean
   online: boolean
+  version?: string
+  latestVersion?: string
   revision?: string
   targetRevision?: string
   status?: 'queued' | 'updating' | 'restarting' | 'succeeded' | 'failed' | 'up_to_date'

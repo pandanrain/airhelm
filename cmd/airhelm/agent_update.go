@@ -131,15 +131,16 @@ func installRemoteAgentUpdate(relay string, order proto.AgentUpdateOrder) error 
 	if err != nil {
 		return err
 	}
-	client := &http.Client{
-		Timeout:       90 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
 	var release string
 	if order.Revision == "github:latest" {
-		release, err = downloadGitHubAgentRelease(client)
+		githubClient := &http.Client{Timeout: 90 * time.Second}
+		release, err = downloadGitHubAgentRelease(githubClient)
 	} else {
-		release, err = downloadAgentRelease(client, relay, order)
+		relayClient := &http.Client{
+			Timeout:       90 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
+		release, err = downloadAgentRelease(relayClient, relay, order)
 	}
 	if err != nil {
 		return err

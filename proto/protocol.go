@@ -103,6 +103,7 @@ type HeartbeatResponse struct {
 const AgentUpdateAction = "update_agent"
 
 type AgentRuntimeInfo struct {
+	Version  string `json:"version,omitempty"`
 	Revision string `json:"revision"`
 	BootID   string `json:"bootId"`
 	OS       string `json:"os"`

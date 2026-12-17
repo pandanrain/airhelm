@@ -63,6 +63,7 @@ func (m *IngressManager) CreateCustomTask(description, repoName, engine string, 
 	var parentTaskID, orchLabel, senderEngine string
 	var orchDepth, orchMaxRounds int
 	var orchAutoReturn bool
+	var roomID, roomAgentID, roomReplyMsgID, roomMentionName string
 	if len(attachments) > 0 && attachments[0] != nil {
 		taskAttachments = worktree.ParseTaskAttachments(attachments[0])
 	}
@@ -104,6 +105,18 @@ func (m *IngressManager) CreateCustomTask(description, repoName, engine string, 
 				}
 				if v, ok2 := m["orch_auto_return"].(bool); ok2 {
 					orchAutoReturn = v
+				}
+				if v, ok2 := m["room_id"].(string); ok2 && v != "" {
+					roomID = v
+				}
+				if v, ok2 := m["room_agent_id"].(string); ok2 && v != "" {
+					roomAgentID = v
+				}
+				if v, ok2 := m["room_reply_message_id"].(string); ok2 && v != "" {
+					roomReplyMsgID = v
+				}
+				if v, ok2 := m["room_mention_name"].(string); ok2 && v != "" {
+					roomMentionName = v
 				}
 			}
 		}
@@ -195,12 +208,16 @@ func (m *IngressManager) CreateCustomTask(description, repoName, engine string, 
 		CreatedAt:       time.Now(),
 		UpdatedAt:       time.Now(),
 		LastUsedAt:      time.Now(),
-		ParentTaskID:    parentTaskID,
-		OrchDepth:       orchDepth,
-		OrchLabel:       orchLabel,
-		OrchAutoReturn:  orchAutoReturn,
-		OrchRound:       orchRound,
-		OrchMaxRounds:   orchMaxRounds,
+		ParentTaskID:       parentTaskID,
+		OrchDepth:          orchDepth,
+		OrchLabel:          orchLabel,
+		OrchAutoReturn:     orchAutoReturn,
+		OrchRound:          orchRound,
+		OrchMaxRounds:      orchMaxRounds,
+		RoomID:             roomID,
+		RoomAgentID:        roomAgentID,
+		RoomReplyMessageID: roomReplyMsgID,
+		RoomMentionName:    roomMentionName,
 	}
 
 	// 3. 持久化存储
@@ -260,6 +277,12 @@ func (m *IngressManager) CorrectAndResumeTask(taskID string, prompt string, repo
 
 	if repoName != "" && (task.RepoName == "" || task.RepoName != repoName || task.WorktreePath == "" || task.RepoPath == "") {
 		repoCfg, ok := m.cfg.Repos[repoName]
+		if !ok || repoCfg.Path == "" {
+			if resolvedCfg, rErr := m.resolveCustomTaskRepo(repoName, ""); rErr == nil && resolvedCfg != nil {
+				repoCfg = *resolvedCfg
+				ok = true
+			}
+		}
 		if !ok {
 			return task, fmt.Errorf("未在 ~/.airhelm/config.yaml 中找到仓库 %s 的配置", repoName)
 		}
@@ -328,6 +351,7 @@ func (m *IngressManager) CorrectAndResumeTask(taskID string, prompt string, repo
 	var targetModel string
 	var targetApprovalMode string
 	var messageKind, senderTaskID, senderEngine, senderLabel string
+	var roomID, roomAgentID, roomReplyMsgID, roomMentionName string
 	for _, ex := range extra {
 		if ex == nil {
 			continue
@@ -356,6 +380,18 @@ func (m *IngressManager) CorrectAndResumeTask(taskID string, prompt string, repo
 			}
 			if v, ok := m["sender_label"].(string); ok && v != "" {
 				senderLabel = v
+			}
+			if v, ok := m["room_id"].(string); ok && v != "" {
+				roomID = v
+			}
+			if v, ok := m["room_agent_id"].(string); ok && v != "" {
+				roomAgentID = v
+			}
+			if v, ok := m["room_reply_message_id"].(string); ok && v != "" {
+				roomReplyMsgID = v
+			}
+			if v, ok := m["room_mention_name"].(string); ok && v != "" {
+				roomMentionName = v
 			}
 		} else if s, ok := ex.(string); ok && s != "" {
 			if targetEngine == "" {
@@ -395,6 +431,18 @@ func (m *IngressManager) CorrectAndResumeTask(taskID string, prompt string, repo
 		}
 		if targetApprovalMode != "" {
 			t.ApprovalMode = targetApprovalMode
+		}
+		if roomID != "" {
+			t.RoomID = roomID
+		}
+		if roomAgentID != "" {
+			t.RoomAgentID = roomAgentID
+		}
+		if roomReplyMsgID != "" {
+			t.RoomReplyMessageID = roomReplyMsgID
+		}
+		if roomMentionName != "" {
+			t.RoomMentionName = roomMentionName
 		}
 		if messageKind == "orch_report" {
 			fromName := senderEngine

@@ -66,7 +66,7 @@ func (c *BrokerClient) enableUpdates(update func(proto.AgentUpdateOrder) error, 
 		revision = proto.Version
 	}
 	c.agentRuntime = &proto.AgentRuntimeInfo{
-		Revision: revision, BootID: fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano()),
+		Version: proto.Version, Revision: revision, BootID: fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano()),
 		OS: runtime.GOOS, Arch: runtime.GOARCH,
 	}
 	c.updateAgent = update

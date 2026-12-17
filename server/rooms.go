@@ -1,0 +1,1090 @@
+package server
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/pandanrain/airhelm/proto"
+)
+
+var validMentionNameRe = regexp.MustCompile(`^[\p{L}\p{N}_\-]{1,32}$`)
+
+func randomRoomToken(prefix string, byteLen int) string {
+	b := make([]byte, byteLen)
+	_, _ = rand.Read(b)
+	return prefix + hex.EncodeToString(b)
+}
+
+func randomInviteCode() string {
+	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	var out strings.Builder
+	for i, v := range b {
+		if i == 4 {
+			out.WriteByte('-')
+		}
+		out.WriteByte(alphabet[int(v)%len(alphabet)])
+	}
+	return out.String()
+}
+
+func normalizeRoomApprovalMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "read-only", "readonly", "plan":
+		return "read-only"
+	case "ask":
+		return "ask"
+	case "auto":
+		return "auto"
+	default:
+		return ""
+	}
+}
+
+func normalizeMentionName(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "@")
+	return s
+}
+
+func sessionDeviceDisplayName(ps *PairingStore, sessionID, deviceID string) string {
+	if ps == nil || sessionID == "" || deviceID == "" {
+		return ""
+	}
+	snap := ps.GetSessionSnapshot(sessionID)
+	if snap == nil || snap.DeviceNames == nil {
+		return ""
+	}
+	return strings.TrimSpace(snap.DeviceNames[deviceID])
+}
+
+func defaultSessionDisplayName(sess *SessionRecord, ps *PairingStore) string {
+	if sess == nil {
+		return "成员"
+	}
+	if strings.TrimSpace(sess.Label) != "" {
+		return strings.TrimSpace(sess.Label)
+	}
+	if ps != nil && len(sess.DeviceIDs) > 0 {
+		if name := sessionDeviceDisplayName(ps, sess.SessionID, sess.DeviceIDs[0]); name != "" {
+			return name
+		}
+	}
+	if len(sess.SessionID) > 6 {
+		return "成员-" + sess.SessionID[len(sess.SessionID)-4:]
+	}
+	return "成员"
+}
+
+func (b *Broker) SubscribeRoom(roomID, sessionID string) (<-chan roomEvent, <-chan struct{}, func()) {
+	ch := make(chan roomEvent, 24)
+	sub := &roomSubscription{
+		roomID:    roomID,
+		sessionID: sessionID,
+		ch:        ch,
+		revoked:   make(chan struct{}),
+	}
+	b.subscribersMu.Lock()
+	if b.roomSubscribers[roomID] == nil {
+		b.roomSubscribers[roomID] = make(map[*roomSubscription]bool)
+	}
+	b.roomSubscribers[roomID][sub] = true
+	b.subscribersMu.Unlock()
+
+	unsubscribe := func() {
+		b.subscribersMu.Lock()
+		if subs := b.roomSubscribers[roomID]; subs != nil {
+			delete(subs, sub)
+			if len(subs) == 0 {
+				delete(b.roomSubscribers, roomID)
+			}
+		}
+		b.subscribersMu.Unlock()
+		sub.revoke()
+	}
+	return ch, sub.revoked, unsubscribe
+}
+
+func (b *Broker) NotifyRoomEvent(roomID, reason string) {
+	if b == nil || roomID == "" {
+		return
+	}
+	ev := roomEvent{Reason: reason, RoomID: roomID}
+	b.subscribersMu.RLock()
+	subs := b.roomSubscribers[roomID]
+	targets := make([]*roomSubscription, 0, len(subs))
+	for sub := range subs {
+		targets = append(targets, sub)
+	}
+	b.subscribersMu.RUnlock()
+
+	for _, sub := range targets {
+		select {
+		case sub.ch <- ev:
+		default:
+			select {
+			case <-sub.ch:
+			default:
+			}
+			select {
+			case sub.ch <- ev:
+			default:
+			}
+		}
+	}
+}
+
+func (s *Server) buildRoomSnapshot(roomID string, sess *SessionRecord) (*proto.RoomSnapshot, error) {
+	if s.broker == nil || s.broker.sqlite == nil {
+		return nil, errors.New("room store unavailable")
+	}
+	room, err := s.broker.sqlite.getRoomByID(roomID)
+	if err != nil {
+		return nil, err
+	}
+	members, err := s.broker.sqlite.listRoomMembers(roomID)
+	if err != nil {
+		return nil, err
+	}
+	var myMember *proto.RoomMember
+	for i := range members {
+		if members[i].SessionID == sess.SessionID {
+			myMember = &members[i]
+			break
+		}
+	}
+	if myMember == nil {
+		return nil, errors.New("forbidden: not a member of this room")
+	}
+
+	agents, err := s.broker.sqlite.listRoomAgents(roomID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range agents {
+		online, _, hostname := s.broker.DeviceStatus(agents[i].DeviceID)
+		agents[i].Online = online
+		if devName := sessionDeviceDisplayName(s.pairing, agents[i].OwnerSessionID, agents[i].DeviceID); devName != "" {
+			agents[i].DeviceName = devName
+		} else if agents[i].DeviceName == "" && hostname != "" {
+			agents[i].DeviceName = hostname
+		}
+	}
+
+	messages, err := s.broker.sqlite.listRoomMessages(roomID, 200)
+	if err != nil {
+		return nil, err
+	}
+	if members == nil {
+		members = []proto.RoomMember{}
+	}
+	if agents == nil {
+		agents = []proto.RoomAgent{}
+	}
+	if messages == nil {
+		messages = []proto.RoomMessage{}
+	}
+
+	return &proto.RoomSnapshot{
+		Room:          *room,
+		Members:       members,
+		Agents:        agents,
+		Messages:      messages,
+		MySessionID:   sess.SessionID,
+		MyRole:        myMember.Role,
+		MyDisplayName: myMember.DisplayName,
+	}, nil
+}
+
+func (s *Server) HandleRooms(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.requireSession(w, r)
+	if !ok {
+		return
+	}
+	if s.broker == nil || s.broker.sqlite == nil {
+		writeError(w, http.StatusServiceUnavailable, "SQLite 存储未就绪")
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		rooms, err := s.broker.sqlite.listRoomsForSession(sess.SessionID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		summaries := make([]proto.RoomSummary, 0, len(rooms))
+		for _, rm := range rooms {
+			members, _ := s.broker.sqlite.listRoomMembers(rm.ID)
+			agents, _ := s.broker.sqlite.listRoomAgents(rm.ID)
+			msgs, _ := s.broker.sqlite.listRoomMessages(rm.ID, 30)
+
+			onlineAgents := 0
+			for _, ag := range agents {
+				if online, _, _ := s.broker.DeviceStatus(ag.DeviceID); online {
+					onlineAgents++
+				}
+			}
+			runningCount := 0
+			var lastMsg *proto.RoomMessage
+			if len(msgs) > 0 {
+				last := msgs[len(msgs)-1]
+				lastMsg = &last
+				for _, m := range msgs {
+					if m.Status == "pending" || m.Status == "running" || m.Status == "waiting_approval" {
+						runningCount++
+					}
+				}
+			}
+			var myRole, myName string
+			for _, mem := range members {
+				if mem.SessionID == sess.SessionID {
+					myRole = mem.Role
+					myName = mem.DisplayName
+					break
+				}
+			}
+			summaries = append(summaries, proto.RoomSummary{
+				Room:             rm,
+				MemberCount:      len(members),
+				AgentCount:       len(agents),
+				OnlineAgentCount: onlineAgents,
+				RunningCount:     runningCount,
+				LastMessage:      lastMsg,
+				MyRole:           myRole,
+				MyDisplayName:    myName,
+			})
+		}
+		writeSuccess(w, map[string]any{"rooms": summaries})
+
+	case http.MethodPost:
+		var req proto.CreateRoomRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		name := strings.TrimSpace(req.Name)
+		if name == "" {
+			writeError(w, http.StatusBadRequest, "群聊名称不能为空")
+			return
+		}
+		if len([]rune(name)) > 60 {
+			writeError(w, http.StatusBadRequest, "群聊名称不能超过 60 个字符")
+			return
+		}
+		displayName := strings.TrimSpace(req.DisplayName)
+		if displayName == "" {
+			displayName = defaultSessionDisplayName(sess, s.pairing)
+		}
+		now := time.Now()
+		room := proto.Room{
+			ID:                 randomRoomToken("room-", 8),
+			Name:               name,
+			InviteCode:         randomInviteCode(),
+			CreatedBySessionID: sess.SessionID,
+			CreatedAt:          now,
+			UpdatedAt:          now,
+		}
+		owner := proto.RoomMember{
+			RoomID:      room.ID,
+			SessionID:   sess.SessionID,
+			DisplayName: displayName,
+			Role:        "owner",
+			JoinedAt:    now,
+		}
+		if err := s.broker.sqlite.createRoom(room, owner); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		_ = s.broker.sqlite.insertRoomMessage(proto.RoomMessage{
+			ID:         randomRoomToken("rmsg-", 8),
+			RoomID:     room.ID,
+			Kind:       "system",
+			SenderType: "system",
+			SenderName: "系统",
+			Content:    fmt.Sprintf("%s 创建了群聊「%s」，可把邀请码 %s 发给协作成员加入并接入各自的 Agent。", displayName, room.Name, room.InviteCode),
+			CreatedAt:  now,
+			UpdatedAt:  now,
+		})
+		snap, err := s.buildRoomSnapshot(room.ID, sess)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeSuccess(w, snap)
+
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func (s *Server) HandleRoomJoin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	sess, ok := s.requireSession(w, r)
+	if !ok {
+		return
+	}
+	if s.broker == nil || s.broker.sqlite == nil {
+		writeError(w, http.StatusServiceUnavailable, "SQLite 存储未就绪")
+		return
+	}
+	var req proto.JoinRoomRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	code := strings.TrimSpace(req.InviteCode)
+	if code == "" {
+		writeError(w, http.StatusBadRequest, "请输入邀请码")
+		return
+	}
+	room, err := s.broker.sqlite.getRoomByInviteCode(code)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "邀请码无效或群聊已不存在")
+		return
+	}
+
+	existing, _ := s.broker.sqlite.getRoomMember(room.ID, sess.SessionID)
+	displayName := strings.TrimSpace(req.DisplayName)
+	if displayName == "" {
+		if existing != nil && existing.DisplayName != "" {
+			displayName = existing.DisplayName
+		} else {
+			displayName = defaultSessionDisplayName(sess, s.pairing)
+		}
+	}
+	role := "member"
+	if existing != nil && existing.Role != "" {
+		role = existing.Role
+	}
+	now := time.Now()
+	if err := s.broker.sqlite.upsertRoomMember(proto.RoomMember{
+		RoomID:      room.ID,
+		SessionID:   sess.SessionID,
+		DisplayName: displayName,
+		Role:        role,
+		JoinedAt:    now,
+	}); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if existing == nil {
+		_ = s.broker.sqlite.insertRoomMessage(proto.RoomMessage{
+			ID:         randomRoomToken("rmsg-", 8),
+			RoomID:     room.ID,
+			Kind:       "system",
+			SenderType: "system",
+			SenderName: "系统",
+			Content:    fmt.Sprintf("%s 加入了群聊。", displayName),
+			CreatedAt:  now,
+			UpdatedAt:  now,
+		})
+		s.broker.NotifyRoomEvent(room.ID, "member_joined")
+	}
+	snap, err := s.buildRoomSnapshot(room.ID, sess)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeSuccess(w, snap)
+}
+
+func (s *Server) HandleRoomDetail(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	sess, ok := s.requireSession(w, r)
+	if !ok {
+		return
+	}
+	roomID := strings.TrimSpace(r.URL.Query().Get("id"))
+	if roomID == "" {
+		writeError(w, http.StatusBadRequest, "缺少房间 ID")
+		return
+	}
+	snap, err := s.buildRoomSnapshot(roomID, sess)
+	if err != nil {
+		if errors.Is(err, errRoomNotFound) {
+			writeError(w, http.StatusNotFound, "群聊不存在")
+		} else if strings.Contains(err.Error(), "forbidden") {
+			writeError(w, http.StatusForbidden, "你不是该群聊成员")
+		} else {
+			writeError(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	writeSuccess(w, snap)
+}
+
+func (s *Server) HandleRoomSSE(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	sess, ok := s.requireSession(w, r)
+	if !ok {
+		return
+	}
+	roomID := strings.TrimSpace(r.URL.Query().Get("id"))
+	if roomID == "" {
+		writeError(w, http.StatusBadRequest, "缺少房间 ID")
+		return
+	}
+	initSnap, err := s.buildRoomSnapshot(roomID, sess)
+	if err != nil {
+		writeError(w, http.StatusForbidden, "无权订阅该群聊")
+		return
+	}
+
+	controller := startSSE(w)
+	evCh, revokedCh, unsubscribe := s.broker.SubscribeRoom(roomID, sess.SessionID)
+	defer unsubscribe()
+
+	if data, err := json.Marshal(initSnap); err == nil {
+		if !writeSSEFrame(w, controller, "event: snapshot\ndata: %s\n\n", data) {
+			return
+		}
+	}
+
+	pingTicker := time.NewTicker(15 * time.Second)
+	defer pingTicker.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-revokedCh:
+			return
+		case <-pingTicker.C:
+			if !writeSSEFrame(w, controller, ": keepalive\n\n") {
+				return
+			}
+		case _, ok := <-evCh:
+			if !ok {
+				return
+			}
+			// 合并瞬间连续的事件
+		drainLoop:
+			for {
+				select {
+				case _, more := <-evCh:
+					if !more {
+						return
+					}
+				default:
+					break drainLoop
+				}
+			}
+			snap, err := s.buildRoomSnapshot(roomID, sess)
+			if err != nil {
+				return
+			}
+			if data, err := json.Marshal(snap); err == nil {
+				if !writeSSEFrame(w, controller, "event: snapshot\ndata: %s\n\n", data) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func (s *Server) HandleRoomAgents(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.requireSession(w, r)
+	if !ok {
+		return
+	}
+	if s.broker == nil || s.broker.sqlite == nil {
+		writeError(w, http.StatusServiceUnavailable, "SQLite 存储未就绪")
+		return
+	}
+	roomID := strings.TrimSpace(r.URL.Query().Get("roomId"))
+
+	switch r.Method {
+	case http.MethodPost:
+		if roomID == "" {
+			writeError(w, http.StatusBadRequest, "缺少 roomId")
+			return
+		}
+		member, err := s.broker.sqlite.getRoomMember(roomID, sess.SessionID)
+		if err != nil || member == nil {
+			writeError(w, http.StatusForbidden, "你不是该群聊成员")
+			return
+		}
+		var req proto.BindRoomAgentRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		deviceID := strings.TrimSpace(req.DeviceID)
+		if !sess.OwnsDevice(deviceID) {
+			writeError(w, http.StatusForbidden, "只能挂载自己已配对的设备")
+			return
+		}
+		mentionName := normalizeMentionName(req.MentionName)
+		if !validMentionNameRe.MatchString(mentionName) || strings.EqualFold(mentionName, "all") {
+			writeError(w, http.StatusBadRequest, "@名称仅支持 1-32 位字母、数字、汉字、下划线或短横线，且不能为 all")
+			return
+		}
+		engine := proto.NormalizeEngine(req.Engine)
+		if engine == "" {
+			writeError(w, http.StatusBadRequest, "请选择 Agent 引擎")
+			return
+		}
+		approvalMode := normalizeRoomApprovalMode(req.ApprovalMode)
+		if approvalMode == "" {
+			writeError(w, http.StatusBadRequest, "无效的权限模式，仅支持 read-only / ask / auto")
+			return
+		}
+		devName := sessionDeviceDisplayName(s.pairing, sess.SessionID, deviceID)
+		if devName == "" {
+			_, _, hostname := s.broker.DeviceStatus(deviceID)
+			devName = hostname
+		}
+		now := time.Now()
+		agent := proto.RoomAgent{
+			ID:             randomRoomToken("rag-", 8),
+			RoomID:         roomID,
+			OwnerSessionID: sess.SessionID,
+			OwnerName:      member.DisplayName,
+			DeviceID:       deviceID,
+			DeviceName:     devName,
+			MentionName:    mentionName,
+			Engine:         engine,
+			Model:          strings.TrimSpace(req.Model),
+			RepoName:       strings.TrimSpace(req.RepoName),
+			ApprovalMode:   approvalMode,
+			CreatedAt:      now,
+			UpdatedAt:      now,
+		}
+		if err := s.broker.sqlite.createRoomAgent(agent); err != nil {
+			if errors.Is(err, errMentionNameConflict) {
+				writeError(w, http.StatusConflict, fmt.Sprintf("群里已存在 @%s，请换一个好区分的名字", mentionName))
+				return
+			}
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		_ = s.broker.sqlite.insertRoomMessage(proto.RoomMessage{
+			ID:         randomRoomToken("rmsg-", 8),
+			RoomID:     roomID,
+			Kind:       "system",
+			SenderType: "system",
+			SenderName: "系统",
+			Content:    fmt.Sprintf("%s 将 @%s（%s · 权限 %s）接入了群聊。", member.DisplayName, agent.MentionName, agent.Engine, agent.ApprovalMode),
+			CreatedAt:  now,
+			UpdatedAt:  now,
+		})
+		s.broker.NotifyRoomEvent(roomID, "agent_bound")
+		snap, err := s.buildRoomSnapshot(roomID, sess)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeSuccess(w, snap)
+
+	case http.MethodPatch, http.MethodPut:
+		if roomID == "" {
+			writeError(w, http.StatusBadRequest, "缺少 roomId")
+			return
+		}
+		var req proto.UpdateRoomAgentRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		existing, err := s.broker.sqlite.getRoomAgent(roomID, strings.TrimSpace(req.AgentID))
+		if err != nil {
+			writeError(w, http.StatusNotFound, "未找到该群 Agent")
+			return
+		}
+		if existing.OwnerSessionID != sess.SessionID {
+			writeError(w, http.StatusForbidden, "仅设备主人本人可以修改自己在群内的 Agent 权限或配置")
+			return
+		}
+		if req.MentionName != "" {
+			mn := normalizeMentionName(req.MentionName)
+			if !validMentionNameRe.MatchString(mn) || strings.EqualFold(mn, "all") {
+				writeError(w, http.StatusBadRequest, "@名称格式无效")
+				return
+			}
+			existing.MentionName = mn
+		}
+		if req.Engine != "" {
+			existing.Engine = proto.NormalizeEngine(req.Engine)
+		}
+		if req.Model != "" {
+			existing.Model = strings.TrimSpace(req.Model)
+		}
+		if req.RepoName != nil {
+			existing.RepoName = strings.TrimSpace(*req.RepoName)
+		}
+		if req.ApprovalMode != "" {
+			mode := normalizeRoomApprovalMode(req.ApprovalMode)
+			if mode == "" {
+				writeError(w, http.StatusBadRequest, "无效的权限模式")
+				return
+			}
+			existing.ApprovalMode = mode
+		}
+		existing.UpdatedAt = time.Now()
+		if err := s.broker.sqlite.updateRoomAgent(*existing); err != nil {
+			if errors.Is(err, errMentionNameConflict) {
+				writeError(w, http.StatusConflict, "群内 @名称已被占用")
+				return
+			}
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		s.broker.NotifyRoomEvent(roomID, "agent_updated")
+		snap, err := s.buildRoomSnapshot(roomID, sess)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeSuccess(w, snap)
+
+	case http.MethodDelete:
+		agentID := strings.TrimSpace(r.URL.Query().Get("agentId"))
+		if roomID == "" || agentID == "" {
+			writeError(w, http.StatusBadRequest, "缺少 roomId 或 agentId")
+			return
+		}
+		member, err := s.broker.sqlite.getRoomMember(roomID, sess.SessionID)
+		if err != nil || member == nil {
+			writeError(w, http.StatusForbidden, "你不是该群聊成员")
+			return
+		}
+		existing, err := s.broker.sqlite.getRoomAgent(roomID, agentID)
+		if err != nil {
+			writeError(w, http.StatusNotFound, "未找到该群 Agent")
+			return
+		}
+		if existing.OwnerSessionID != sess.SessionID && member.Role != "owner" {
+			writeError(w, http.StatusForbidden, "无权移除其他成员的 Agent")
+			return
+		}
+		if err := s.broker.sqlite.deleteRoomAgent(roomID, agentID); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		now := time.Now()
+		_ = s.broker.sqlite.insertRoomMessage(proto.RoomMessage{
+			ID:         randomRoomToken("rmsg-", 8),
+			RoomID:     roomID,
+			Kind:       "system",
+			SenderType: "system",
+			SenderName: "系统",
+			Content:    fmt.Sprintf("@%s 已从群聊中移除。", existing.MentionName),
+			CreatedAt:  now,
+			UpdatedAt:  now,
+		})
+		s.broker.NotifyRoomEvent(roomID, "agent_removed")
+		snap, err := s.buildRoomSnapshot(roomID, sess)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeSuccess(w, snap)
+
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func extractMentionedAgents(content string, explicitIDs []string, agents []proto.RoomAgent) []proto.RoomAgent {
+	byID := make(map[string]proto.RoomAgent, len(agents))
+	byLowerName := make(map[string]proto.RoomAgent, len(agents))
+	for _, ag := range agents {
+		byID[ag.ID] = ag
+		byLowerName[strings.ToLower(ag.MentionName)] = ag
+	}
+
+	seen := make(map[string]bool)
+	var result []proto.RoomAgent
+	add := func(ag proto.RoomAgent) {
+		if !seen[ag.ID] {
+			seen[ag.ID] = true
+			result = append(result, ag)
+		}
+	}
+
+	for _, id := range explicitIDs {
+		if ag, ok := byID[strings.TrimSpace(id)]; ok {
+			add(ag)
+		}
+	}
+
+	runes := []rune(content)
+	for i := 0; i < len(runes); i++ {
+		if runes[i] != '@' {
+			continue
+		}
+		// 避免把邮箱 foo@bar 当成 @mention
+		if i > 0 && (unicode.IsLetter(runes[i-1]) || unicode.IsDigit(runes[i-1]) || runes[i-1] == '_' || runes[i-1] == '.') {
+			continue
+		}
+		j := i + 1
+		for j < len(runes) && (unicode.IsLetter(runes[j]) || unicode.IsDigit(runes[j]) || runes[j] == '_' || runes[j] == '-') {
+			j++
+		}
+		if j == i+1 {
+			continue
+		}
+		token := strings.ToLower(string(runes[i+1 : j]))
+		if token == "all" {
+			for _, ag := range agents {
+				add(ag)
+			}
+			continue
+		}
+		if ag, ok := byLowerName[token]; ok {
+			add(ag)
+		}
+	}
+	return result
+}
+
+func buildRoomAgentPrompt(room proto.Room, target proto.RoomAgent, senderName string, allMsgs []proto.RoomMessage, triggerMsg proto.RoomMessage) string {
+	var recent []proto.RoomMessage
+	seenAnchor := target.LastSeenMessageID == ""
+	for _, m := range allMsgs {
+		if !seenAnchor {
+			if m.ID == target.LastSeenMessageID {
+				seenAnchor = true
+			}
+			continue
+		}
+		if m.Kind == "user" || (m.Kind == "agent_reply" && m.Status == "completed" && strings.TrimSpace(m.Content) != "") {
+			recent = append(recent, m)
+		}
+	}
+	if len(recent) == 0 {
+		recent = append(recent, triggerMsg)
+	}
+	if len(recent) > 25 {
+		recent = recent[len(recent)-25:]
+	}
+
+	var transcript strings.Builder
+	totalRunes := 0
+	for _, m := range recent {
+		line := fmt.Sprintf("[%s]: %s\n", m.SenderName, strings.TrimSpace(m.Content))
+		rLen := len([]rune(line))
+		if totalRunes+rLen > 12000 && transcript.Len() > 0 {
+			break
+		}
+		totalRunes += rLen
+		transcript.WriteString(line)
+	}
+
+	scopeNote := "未绑定特定仓库，可在纯问答/通用上下文模式回答。"
+	if target.RepoName != "" {
+		scopeNote = fmt.Sprintf("关联本地代码仓库 `%s`。", target.RepoName)
+	}
+
+	return fmt.Sprintf(`你正在参与 Airhelm 团队群聊「%s」，你作为成员 %s 设备上的协作 Agent（群内点名 ID: @%s）。
+当前你的群聊权限等级为 %s，%s
+
+以下是你自上次发言以来群聊中新增的对话记录：
+---
+%s---
+
+现在由「%s」在群里直接 @%s 向你提问：
+%s
+
+请直接给出面向群聊协作成员的最终回答（清晰、准确、简洁；群聊展示区会自动隐藏中间工具调用细节，因此请在最终回复中直接给出结论与关键依据）。`,
+		room.Name,
+		target.OwnerName,
+		target.MentionName,
+		target.ApprovalMode,
+		scopeNote,
+		transcript.String(),
+		senderName,
+		target.MentionName,
+		strings.TrimSpace(triggerMsg.Content),
+	)
+}
+
+func (s *Server) HandleRoomMessages(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	sess, ok := s.requireSession(w, r)
+	if !ok {
+		return
+	}
+	if s.broker == nil || s.broker.sqlite == nil {
+		writeError(w, http.StatusServiceUnavailable, "SQLite 存储未就绪")
+		return
+	}
+	roomID := strings.TrimSpace(r.URL.Query().Get("roomId"))
+	if roomID == "" {
+		writeError(w, http.StatusBadRequest, "缺少 roomId")
+		return
+	}
+	room, err := s.broker.sqlite.getRoomByID(roomID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "群聊不存在")
+		return
+	}
+	member, err := s.broker.sqlite.getRoomMember(roomID, sess.SessionID)
+	if err != nil || member == nil {
+		writeError(w, http.StatusForbidden, "你不是该群聊成员")
+		return
+	}
+	var req proto.SendRoomMessageRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	content := strings.TrimSpace(req.Content)
+	if content == "" {
+		writeError(w, http.StatusBadRequest, "消息内容不能为空")
+		return
+	}
+
+	agents, err := s.broker.sqlite.listRoomAgents(roomID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	targets := extractMentionedAgents(content, req.TargetAgentIDs, agents)
+	mentionIDs := make([]string, 0, len(targets))
+	for _, tg := range targets {
+		mentionIDs = append(mentionIDs, tg.ID)
+	}
+
+	now := time.Now()
+	userMsg := proto.RoomMessage{
+		ID:              randomRoomToken("rmsg-", 8),
+		RoomID:          roomID,
+		Kind:            "user",
+		SenderType:      "user",
+		SenderSessionID: sess.SessionID,
+		SenderName:      member.DisplayName,
+		MentionAgentIDs: mentionIDs,
+		Content:         content,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if err := s.broker.sqlite.insertRoomMessage(userMsg); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	allMsgs, _ := s.broker.sqlite.listRoomMessages(roomID, 200)
+	dispatchedDevices := make(map[string]bool)
+
+	for idx, tg := range targets {
+		replyTime := now.Add(time.Duration(idx+1) * time.Microsecond)
+		online, _, _ := s.broker.DeviceStatus(tg.DeviceID)
+		if !online {
+			_ = s.broker.sqlite.insertRoomMessage(proto.RoomMessage{
+				ID:               randomRoomToken("rmsg-", 8),
+				RoomID:           roomID,
+				Kind:             "agent_reply",
+				SenderType:       "agent",
+				SenderAgentID:    tg.ID,
+				SenderName:       "@" + tg.MentionName,
+				SenderEngine:     tg.Engine,
+				ReplyToMessageID: userMsg.ID,
+				TargetAgentID:    tg.ID,
+				Status:           "failed",
+				Content:          "",
+				Error:            fmt.Sprintf("%s 的设备当前离线，无法响应", tg.OwnerName),
+				CreatedAt:        replyTime,
+				UpdatedAt:        replyTime,
+			})
+			continue
+		}
+
+		replyMsg := proto.RoomMessage{
+			ID:               randomRoomToken("rmsg-", 8),
+			RoomID:           roomID,
+			Kind:             "agent_reply",
+			SenderType:       "agent",
+			SenderAgentID:    tg.ID,
+			SenderName:       "@" + tg.MentionName,
+			SenderEngine:     tg.Engine,
+			ReplyToMessageID: userMsg.ID,
+			TargetAgentID:    tg.ID,
+			Status:           "pending",
+			Content:          "",
+			CreatedAt:        replyTime,
+			UpdatedAt:        replyTime,
+		}
+		if err := s.broker.sqlite.insertRoomMessage(replyMsg); err != nil {
+			continue
+		}
+
+		prompt := buildRoomAgentPrompt(*room, tg, member.DisplayName, allMsgs, userMsg)
+		localTaskID := tg.LocalTaskID
+		s.broker.mu.Lock()
+		if localTaskID != "" && s.broker.isTaskDeletedLocked(tg.DeviceID, &proto.Task{ID: localTaskID}) {
+			localTaskID = ""
+		}
+		_ = s.broker.sqlite.updateRoomAgentDispatchState(roomID, tg.ID, userMsg.ID, "")
+
+		// 注意：repo 与 approvalMode 必须强制取自设备主人在 RoomAgent 中的配置，严禁由提问者覆盖
+		cmd := &proto.ActionCommand{
+			ID:        randomRoomToken("act-room-", 6),
+			TaskID:    localTaskID,
+			Action:    "room_prompt",
+			Status:    "pending",
+			CreatedAt: time.Now(),
+			Payload: map[string]any{
+				"roomId":         roomID,
+				"roomName":       room.Name,
+				"replyMessageId": replyMsg.ID,
+				"agentId":        tg.ID,
+				"mentionName":    tg.MentionName,
+				"senderName":     member.DisplayName,
+				"prompt":         prompt,
+				"engine":         tg.Engine,
+				"model":          tg.Model,
+				"repo":           tg.RepoName,
+				"approvalMode":   normalizeRoomApprovalMode(tg.ApprovalMode),
+				"localTaskId":    localTaskID,
+			},
+		}
+		s.broker.pendingActions[tg.DeviceID] = append(s.broker.pendingActions[tg.DeviceID], cmd)
+		s.broker.actionHistory[cmd.ID] = cmd
+		s.broker.persistDeviceLocked(tg.DeviceID, true)
+		s.broker.mu.Unlock()
+		dispatchedDevices[tg.DeviceID] = true
+	}
+
+	for devID := range dispatchedDevices {
+		s.broker.NotifyDeviceAction(devID)
+	}
+	s.broker.NotifyRoomEvent(roomID, "message")
+
+	snap, err := s.buildRoomSnapshot(roomID, sess)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeSuccess(w, snap)
+}
+
+func (s *Server) HandleRoomLeave(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	sess, ok := s.requireSession(w, r)
+	if !ok {
+		return
+	}
+	if s.broker == nil || s.broker.sqlite == nil {
+		writeError(w, http.StatusServiceUnavailable, "SQLite 存储未就绪")
+		return
+	}
+	roomID := strings.TrimSpace(r.URL.Query().Get("roomId"))
+	if roomID == "" {
+		writeError(w, http.StatusBadRequest, "缺少 roomId")
+		return
+	}
+	member, err := s.broker.sqlite.getRoomMember(roomID, sess.SessionID)
+	if err != nil || member == nil {
+		writeError(w, http.StatusForbidden, "你不是该群聊成员")
+		return
+	}
+	now := time.Now()
+	_ = s.broker.sqlite.insertRoomMessage(proto.RoomMessage{
+		ID:         randomRoomToken("rmsg-", 8),
+		RoomID:     roomID,
+		Kind:       "system",
+		SenderType: "system",
+		SenderName: "系统",
+		Content:    fmt.Sprintf("%s 退出了群聊。", member.DisplayName),
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	})
+	if err := s.broker.sqlite.leaveOrDeleteRoom(roomID, sess.SessionID); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.broker.NotifyRoomEvent(roomID, "member_left")
+	writeSuccess(w, map[string]any{"left": true})
+}
+
+// HandleRoomCallback 接收设备端完成（或等待审批/失败）后的最终结果回调，仅写入群聊最终结论
+func (s *Server) HandleRoomCallback(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	deviceID, ok := s.pairing.AuthenticateDevice(r, r.Header.Get("X-Agent-Device-ID"), "")
+	if !ok || deviceID == "" {
+		writeError(w, http.StatusUnauthorized, "未授权的设备回调请求")
+		return
+	}
+	if s.broker == nil || s.broker.sqlite == nil {
+		writeError(w, http.StatusServiceUnavailable, "SQLite 存储未就绪")
+		return
+	}
+	var req proto.RoomAgentCallbackRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid callback payload")
+		return
+	}
+	if strings.TrimSpace(req.RoomID) == "" || strings.TrimSpace(req.MessageID) == "" || strings.TrimSpace(req.AgentID) == "" {
+		writeError(w, http.StatusBadRequest, "missing roomId, messageId, or agentId")
+		return
+	}
+
+	ag, err := s.broker.sqlite.getRoomAgent(req.RoomID, req.AgentID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "room agent not found")
+		return
+	}
+	if ag.DeviceID != deviceID {
+		writeError(w, http.StatusForbidden, "device mismatch for room agent callback")
+		return
+	}
+
+	if strings.TrimSpace(req.LocalTaskID) != "" {
+		_ = s.broker.sqlite.updateRoomAgentDispatchState(req.RoomID, req.AgentID, "", strings.TrimSpace(req.LocalTaskID))
+	}
+
+	status := strings.ToLower(strings.TrimSpace(req.Status))
+	switch status {
+	case "running", "waiting_approval", "completed", "failed":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid callback status")
+		return
+	}
+
+	content := ""
+	errMsg := strings.TrimSpace(req.Error)
+	if status == "completed" {
+		content = strings.TrimSpace(req.Content)
+		if content == "" {
+			content = "（已完成处理，未返回正文内容）"
+		}
+		errMsg = ""
+	}
+
+	if _, err := s.broker.sqlite.updateRoomMessageCallback(req.RoomID, req.MessageID, status, content, errMsg, time.Now()); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	s.broker.NotifyRoomEvent(req.RoomID, "callback_"+status)
+	writeSuccess(w, map[string]any{"ok": true})
+}

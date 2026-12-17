@@ -240,6 +240,10 @@ type BrokerClient struct {
 	notifyMu       sync.Mutex
 	notifySeeded   bool
 	lastTaskStatus map[string]model.TaskStatus
+
+	// 群聊回调状态去重 (replyMessageID -> last status)
+	roomReportedMu sync.Mutex
+	roomReported   map[string]string
 }
 
 func (c *BrokerClient) GetActiveSubscribedTaskIDs() []string {
@@ -919,6 +923,7 @@ func (c *BrokerClient) SendHeartbeatOnce() ([]*model.ActionCommand, error) {
 	}
 	c.hasRunningNativeTask = hasRunningNative
 	c.checkAndDispatchNotifications(sanitizedTasks, hostname)
+	c.syncRoomTaskStatuses(tasks)
 
 	// 定期 (每 30 秒) 扫描 ~/.airhelm/plugins 下的本地数据源插件描述
 	c.sourcesMu.Lock()
@@ -1128,7 +1133,7 @@ func (c *BrokerClient) ApplyActions(actions []*model.ActionCommand) {
 			c.cancelOrchChildren(act.TaskID)
 		}
 
-		if act.TaskID != "" && act.Action != "claim" {
+		if act.TaskID != "" && act.Action != "claim" && !(act.Action == "room_prompt" && store.GetStore().IsTaskDeleted(act.TaskID)) {
 			// 单会话严格 FIFO 队列顺序调度执行，杜绝并发竞争乱序与向已关闭 channel 发送崩溃
 			if !c.enqueueTaskAction(act.TaskID, act) {
 				log.Printf("⚠️ 任务 %s 已处于删除或终止状态，跳过指令派发: %s", act.TaskID, act.Action)
@@ -1179,6 +1184,9 @@ func (c *BrokerClient) cancelOrchChildren(parentTaskID string) {
 
 // handleExecutionFinished 处理单轮执行完毕后的自动出队流转 (队列优先) 及多 Agent 协作自动回传唤醒
 func (c *BrokerClient) handleExecutionFinished(taskID string, stopped bool) {
+	if finishedTask, gErr := store.GetStore().GetTask(taskID); gErr == nil && finishedTask != nil {
+		c.notifyRoomTaskFinished(finishedTask, stopped)
+	}
 	if stopped {
 		if mgr := c.getOrchManager(); mgr != nil {
 			mgr.HandleTaskExecutionFinished(taskID, true)
@@ -1272,6 +1280,12 @@ func (c *BrokerClient) handleExecutionFinished(taskID string, stopped bool) {
 	}
 	if nextItem.SenderLabel != "" {
 		extraMap["sender_label"] = nextItem.SenderLabel
+	}
+	if nextItem.RoomReplyMessageID != "" {
+		extraMap["room_reply_message_id"] = nextItem.RoomReplyMessageID
+	}
+	if nextItem.ApprovalMode != "" {
+		extraMap["approval_mode"] = nextItem.ApprovalMode
 	}
 
 	_, err = c.ingressMgr.CorrectAndResumeTask(taskID, nextItem.Prompt, nextItem.Repo, extraMap)
@@ -1416,6 +1430,11 @@ func (c *BrokerClient) executeActionAsync(act *model.ActionCommand) {
 			c.TriggerFastSync()
 		})
 		c.recordACK(act.ID, "", act.Action, "ACKED", "")
+		return
+	}
+
+	if act.Action == "room_prompt" {
+		c.handleRoomPromptAction(act)
 		return
 	}
 

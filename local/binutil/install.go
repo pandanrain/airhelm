@@ -13,11 +13,13 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/pandanrain/airhelm/proto"
 )
 
-const DefaultGitHubRepo = "pandanrain/Airhelm"
+const DefaultGitHubRepo = proto.DefaultGitHubRepo
 
-var githubReleaseBaseURL = "https://github.com"
+var githubReleaseBaseURL = proto.GitHubReleaseBaseURL
 
 // SafeInstallBinary 安全原子替换二进制文件，并对 macOS (Darwin) 执行代码签名保护，避免 AMFI 杀进程
 func SafeInstallBinary(srcPath, targetPath, signID string) error {
@@ -90,10 +92,7 @@ func isLoopbackServerURL(raw string) bool {
 }
 
 func resolveGitHubRepo() string {
-	if envRepo := strings.TrimSpace(os.Getenv("AIRHELM_GITHUB_REPO")); envRepo != "" {
-		return strings.Trim(envRepo, "/")
-	}
-	return DefaultGitHubRepo
+	return proto.ResolveGitHubRepo()
 }
 
 func extractBinaryFromTarGz(archive []byte, binaryName string) ([]byte, error) {

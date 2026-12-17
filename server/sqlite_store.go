@@ -42,6 +42,61 @@ CREATE TABLE IF NOT EXISTS webpush_subscriptions (
 	updated_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_webpush_subscriptions_session ON webpush_subscriptions(session_id);
+CREATE TABLE IF NOT EXISTS rooms (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	invite_code TEXT NOT NULL UNIQUE,
+	created_by_session_id TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS room_members (
+	room_id TEXT NOT NULL,
+	session_id TEXT NOT NULL,
+	display_name TEXT NOT NULL,
+	role TEXT NOT NULL DEFAULT 'member',
+	joined_at INTEGER NOT NULL,
+	PRIMARY KEY (room_id, session_id)
+);
+CREATE INDEX IF NOT EXISTS idx_room_members_session ON room_members(session_id);
+CREATE TABLE IF NOT EXISTS room_agents (
+	id TEXT PRIMARY KEY,
+	room_id TEXT NOT NULL,
+	owner_session_id TEXT NOT NULL,
+	owner_name TEXT NOT NULL DEFAULT '',
+	device_id TEXT NOT NULL,
+	device_name TEXT NOT NULL DEFAULT '',
+	mention_name TEXT NOT NULL,
+	engine TEXT NOT NULL,
+	model TEXT NOT NULL DEFAULT '',
+	repo_name TEXT NOT NULL DEFAULT '',
+	approval_mode TEXT NOT NULL DEFAULT 'read-only',
+	last_seen_message_id TEXT NOT NULL DEFAULT '',
+	local_task_id TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_room_agents_mention ON room_agents(room_id, LOWER(mention_name));
+CREATE INDEX IF NOT EXISTS idx_room_agents_room ON room_agents(room_id);
+CREATE TABLE IF NOT EXISTS room_messages (
+	id TEXT PRIMARY KEY,
+	room_id TEXT NOT NULL,
+	kind TEXT NOT NULL,
+	sender_type TEXT NOT NULL,
+	sender_session_id TEXT NOT NULL DEFAULT '',
+	sender_agent_id TEXT NOT NULL DEFAULT '',
+	sender_name TEXT NOT NULL,
+	sender_engine TEXT NOT NULL DEFAULT '',
+	mention_agent_ids_json TEXT NOT NULL DEFAULT '[]',
+	reply_to_message_id TEXT NOT NULL DEFAULT '',
+	target_agent_id TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT '',
+	content TEXT NOT NULL DEFAULT '',
+	error TEXT NOT NULL DEFAULT '',
+	created_at_ns INTEGER NOT NULL,
+	updated_at_ns INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_room_messages_room_time ON room_messages(room_id, created_at_ns);
 `
 
 type brokerSQLiteStore struct {

@@ -386,4 +386,13 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/agent/assets/upload", s.HandlePostAssetUpload)
 	mux.HandleFunc("/api/agent/assets/view", s.HandleGetAssetView)
 	mux.HandleFunc("/api/agent/assets/delete", s.HandleDeleteTaskAssets)
+
+	mux.HandleFunc("/api/agent/rooms", s.HandleRooms)
+	mux.HandleFunc("/api/agent/rooms/join", s.HandleRoomJoin)
+	mux.HandleFunc("/api/agent/rooms/detail", s.HandleRoomDetail)
+	mux.HandleFunc("/api/agent/rooms/stream", s.HandleRoomSSE)
+	mux.HandleFunc("/api/agent/rooms/agents", s.HandleRoomAgents)
+	mux.HandleFunc("/api/agent/rooms/messages", s.HandleRoomMessages)
+	mux.HandleFunc("/api/agent/rooms/leave", s.HandleRoomLeave)
+	mux.HandleFunc("/api/agent/rooms/callback", s.HandleRoomCallback)
 }
