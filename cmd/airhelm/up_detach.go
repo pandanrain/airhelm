@@ -24,12 +24,12 @@ type upRuntimeState struct {
 	UpdatedAt  string `json:"updatedAt"`
 }
 
-func upRuntimeStatePath(home string) string {
-	return filepath.Join(airpaths.RunDir(home), "up-state.json")
+func upRuntimeStatePath() string {
+	return filepath.Join(airpaths.RunDir(), "up-state.json")
 }
 
-func saveUpRuntimeState(home string, st upRuntimeState) error {
-	p := upRuntimeStatePath(home)
+func saveUpRuntimeState(st upRuntimeState) error {
+	p := upRuntimeStatePath()
 	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
 		return err
 	}
@@ -40,8 +40,8 @@ func saveUpRuntimeState(home string, st upRuntimeState) error {
 	return os.WriteFile(p, raw, 0600)
 }
 
-func loadUpRuntimeState(home string) *upRuntimeState {
-	raw, err := os.ReadFile(upRuntimeStatePath(home))
+func loadUpRuntimeState() *upRuntimeState {
+	raw, err := os.ReadFile(upRuntimeStatePath())
 	if err != nil {
 		return nil
 	}
@@ -52,13 +52,13 @@ func loadUpRuntimeState(home string) *upRuntimeState {
 	return &st
 }
 
-func clearUpRuntimeState(home string, expectedPID int) {
+func clearUpRuntimeState(expectedPID int) {
 	if expectedPID > 0 {
-		if st := loadUpRuntimeState(home); st != nil && st.PID != 0 && st.PID != expectedPID {
+		if st := loadUpRuntimeState(); st != nil && st.PID != 0 && st.PID != expectedPID {
 			return
 		}
 	}
-	_ = os.Remove(upRuntimeStatePath(home))
+	_ = os.Remove(upRuntimeStatePath())
 }
 
 func buildDetachedUpArgs(addr, serverURL, tunnelMode string, localOnly bool) []string {
@@ -78,9 +78,9 @@ func buildDetachedUpArgs(addr, serverURL, tunnelMode string, localOnly bool) []s
 	return args
 }
 
-func runUpDetached(home string, cfg *config.AgentConfig, addr, serverURL, tunnelMode string, localOnly, noPair bool, out io.Writer) error {
+func runUpDetached(cfg *config.AgentConfig, addr, serverURL, tunnelMode string, localOnly, noPair bool, out io.Writer) error {
 	workerArgs := buildDetachedUpArgs(addr, serverURL, tunnelMode, localOnly)
-	svc := agentServiceForHome(home).withArgs(workerArgs)
+	svc := localAgentService().withArgs(workerArgs)
 
 	managedBy := ""
 	if err := svc.install(); err == nil {
@@ -102,7 +102,7 @@ func runUpDetached(home string, cfg *config.AgentConfig, addr, serverURL, tunnel
 	for time.Now().Before(deadline) {
 		pid := daemon.GetDaemonPID()
 		if pid > 0 {
-			if cur := loadUpRuntimeState(home); cur != nil && cur.PID == pid && cur.WebURL != "" {
+			if cur := loadUpRuntimeState(); cur != nil && cur.PID == pid && cur.WebURL != "" {
 				st = cur
 				break
 			}
@@ -143,11 +143,15 @@ func runUpDetached(home string, cfg *config.AgentConfig, addr, serverURL, tunnel
 	fmt.Fprintf(out, "  Workspace : %s (%d git repos)\n", cfg.WorkspaceRoot, len(repos))
 	fmt.Fprintf(out, "  Engine    : %s (%d/%d engines detected)\n", cfg.DefaultEngine, availCount, len(engines))
 	fmt.Fprintf(out, "  Gate Mode : %s\n", cfg.ApprovalMode)
-	if webURL != "" {
+	if webURL != "" && isLoopbackHost(webURL) {
 		fmt.Fprintf(out, "  Local     : %s\n", webURL)
-	}
-	if mobileURL != "" && mobileURL != webURL {
+		if mobileURL != "" && mobileURL != webURL {
+			fmt.Fprintf(out, "  Remote    : %s\n", mobileURL)
+		}
+	} else if mobileURL != "" {
 		fmt.Fprintf(out, "  Remote    : %s\n", mobileURL)
+	} else if webURL != "" {
+		fmt.Fprintf(out, "  Remote    : %s\n", webURL)
 	}
 	fmt.Fprintf(out, "  Logs      : airhelm logs\n")
 	fmt.Fprintf(out, "  Stop      : airhelm down\n")
@@ -155,7 +159,7 @@ func runUpDetached(home string, cfg *config.AgentConfig, addr, serverURL, tunnel
 
 	if !noPair && webURL != "" {
 		hostname, _ := os.Hostname()
-		if dc, err := creds.EnsureDeviceCreds("", webURL, hostname); err == nil {
+		if dc, err := creds.EnsureDeviceCreds(webURL, hostname); err == nil {
 			printAndAwaitPair(out, webURL, mobileURL, dc, nil)
 		}
 	}
@@ -163,7 +167,6 @@ func runUpDetached(home string, cfg *config.AgentConfig, addr, serverURL, tunnel
 }
 
 func handleAgentDown() error {
-	home, _ := os.UserHomeDir()
 	svc := localAgentService()
 	stoppedAny := false
 
@@ -181,7 +184,7 @@ func handleAgentDown() error {
 		stoppedAny = true
 	}
 
-	clearUpRuntimeState(home, 0)
+	clearUpRuntimeState(0)
 	if stoppedAny {
 		fmt.Println("✓ Airhelm 后台服务已停止并移除常驻托管。")
 	} else {

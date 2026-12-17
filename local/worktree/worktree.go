@@ -16,7 +16,9 @@ import (
 
 	"github.com/pandanrain/airhelm/local/creds"
 	"github.com/pandanrain/airhelm/local/model"
+	"github.com/pandanrain/airhelm/local/paths"
 	"github.com/pandanrain/airhelm/proto"
+	"gopkg.in/yaml.v3"
 )
 
 // DefaultGitTimeout 标准 Git 子进程超时时间，杜绝子进程死锁阻塞守护进程主协程
@@ -127,7 +129,7 @@ func SaveAttachmentsToWorktree(worktreeDir string, rawAttachments any) []string 
 
 				// 仅当目标主机为受控 Agent 服务且为附件接口路径时，才附带设备凭据
 				if isInternalGovHost && strings.HasPrefix(parsedTarget.Path, "/api/agent/assets/view") {
-					if dc, err := creds.EnsureDeviceCreds("", serverURL, ""); err == nil && dc != nil && dc.DeviceSecret != "" {
+					if dc, err := creds.EnsureDeviceCreds(serverURL, ""); err == nil && dc != nil && dc.DeviceSecret != "" {
 						req.Header.Set("X-Agent-Device-ID", dc.DeviceID)
 						req.Header.Set("Authorization", "Bearer "+dc.DeviceSecret)
 					}
@@ -166,7 +168,20 @@ func SaveAttachmentsToWorktree(worktreeDir string, rawAttachments any) []string 
 }
 
 func loadRelayServerURL() string {
-	return creds.LoadAgentURL("")
+	if raw, err := os.ReadFile(paths.ConfigPath()); err == nil {
+		var partial struct {
+			RemoteControl struct {
+				ServerURL string `yaml:"server_url"`
+			} `yaml:"remote_control"`
+		}
+		if yaml.Unmarshal(raw, &partial) == nil && strings.TrimSpace(partial.RemoteControl.ServerURL) != "" {
+			return strings.TrimRight(strings.TrimSpace(partial.RemoteControl.ServerURL), "/")
+		}
+	}
+	if envURL := strings.TrimSpace(os.Getenv("AIRHELM_SERVER_URL")); envURL != "" {
+		return strings.TrimRight(envURL, "/")
+	}
+	return ""
 }
 
 // ParseTaskAttachments 将用户端或指令传入的附件参数标准化为 TaskAttachment 实体列表

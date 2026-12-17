@@ -43,8 +43,8 @@ func runInitCommand(args []string, in io.Reader, out io.Writer) error {
 		return fmt.Errorf("load config: %w", err)
 	}
 
-	home, _ := os.UserHomeDir()
-	_ = os.MkdirAll(paths.RootDir(home), 0755)
+	userHome, _ := os.UserHomeDir()
+	_ = os.MkdirAll(paths.RootDir(), 0755)
 
 	defaultServer := strings.TrimSpace(cfg.RemoteControl.ServerURL)
 	if serverURL != "" {
@@ -58,8 +58,8 @@ func runInitCommand(args []string, in io.Reader, out io.Writer) error {
 	if workspace != "" {
 		defaultWorkspace = strings.TrimSpace(workspace)
 	}
-	if defaultWorkspace == "" && home != "" {
-		defaultWorkspace = filepath.Join(home, "workspace")
+	if defaultWorkspace == "" && userHome != "" {
+		defaultWorkspace = filepath.Join(userHome, "workspace")
 	}
 
 	reader := bufio.NewReader(in)
@@ -70,12 +70,12 @@ func runInitCommand(args []string, in io.Reader, out io.Writer) error {
 			defaultServer = v
 		}
 		if v := promptWithDefault(reader, out, "Workspace root directory", defaultWorkspace); v != "" {
-			defaultWorkspace = expandHomePath(v, home)
+			defaultWorkspace = expandHomePath(v, userHome)
 		}
 	}
 
 	cfg.RemoteControl.ServerURL = strings.TrimRight(defaultServer, "/")
-	cfg.WorkspaceRoot = expandHomePath(defaultWorkspace, home)
+	cfg.WorkspaceRoot = expandHomePath(defaultWorkspace, userHome)
 
 	engines := cfg.DiscoverEngines()
 	repos := cfg.DiscoverRepoSummaries(true)

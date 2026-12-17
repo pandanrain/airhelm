@@ -46,7 +46,7 @@ func GetStore() *LocalStore {
 		if defaultStore != nil {
 			return
 		}
-		storePath := paths.TasksStatePath("")
+		storePath := paths.TasksStatePath()
 		defaultStore = NewLocalStore(storePath)
 		_ = defaultStore.Load()
 	})

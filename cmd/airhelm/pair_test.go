@@ -13,6 +13,7 @@ import (
 func TestDoDeviceRequestDoesNotLeakRelaySessionToUntrustedServer(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("AIRHELM_DIR", "")
 	t.Setenv("AGENT_BOOTSTRAP_SECRET", "bootstrap-secret-xyz")
 
 	credsDir := filepath.Join(home, ".airhelm", "creds")

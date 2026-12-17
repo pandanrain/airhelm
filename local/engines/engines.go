@@ -90,15 +90,20 @@ type RunRequest struct {
 	Interactive bool   `json:"interactive,omitempty"`
 }
 
-// Manager discovers, probes, and constructs commands for external engine plugins under ~/.airhelm/engines/.
+// Manager discovers, probes, and constructs commands for external engine plugins under <AIRHELM_DIR>/engines/.
 type Manager struct {
-	home          string
+	rootDir       string
 	workspaceRoot string
 }
 
-// NewManager creates an external engine plugin manager rooted at home (defaulting to user home).
-func NewManager(home, workspaceRoot string) *Manager {
-	return &Manager{home: home, workspaceRoot: workspaceRoot}
+// NewManager creates an external engine plugin manager rooted at paths.RootDir().
+func NewManager(workspaceRoot string) *Manager {
+	return &Manager{workspaceRoot: workspaceRoot}
+}
+
+// NewManagerForDir creates an external engine plugin manager rooted at rootDir.
+func NewManagerForDir(rootDir, workspaceRoot string) *Manager {
+	return &Manager{rootDir: rootDir, workspaceRoot: workspaceRoot}
 }
 
 // IsReservedID reports whether an ID conflicts with built-in Airhelm engine IDs or aliases.
@@ -106,9 +111,9 @@ func IsReservedID(id string) bool {
 	return reservedEngineIDs[strings.ToLower(strings.TrimSpace(id))]
 }
 
-// DiscoverManifests loads all valid external engine manifests from ~/.airhelm/engines/*/engine.yaml.
+// DiscoverManifests loads all valid external engine manifests from <AIRHELM_DIR>/engines/*/engine.yaml.
 func (m *Manager) DiscoverManifests() []Manifest {
-	root := paths.EnginesDir(m.home)
+	root := paths.EnginesDirForDir(m.rootDir)
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return nil
@@ -161,7 +166,7 @@ func (m *Manager) FindManifest(engineID string) (Manifest, error) {
 			return mf, nil
 		}
 	}
-	return Manifest{}, fmt.Errorf("external engine %q not installed in %s", id, paths.EnginesDir(m.home))
+	return Manifest{}, fmt.Errorf("external engine %q not installed in %s", id, paths.EnginesDirForDir(m.rootDir))
 }
 
 // HasEngine reports whether an external engine plugin with the given ID is installed.
@@ -234,7 +239,7 @@ func (m *Manager) buildEnv(mf Manifest, action string, extra ...string) []string
 		"AIRHELM_ENGINE_ID="+mf.ID,
 		"AIRHELM_ENGINE_ACTION="+action,
 		"AIRHELM_ENGINE_DIR="+mf.Dir,
-		"AIRHELM_DIR="+paths.RootDir(m.home),
+		"AIRHELM_DIR="+paths.ResolveDir(m.rootDir),
 	)
 	if m.workspaceRoot != "" {
 		env = append(env, "AIRHELM_WORKSPACE_ROOT="+m.workspaceRoot)
@@ -432,8 +437,13 @@ func toEngineInfo(mf Manifest, probe ProbeResult) proto.EngineInfo {
 	}
 }
 
-// InitScaffold creates a starter external engine plugin under ~/.airhelm/engines/<id>.
-func InitScaffold(home, id, name string) (string, error) {
+// InitScaffold creates a starter external engine plugin under <AIRHELM_DIR>/engines/<id>.
+func InitScaffold(id, name string) (string, error) {
+	return InitScaffoldForDir("", id, name)
+}
+
+// InitScaffoldForDir creates a starter external engine plugin under <rootDir>/engines/<id>.
+func InitScaffoldForDir(rootDir, id, name string) (string, error) {
 	id = strings.ToLower(strings.TrimSpace(id))
 	if !validEngineIDRe.MatchString(id) {
 		return "", fmt.Errorf("invalid engine plugin id %q (use lowercase letters, digits, '-' or '_')", id)
@@ -445,7 +455,7 @@ func InitScaffold(home, id, name string) (string, error) {
 		name = id
 	}
 
-	dir := filepath.Join(paths.EnginesDir(home), id)
+	dir := filepath.Join(paths.EnginesDirForDir(rootDir), id)
 	if _, err := os.Stat(dir); err == nil {
 		return "", fmt.Errorf("engine plugin %q already exists at %s", id, dir)
 	}

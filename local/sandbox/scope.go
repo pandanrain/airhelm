@@ -59,15 +59,20 @@ func ResolvePolicy(task *model.Task, nativeContinuation bool) Policy {
 	}
 }
 
-// PrepareScopedCredsDir 为当前任务生成按作用域裁剪后的临时凭据目录 (~/.airhelm/run/sessions/<taskID>/creds)
-func PrepareScopedCredsDir(home, taskID string, policy Policy) (string, func(), error) {
-	scopedDir := filepath.Join(paths.TaskSessionDir(home, taskID), "creds")
+// PrepareScopedCredsDir 为当前任务生成按作用域裁剪后的临时凭据目录 (<AIRHELM_DIR>/run/sessions/<taskID>/creds)
+func PrepareScopedCredsDir(taskID string, policy Policy) (string, func(), error) {
+	return PrepareScopedCredsDirForDir("", taskID, policy)
+}
+
+// PrepareScopedCredsDirForDir 为指定根目录下的任务生成按作用域裁剪后的临时凭据目录
+func PrepareScopedCredsDirForDir(rootDir, taskID string, policy Policy) (string, func(), error) {
+	scopedDir := filepath.Join(paths.TaskSessionDirForDir(rootDir, taskID), "creds")
 	_ = os.RemoveAll(scopedDir)
 	if err := os.MkdirAll(scopedDir, 0700); err != nil {
 		return "", func() {}, err
 	}
 
-	all := creds.LoadAll(home)
+	all := creds.LoadAllForDir(rootDir)
 
 	// 1. Relay 凭据
 	if slices.Contains(policy.AllowedMCPs, "relay") && len(all.Relay) > 0 {

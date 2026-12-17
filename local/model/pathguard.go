@@ -50,12 +50,11 @@ func IsProtectedUserPathForHome(home, rawPath string) bool {
 	return false
 }
 
-// SafeDaemonWorkDir returns ~/.airhelm (creating it if needed) so background daemons
-// and spawned child CLI hosts never inherit $HOME as their working directory.
+// SafeDaemonWorkDir returns $AIRHELM_DIR (~/.airhelm by default, creating it if needed)
+// so background daemons and spawned child CLI hosts never inherit $HOME as their working directory.
 func SafeDaemonWorkDir() string {
-	home, err := os.UserHomeDir()
-	if err == nil && strings.TrimSpace(home) != "" {
-		dir := paths.RootDir(home)
+	dir := paths.RootDir()
+	if strings.TrimSpace(dir) != "" {
 		if mkErr := os.MkdirAll(dir, 0755); mkErr == nil {
 			return dir
 		}

@@ -13,10 +13,10 @@ import (
 )
 
 func handlePluginCommand(args []string) error {
-	return runPluginCommand(args, "", os.Stdout)
+	return runPluginCommand(args, os.Stdout)
 }
 
-func runPluginCommand(args []string, home string, out io.Writer) error {
+func runPluginCommand(args []string, out io.Writer) error {
 	sub := "list"
 	var rest []string
 	if len(args) > 0 {
@@ -31,10 +31,10 @@ func runPluginCommand(args []string, home string, out io.Writer) error {
 		if cfg != nil {
 			ws = cfg.WorkspaceRoot
 		}
-		mgr := plugins.NewManager(home, ws)
+		mgr := plugins.NewManager(ws)
 		descs := mgr.DiscoverDescriptors()
 		if len(descs) == 0 {
-			fmt.Fprintf(out, "No source plugins installed in %s\n", paths.PluginsDir(home))
+			fmt.Fprintf(out, "No source plugins installed in %s\n", paths.PluginsDir())
 			fmt.Fprintln(out, "Run `airhelm plugin init <id>` to create one.")
 			return nil
 		}
@@ -64,7 +64,7 @@ func runPluginCommand(args []string, home string, out io.Writer) error {
 		if fs.NArg() == 0 {
 			return fmt.Errorf("usage: airhelm plugin init <id> [--name \"Display Name\"] [--no-ui]")
 		}
-		dir, err := plugins.InitScaffold(home, fs.Arg(0), name, !noUI)
+		dir, err := plugins.InitScaffold(fs.Arg(0), name, !noUI)
 		if err != nil {
 			return err
 		}

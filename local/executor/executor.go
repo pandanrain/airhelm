@@ -440,7 +440,7 @@ func (m *ExecutorManager) StartExecution(task *model.Task, interactive bool) err
 	// 1. 先拿设备的执行槽：槽位已满或引擎达单实例并发上限时进入队列排队
 	resolvedEngine := model.ResolveEngine(task.ID, task.Engine)
 	maxEngineConc := 0
-	if mf, extErr := engines.NewManager("", cfg.WorkspaceRoot).FindManifest(resolvedEngine); extErr == nil {
+	if mf, extErr := engines.NewManager(cfg.WorkspaceRoot).FindManifest(resolvedEngine); extErr == nil {
 		maxEngineConc = mf.MaxConcurrency
 	}
 	granted, queuePos := m.TryAcquireSlotForEngine(task.ID, resolvedEngine, maxEngineConc, func() error {
@@ -474,7 +474,7 @@ func (m *ExecutorManager) StartExecution(task *model.Task, interactive bool) err
 func (m *ExecutorManager) StartNativeContinuation(task *model.Task) error {
 	norm := model.NormalizeEngine(task.Engine)
 	supportsExtResume := false
-	if mf, extErr := engines.NewManager("", "").FindManifest(norm); extErr == nil && mf.SupportsResume {
+	if mf, extErr := engines.NewManager("").FindManifest(norm); extErr == nil && mf.SupportsResume {
 		supportsExtResume = true
 	}
 	if !task.IsExternalMirror || task.NativeSessionID == "" ||
@@ -780,7 +780,7 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 		}
 
 	default:
-		extMgr := engines.NewManager("", cfg.WorkspaceRoot)
+		extMgr := engines.NewManager(cfg.WorkspaceRoot)
 		mf, extErr := extMgr.FindManifest(engine)
 		if extErr != nil {
 			m.mu.Unlock()
@@ -813,8 +813,7 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 		instanceEngineMaxConc = mf.MaxConcurrency
 	}
 	policy := sandbox.ResolvePolicy(task, nativeContinuation)
-	homeDir, _ := os.UserHomeDir()
-	scopedCredsDir, scopedCleanup, _ := sandbox.PrepareScopedCredsDir(homeDir, task.ID, policy)
+	scopedCredsDir, scopedCleanup, _ := sandbox.PrepareScopedCredsDir(task.ID, policy)
 	combinedCleanup := func() {
 		if scopedCleanup != nil {
 			scopedCleanup()
@@ -843,8 +842,7 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 		if task.RepoPath != "" {
 			cmd.Dir = task.RepoPath
 		} else {
-			home, _ := os.UserHomeDir()
-			cmd.Dir = paths.TaskSessionDir(home, task.ID)
+			cmd.Dir = paths.TaskSessionDir(task.ID)
 			_ = os.MkdirAll(cmd.Dir, 0755)
 		}
 	}

@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/xml"
 	"fmt"
 	"os"
@@ -24,6 +26,9 @@ const (
 
 type agentService struct {
 	home        string
+	rootDir     string
+	label       string
+	unitName    string
 	domain      string
 	plist       string
 	systemdUnit string
@@ -54,18 +59,70 @@ func (s agentService) managerLabel() string {
 	}
 }
 
-func localAgentService() agentService {
-	home, _ := os.UserHomeDir()
-	return agentServiceForHome(home)
+func sanitizeServiceSlug(name string) string {
+	var b strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastDash = false
+		} else if !lastDash && b.Len() > 0 {
+			b.WriteByte('-')
+			lastDash = true
+		}
+		if b.Len() >= 24 {
+			break
+		}
+	}
+	slug := strings.Trim(b.String(), "-")
+	if slug == "" {
+		return "instance"
+	}
+	return slug
 }
 
-func agentServiceForHome(home string) agentService {
+func serviceNamesForDir(home, rootDir string) (label, unit string) {
+	cleanRoot := filepath.Clean(rootDir)
+	if home != "" && cleanRoot == filepath.Join(filepath.Clean(home), ".airhelm") {
+		return agentServiceLabel, agentSystemdUnit
+	}
+	sum := sha256.Sum256([]byte(cleanRoot))
+	suffix := sanitizeServiceSlug(filepath.Base(cleanRoot)) + "-" + hex.EncodeToString(sum[:4])
+	return agentServiceLabel + "." + suffix, "airhelm-" + suffix + ".service"
+}
+
+func localAgentService() agentService {
+	home, _ := os.UserHomeDir()
+	return agentServiceForDir(home, airpaths.RootDir())
+}
+
+func agentServiceForDir(home, rootDir string) agentService {
+	if strings.TrimSpace(rootDir) == "" {
+		if home != "" {
+			rootDir = filepath.Join(home, ".airhelm")
+		} else {
+			rootDir = airpaths.RootDir()
+		}
+	}
+	cleanRoot := filepath.Clean(rootDir)
+	label, unitName := serviceNamesForDir(home, cleanRoot)
 	return agentService{
 		home:        home,
+		rootDir:     cleanRoot,
+		label:       label,
+		unitName:    unitName,
 		domain:      fmt.Sprintf("gui/%d", os.Getuid()),
-		plist:       filepath.Join(home, "Library", "LaunchAgents", agentServiceLabel+".plist"),
-		systemdUnit: filepath.Join(home, ".config", "systemd", "user", agentSystemdUnit),
+		plist:       filepath.Join(home, "Library", "LaunchAgents", label+".plist"),
+		systemdUnit: filepath.Join(home, ".config", "systemd", "user", unitName),
 	}
+}
+
+func (s agentService) isCustomRoot() bool {
+	return s.label != agentServiceLabel
+}
+
+func (s agentService) effectiveLogPath() string {
+	return filepath.Join(s.rootDir, "logs", "daemon.log")
 }
 
 func (s agentService) installed() bool {
@@ -85,7 +142,7 @@ func (s agentService) installed() bool {
 }
 
 func (s agentService) target() string {
-	return s.domain + "/" + agentServiceLabel
+	return s.domain + "/" + s.label
 }
 
 func launchctl(args ...string) error {
@@ -137,7 +194,7 @@ func (s agentService) install() error {
 		if err := systemctlUser("daemon-reload"); err != nil {
 			return err
 		}
-		if err := systemctlUser("enable", agentSystemdUnit); err != nil {
+		if err := systemctlUser("enable", s.unitName); err != nil {
 			return err
 		}
 		if changed {
@@ -178,7 +235,7 @@ func (s agentService) collectServicePATH() []string {
 }
 
 func (s agentService) renderPlist(bin string) string {
-	logPath := daemon.GetLogPath()
+	logPath := s.effectiveLogPath()
 	paths := s.collectServicePATH()
 	escape := func(value string) string {
 		var buf bytes.Buffer
@@ -194,7 +251,10 @@ func (s agentService) renderPlist(bin string) string {
 		argXML.WriteString(escape(a))
 		argXML.WriteString("</string>")
 	}
-	workDir := airpaths.RootDir(s.home)
+	extraEnv := ""
+	if s.isCustomRoot() {
+		extraEnv = fmt.Sprintf("\n    <key>AIRHELM_DIR</key><string>%s</string>", escape(s.rootDir))
+	}
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -208,11 +268,11 @@ func (s agentService) renderPlist(bin string) string {
   <key>StandardErrorPath</key><string>%s</string>
   <key>EnvironmentVariables</key><dict>
     <key>HOME</key><string>%s</string>
-    <key>PATH</key><string>%s</string>
+    <key>PATH</key><string>%s</string>%s
   </dict>
 </dict>
 </plist>
-`, agentServiceLabel, argXML.String(), escape(workDir), escape(logPath), escape(logPath), escape(s.home), escape(strings.Join(paths, ":")))
+`, escape(s.label), argXML.String(), escape(s.rootDir), escape(logPath), escape(logPath), escape(s.home), escape(strings.Join(paths, ":")), extraEnv)
 }
 
 func quoteSystemdArg(arg string) string {
@@ -226,11 +286,14 @@ func quoteSystemdArg(arg string) string {
 
 func (s agentService) renderSystemdUnit(bin string) string {
 	paths := s.collectServicePATH()
-	workDir := airpaths.RootDir(s.home)
 	cmdParts := make([]string, 0, 1+len(s.effectiveArgs()))
 	cmdParts = append(cmdParts, quoteSystemdArg(bin))
 	for _, a := range s.effectiveArgs() {
 		cmdParts = append(cmdParts, quoteSystemdArg(a))
+	}
+	extraEnv := ""
+	if s.isCustomRoot() {
+		extraEnv = fmt.Sprintf("Environment=\"AIRHELM_DIR=%s\"\n", s.rootDir)
 	}
 	return fmt.Sprintf(`[Unit]
 Description=Airhelm Local Coding Agent Daemon
@@ -245,10 +308,10 @@ Restart=always
 RestartSec=3
 Environment="HOME=%s"
 Environment="PATH=%s"
-
+%s
 [Install]
 WantedBy=default.target
-`, strings.Join(cmdParts, " "), workDir, s.home, strings.Join(paths, ":"))
+`, strings.Join(cmdParts, " "), s.rootDir, s.home, strings.Join(paths, ":"), extraEnv)
 }
 
 func (s agentService) ensurePlist() (bool, error) {
@@ -298,11 +361,11 @@ func (s agentService) writePlist(bin string) error {
 }
 
 func (s agentService) writeServiceFile(targetPath, data string) error {
-	logPath := daemon.GetLogPath()
+	logPath := s.effectiveLogPath()
 	if err := os.MkdirAll(filepath.Dir(logPath), 0700); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(airpaths.RootDir(s.home), 0755); err != nil {
+	if err := os.MkdirAll(s.rootDir, 0755); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
@@ -350,12 +413,12 @@ func (s agentService) start() error {
 			}
 			_ = systemctlUser("daemon-reload")
 		}
-		if daemon.GetDaemonPID() > 0 && systemctlUser("is-active", "--quiet", agentSystemdUnit) != nil {
+		if daemon.GetDaemonPID() > 0 && systemctlUser("is-active", "--quiet", s.unitName) != nil {
 			if err := handleDaemonStop(); err != nil {
 				return err
 			}
 		}
-		if err := systemctlUser("start", agentSystemdUnit); err != nil {
+		if err := systemctlUser("start", s.unitName); err != nil {
 			return err
 		}
 		return waitForManagedAgent(0)
@@ -368,22 +431,26 @@ func (s agentService) start() error {
 	if err := launchctl("enable", s.target()); err != nil {
 		return err
 	}
-	if launchctl("print", s.target()) != nil {
-		if daemon.GetDaemonPID() > 0 {
-			if err := handleDaemonStop(); err != nil {
-				return err
-			}
+	if launchctl("print", s.target()) == nil {
+		if daemon.GetDaemonPID() > 0 && daemon.NewIPCClient().IsDaemonRunning() {
+			return waitForManagedAgent(0)
 		}
-		if err := launchctl("bootstrap", s.domain, s.plist); err != nil {
+		return s.reload()
+	}
+	if daemon.GetDaemonPID() > 0 {
+		if err := handleDaemonStop(); err != nil {
 			return err
 		}
+	}
+	if err := launchctl("bootstrap", s.domain, s.plist); err != nil {
+		return err
 	}
 	return waitForManagedAgent(0)
 }
 
 func (s agentService) stop() error {
 	if runtime.GOOS == "linux" {
-		if err := systemctlUser("stop", agentSystemdUnit); err != nil {
+		if err := systemctlUser("stop", s.unitName); err != nil {
 			return err
 		}
 		return handleDaemonStop()
@@ -408,16 +475,13 @@ func (s agentService) restart() error {
 			_ = systemctlUser("daemon-reload")
 		}
 		pid := daemon.GetDaemonPID()
-		if err := systemctlUser("restart", agentSystemdUnit); err != nil {
+		if err := systemctlUser("restart", s.unitName); err != nil {
 			return err
 		}
 		return waitForManagedAgent(pid)
 	}
-	changed := false
 	if len(s.args) > 0 || !s.installed() {
-		var err error
-		changed, err = s.ensurePlist()
-		if err != nil {
+		if _, err := s.ensurePlist(); err != nil {
 			return err
 		}
 	}
@@ -425,13 +489,7 @@ func (s agentService) restart() error {
 	if pid == 0 || launchctl("print", s.target()) != nil {
 		return s.start()
 	}
-	if changed {
-		return s.reload()
-	}
-	if err := launchctl("kill", "SIGTERM", s.target()); err != nil {
-		return err
-	}
-	return waitForManagedAgent(pid)
+	return s.reload()
 }
 
 func waitForManagedAgent(previousPID int) error {
@@ -456,7 +514,7 @@ func (s agentService) uninstall() error {
 		return nil
 	}
 	if runtime.GOOS == "linux" {
-		_ = systemctlUser("disable", "--now", agentSystemdUnit)
+		_ = systemctlUser("disable", "--now", s.unitName)
 		_ = os.Remove(s.systemdUnit)
 		_ = handleDaemonStop()
 		return nil

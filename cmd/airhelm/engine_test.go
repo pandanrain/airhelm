@@ -10,10 +10,10 @@ import (
 )
 
 func TestRunEngineCommand(t *testing.T) {
-	home := t.TempDir()
+	t.Setenv("AIRHELM_DIR", t.TempDir())
 
 	var listOut bytes.Buffer
-	if err := runEngineCommand([]string{"list"}, home, &listOut); err != nil {
+	if err := runEngineCommand([]string{"list"}, &listOut); err != nil {
 		t.Fatalf("engine list failed: %v", err)
 	}
 	if !strings.Contains(listOut.String(), "No external engine plugins installed") {
@@ -21,7 +21,7 @@ func TestRunEngineCommand(t *testing.T) {
 	}
 
 	var initOut bytes.Buffer
-	if err := runEngineCommand([]string{"init", "my-ext", "--name", "My Ext"}, home, &initOut); err != nil {
+	if err := runEngineCommand([]string{"init", "my-ext", "--name", "My Ext"}, &initOut); err != nil {
 		t.Fatalf("engine init failed: %v", err)
 	}
 	if !strings.Contains(initOut.String(), "Created external engine plugin scaffold") {
@@ -29,7 +29,7 @@ func TestRunEngineCommand(t *testing.T) {
 	}
 
 	listOut.Reset()
-	if err := runEngineCommand([]string{"list"}, home, &listOut); err != nil {
+	if err := runEngineCommand([]string{"list"}, &listOut); err != nil {
 		t.Fatalf("engine list after init failed: %v", err)
 	}
 	if !strings.Contains(listOut.String(), "my-ext") || !strings.Contains(listOut.String(), "ready") || !strings.Contains(listOut.String(), "My Ext") {
@@ -37,7 +37,7 @@ func TestRunEngineCommand(t *testing.T) {
 	}
 
 	var probeOut bytes.Buffer
-	if err := runEngineCommand([]string{"probe", "my-ext"}, home, &probeOut); err != nil {
+	if err := runEngineCommand([]string{"probe", "my-ext"}, &probeOut); err != nil {
 		t.Fatalf("engine probe failed: %v", err)
 	}
 	var probeRes map[string]any
@@ -49,7 +49,7 @@ func TestRunEngineCommand(t *testing.T) {
 	}
 
 	var installOut bytes.Buffer
-	if err := runEngineCommand([]string{"install", "gemini-app"}, home, &installOut); err != nil {
+	if err := runEngineCommand([]string{"install", "gemini-app"}, &installOut); err != nil {
 		t.Fatalf("engine install gemini-app failed: %v", err)
 	}
 	if !strings.Contains(installOut.String(), `Installed external engine plugin "gemini-app"`) {
@@ -58,12 +58,12 @@ func TestRunEngineCommand(t *testing.T) {
 
 	// Trailing flags after positional argument must still be parsed (--force).
 	installOut.Reset()
-	if err := runEngineCommand([]string{"install", "gemini-app", "--force"}, home, &installOut); err != nil {
+	if err := runEngineCommand([]string{"install", "gemini-app", "--force"}, &installOut); err != nil {
 		t.Fatalf("engine install gemini-app --force failed: %v", err)
 	}
 
 	var rmOut bytes.Buffer
-	if err := runEngineCommand([]string{"remove", "gemini-app"}, home, &rmOut); err != nil {
+	if err := runEngineCommand([]string{"remove", "gemini-app"}, &rmOut); err != nil {
 		t.Fatalf("engine remove gemini-app failed: %v", err)
 	}
 	if !strings.Contains(rmOut.String(), `Removed external engine plugin "gemini-app"`) {

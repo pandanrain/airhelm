@@ -21,7 +21,6 @@ import (
 	"github.com/pandanrain/airhelm/local/brokerclient"
 	"github.com/pandanrain/airhelm/local/config"
 	agentctx "github.com/pandanrain/airhelm/local/context"
-	"github.com/pandanrain/airhelm/local/creds"
 	"github.com/pandanrain/airhelm/local/daemon"
 	"github.com/pandanrain/airhelm/local/doctor"
 	"github.com/pandanrain/airhelm/local/executor"
@@ -226,9 +225,9 @@ func handleInternalCodesignCommand(args []string) error {
 func handleAgentUpdate() {
 	fmt.Println("🤖 正在独立更新本地 airhelm 执行节点...")
 	cfg, _ := config.LoadConfig()
-	relayURL := creds.LoadAgentURL("")
+	relayURL := ""
 	if cfg != nil && cfg.RemoteControl.ServerURL != "" {
-		relayURL = cfg.RemoteControl.ServerURL
+		relayURL = strings.TrimRight(strings.TrimSpace(cfg.RemoteControl.ServerURL), "/")
 	}
 
 	targetBin, source, err := binutil.DownloadAndInstall("airhelm", relayURL, agentServiceLabel)
@@ -324,8 +323,7 @@ func restartAgent() error {
 	if service := localAgentService(); service.installed() {
 		return service.restart()
 	}
-	home, _ := os.UserHomeDir()
-	prevState := loadUpRuntimeState(home)
+	prevState := loadUpRuntimeState()
 	if err := handleDaemonStop(); err != nil {
 		return err
 	}
@@ -355,6 +353,39 @@ func handleDaemonRestart() error {
 	return nil
 }
 
+func resolveStatusRelayDisplay(upState *upRuntimeState, pid int) (modeLabel, localURL, remoteURL string) {
+	modeLabel = "已连接中继"
+	if upState != nil && upState.PID == pid && strings.TrimSpace(upState.WebURL) != "" {
+		if isLoopbackHost(upState.WebURL) {
+			modeLabel = "内置控制台 + 守护节点一体化"
+			localURL = upState.WebURL
+			if upState.MobileURL != "" && upState.MobileURL != upState.WebURL {
+				remoteURL = upState.MobileURL
+			}
+			return modeLabel, localURL, remoteURL
+		}
+		if upState.MobileURL != "" {
+			remoteURL = upState.MobileURL
+		} else {
+			remoteURL = upState.WebURL
+		}
+		return modeLabel, "", remoteURL
+	}
+
+	serverURL := ""
+	if cfg, err := config.LoadConfig(); err == nil && cfg != nil && strings.TrimSpace(cfg.RemoteControl.ServerURL) != "" {
+		serverURL = strings.TrimRight(strings.TrimSpace(cfg.RemoteControl.ServerURL), "/")
+	}
+	if serverURL != "" {
+		if isLoopbackHost(serverURL) {
+			localURL = serverURL
+		} else {
+			remoteURL = serverURL
+		}
+	}
+	return modeLabel, localURL, remoteURL
+}
+
 func handleDaemonStatus() {
 	pid := daemon.GetDaemonPID()
 	ipc := daemon.NewIPCClient()
@@ -368,21 +399,15 @@ func handleDaemonStatus() {
 	}
 
 	if isRunning {
-		home, _ := os.UserHomeDir()
-		upState := loadUpRuntimeState(home)
-		modeLabel := "已连接中继"
-		if upState != nil && upState.PID == pid {
-			modeLabel = "内置控制台 + 守护节点一体化"
-		}
+		upState := loadUpRuntimeState()
+		modeLabel, localURL, remoteURL := resolveStatusRelayDisplay(upState, pid)
 		fmt.Printf("运行状态: ● 正在运行 (Running · %s)\n", modeLabel)
 		fmt.Printf("进程 PID: %d\n", pid)
-		if upState != nil && upState.PID == pid {
-			if upState.WebURL != "" {
-				fmt.Printf("Local   : %s\n", upState.WebURL)
-			}
-			if upState.MobileURL != "" && upState.MobileURL != upState.WebURL {
-				fmt.Printf("Remote  : %s\n", upState.MobileURL)
-			}
+		if localURL != "" {
+			fmt.Printf("Local   : %s\n", localURL)
+		}
+		if remoteURL != "" {
+			fmt.Printf("Remote  : %s\n", remoteURL)
 		}
 		fmt.Printf("通信中枢: unix://%s (在线)\n", daemon.GetSocketPath())
 		fmt.Printf("运行日志: %s\n", daemon.GetLogPath())

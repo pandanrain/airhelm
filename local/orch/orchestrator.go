@@ -202,7 +202,7 @@ func isAllowedEngine(engine string) bool {
 	case "antigravity", "codex", "deepseek", "codebuddy":
 		return true
 	default:
-		return engines.NewManager("", "").HasEngine(norm)
+		return engines.NewManager("").HasEngine(norm)
 	}
 }
 

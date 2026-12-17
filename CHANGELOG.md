@@ -4,6 +4,15 @@ All notable changes to **Airhelm** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-17
+
+### Changed
+- **Unified `AIRHELM_DIR` Root & Multi-Instance Service Support**: Simplified `local/paths`, `local/creds`, `local/plugins`, `local/engines`, `local/sandbox`, `local/doctor`, and `cmd/airhelm` to resolve directly from `AIRHELM_DIR` (defaulting to `~/.airhelm`) without threading `home` parameters everywhere (`*ForDir` helpers kept for explicit test directories), and updated `agentService` to derive per-instance `launchd`/`systemd` labels and inject `AIRHELM_DIR` so `up -d`, `down`, `restart`, `status`, and `make up-remote` natively manage isolated instances (`cmd/airhelm/agent_service.go`, `Makefile`).
+- **Single Source of Truth for Relay URL**: Made `remote_control.server_url` in `config.yaml` the sole authoritative server URL (`local/config/config.go`, `local/worktree/worktree.go`, `local/doctor/doctor.go`, `cmd/airhelm/`), keeping `serverUrl` in `agent-device.json` strictly for cross-origin guard checks (`local/creds/creds.go`).
+
+### Fixed
+- **External Relay Status Display**: Updated `airhelm status` and `airhelm up` output to distinguish embedded loopback relays (`Local` / `Remote`) from direct remote relay connections (`Remote`), with config fallback when runtime state is absent (`cmd/airhelm/main.go`, `cmd/airhelm/up.go`).
+
 ## [1.2.0] - 2026-12-17
 
 ### Added

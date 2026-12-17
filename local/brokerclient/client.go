@@ -596,7 +596,7 @@ func (c *BrokerClient) TriggerImmediateSync() {
 }
 
 func getStableDeviceID() string {
-	idFile := paths.DeviceIDPath("")
+	idFile := paths.DeviceIDPath()
 	if data, err := os.ReadFile(idFile); err == nil && len(bytes.TrimSpace(data)) > 0 {
 		return string(bytes.TrimSpace(data))
 	}
@@ -613,7 +613,7 @@ func NewBrokerClient(cfg *config.AgentConfig) *BrokerClient {
 	if cfg != nil {
 		serverURL = cfg.RemoteControl.ServerURL
 	}
-	dc, _ := creds.EnsureDeviceCreds("", serverURL, hostname)
+	dc, _ := creds.EnsureDeviceCreds(serverURL, hostname)
 	devID := ""
 	token := ""
 	if dc != nil {
@@ -742,7 +742,7 @@ func (c *BrokerClient) ClearEnrollToken() {
 }
 
 func loadAuthToken() string {
-	if dc, err := creds.EnsureDeviceCreds("", "", ""); err == nil && dc != nil && dc.DeviceSecret != "" {
+	if dc, err := creds.EnsureDeviceCreds("", ""); err == nil && dc != nil && dc.DeviceSecret != "" {
 		return dc.DeviceSecret
 	}
 	return ""
@@ -950,7 +950,7 @@ func (c *BrokerClient) SendHeartbeatOnce() ([]*model.ActionCommand, error) {
 	c.sourcesMu.Lock()
 	if time.Since(c.lastPluginsScan) > 30*time.Second || c.lastPluginsScan.IsZero() {
 		c.lastPluginsScan = time.Now()
-		c.cachedSourcePlugins = plugins.NewManager("", c.cfg.WorkspaceRoot).DiscoverDescriptors()
+		c.cachedSourcePlugins = plugins.NewManager(c.cfg.WorkspaceRoot).DiscoverDescriptors()
 	}
 	sourcePluginsSnapshot := append([]model.SourcePluginDescriptor(nil), c.cachedSourcePlugins...)
 	var sourceItemsSnapshot map[string][]model.SourceItem
@@ -1410,7 +1410,7 @@ func (c *BrokerClient) executeActionAsync(act *model.ActionCommand) {
 		}
 		actionType := act.Action
 		safego.Go(func() {
-			mgr := plugins.NewManager("", c.cfg.WorkspaceRoot)
+			mgr := plugins.NewManager(c.cfg.WorkspaceRoot)
 			res := model.SourceQueryResult{
 				RequestID: reqID,
 				PluginID:  pluginID,

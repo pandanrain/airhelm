@@ -98,11 +98,10 @@ func runUpCommand(args []string, out io.Writer) error {
 		addr = "127.0.0.1:6790"
 	}
 
-	home, _ := os.UserHomeDir()
-	rootDir := airpaths.RootDir(home)
+	rootDir := airpaths.RootDir()
 	_ = os.MkdirAll(rootDir, 0755)
 
-	cfg, err := ensureUpConfig(home, serverURL, workspace, engine, mode)
+	cfg, err := ensureUpConfig(serverURL, workspace, engine, mode)
 	if err != nil {
 		return err
 	}
@@ -114,7 +113,7 @@ func runUpCommand(args []string, out io.Writer) error {
 	if detach || daemonFlag {
 		if tok := strings.TrimSpace(os.Getenv("AIRHELM_ENROLL_TOKEN")); tok != "" && strings.TrimSpace(cfg.RemoteControl.ServerURL) != "" {
 			hostname, _ := os.Hostname()
-			if dc, dcErr := creds.EnsureDeviceCreds("", strings.TrimRight(cfg.RemoteControl.ServerURL, "/"), hostname); dcErr == nil && dc != nil {
+			if dc, dcErr := creds.EnsureDeviceCreds(strings.TrimRight(cfg.RemoteControl.ServerURL, "/"), hostname); dcErr == nil && dc != nil {
 				code, data, reqErr := doDeviceRequest(
 					http.MethodPost,
 					strings.TrimRight(cfg.RemoteControl.ServerURL, "/")+"/api/agent/pair/start",
@@ -131,7 +130,7 @@ func runUpCommand(args []string, out io.Writer) error {
 				_ = os.Unsetenv("AIRHELM_ENROLL_TOKEN")
 			}
 		}
-		return runUpDetached(home, cfg, addr, serverURL, tunnelMode, localOnly, noPair, out)
+		return runUpDetached(cfg, addr, serverURL, tunnelMode, localOnly, noPair, out)
 	}
 
 	if pid := daemon.GetDaemonPID(); pid > 0 && daemon.NewIPCClient().IsDaemonRunning() {
@@ -224,7 +223,7 @@ func runUpCommand(args []string, out io.Writer) error {
 	}
 
 	defer func() {
-		clearUpRuntimeState(home, os.Getpid())
+		clearUpRuntimeState(os.Getpid())
 		if tunnelCmd != nil && tunnelCmd.Process != nil {
 			_ = tunnelCmd.Process.Kill()
 		}
@@ -239,13 +238,13 @@ func runUpCommand(args []string, out io.Writer) error {
 	}()
 
 	hostname, _ := os.Hostname()
-	dc, err := creds.EnsureDeviceCreds("", localRelayURL, hostname)
+	dc, err := creds.EnsureDeviceCreds(localRelayURL, hostname)
 	if err != nil {
 		return fmt.Errorf("init device credentials: %w", err)
 	}
 	if dc.ServerURL != localRelayURL {
 		dc.ServerURL = localRelayURL
-		_ = creds.SaveDeviceCreds("", dc)
+		_ = creds.SaveDeviceCreds(dc)
 	}
 
 	sigCh := make(chan os.Signal, 1)
@@ -260,7 +259,7 @@ func runUpCommand(args []string, out io.Writer) error {
 	// Wait briefly for first local heartbeat / readiness before starting pair prompt
 	waitForRelayReady(localRelayURL, 3*time.Second)
 
-	_ = saveUpRuntimeState(home, upRuntimeState{
+	_ = saveUpRuntimeState(upRuntimeState{
 		PID:        os.Getpid(),
 		WebURL:     localRelayURL,
 		MobileURL:  mobileURL,
@@ -283,8 +282,12 @@ func runUpCommand(args []string, out io.Writer) error {
 	fmt.Fprintf(out, "  Workspace : %s (%d git repos)\n", cfg.WorkspaceRoot, len(repos))
 	fmt.Fprintf(out, "  Engine    : %s (%d/%d engines detected)\n", cfg.DefaultEngine, availCount, len(engines))
 	fmt.Fprintf(out, "  Gate Mode : %s\n", cfg.ApprovalMode)
-	fmt.Fprintf(out, "  Local     : %s\n", localRelayURL)
-	if mobileURL != localRelayURL {
+	if useEmbedded {
+		fmt.Fprintf(out, "  Local     : %s\n", localRelayURL)
+		if mobileURL != localRelayURL {
+			fmt.Fprintf(out, "  Remote    : %s\n", mobileURL)
+		}
+	} else {
 		fmt.Fprintf(out, "  Remote    : %s\n", mobileURL)
 	}
 	fmt.Fprintln(out, "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
@@ -304,7 +307,8 @@ func runUpCommand(args []string, out io.Writer) error {
 	return nil
 }
 
-func ensureUpConfig(home, serverOverride, workspaceOverride, engineOverride, modeOverride string) (*config.AgentConfig, error) {
+func ensureUpConfig(serverOverride, workspaceOverride, engineOverride, modeOverride string) (*config.AgentConfig, error) {
+	userHome, _ := os.UserHomeDir()
 	cfgPath := config.GetConfigPath()
 	_, statErr := os.Stat(cfgPath)
 	needsSave := os.IsNotExist(statErr)
@@ -316,10 +320,10 @@ func ensureUpConfig(home, serverOverride, workspaceOverride, engineOverride, mod
 	}
 
 	if workspaceOverride != "" {
-		cfg.WorkspaceRoot = expandHomePath(workspaceOverride, home)
+		cfg.WorkspaceRoot = expandHomePath(workspaceOverride, userHome)
 		needsSave = true
-	} else if strings.TrimSpace(cfg.WorkspaceRoot) == "" && home != "" {
-		cfg.WorkspaceRoot = filepath.Join(home, "workspace")
+	} else if strings.TrimSpace(cfg.WorkspaceRoot) == "" && userHome != "" {
+		cfg.WorkspaceRoot = filepath.Join(userHome, "workspace")
 		needsSave = true
 	}
 

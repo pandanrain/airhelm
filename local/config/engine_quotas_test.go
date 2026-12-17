@@ -133,9 +133,9 @@ func TestFetchDeepSeekBalance(t *testing.T) {
 }
 
 func TestProbeEngineQuotasRefreshesExternalEnginePlugin(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("AIRHELM_HOME", home)
-	pluginDir := filepath.Join(home, ".airhelm", "engines", "ext-demo")
+	dir := filepath.Join(t.TempDir(), ".airhelm")
+	t.Setenv("AIRHELM_DIR", dir)
+	pluginDir := filepath.Join(dir, "engines", "ext-demo")
 	if err := os.MkdirAll(pluginDir, 0755); err != nil {
 		t.Fatal(err)
 	}

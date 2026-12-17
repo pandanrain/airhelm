@@ -6,107 +6,151 @@ import (
 	"strings"
 )
 
-func ResolveHome(home string) string {
-	if strings.TrimSpace(home) != "" {
-		return filepath.Clean(home)
-	}
-	if envHome := strings.TrimSpace(os.Getenv("AIRHELM_HOME")); envHome != "" {
-		return filepath.Clean(envHome)
-	}
+// DefaultRootDir 返回默认 Airhelm 根目录 ~/.airhelm。
+func DefaultRootDir() string {
 	h, _ := os.UserHomeDir()
-	return h
-}
-
-// RootDir returns the unified local Airhelm root directory ~/.airhelm (or $AIRHELM_HOME).
-func RootDir(home string) string {
-	if strings.TrimSpace(home) == "" {
-		if envRoot := strings.TrimSpace(os.Getenv("AIRHELM_DIR")); envRoot != "" {
-			return filepath.Clean(envRoot)
-		}
+	if strings.TrimSpace(h) == "" {
+		return ".airhelm"
 	}
-	return filepath.Join(ResolveHome(home), ".airhelm")
+	return filepath.Join(h, ".airhelm")
 }
 
-// ConfigPath 返回本地 Agent 配置文件路径 ~/.airhelm/config.yaml
-func ConfigPath(home string) string {
-	return filepath.Join(RootDir(home), "config.yaml")
+// RootDir 返回 Airhelm 唯一根目录：$AIRHELM_DIR（未设置时默认 ~/.airhelm）。
+func RootDir() string {
+	if envRoot := strings.TrimSpace(os.Getenv("AIRHELM_DIR")); envRoot != "" {
+		return filepath.Clean(envRoot)
+	}
+	return DefaultRootDir()
 }
 
-// DeviceIDPath 返回设备唯一标识文件路径 ~/.airhelm/device_id
-func DeviceIDPath(home string) string {
-	return filepath.Join(RootDir(home), "device_id")
+// IsDefaultRoot 判断当前生效的根目录是否为默认 ~/.airhelm。
+func IsDefaultRoot() bool {
+	return filepath.Clean(RootDir()) == filepath.Clean(DefaultRootDir())
 }
 
-// CredsDir 返回按 provider 隔离的凭据目录 ~/.airhelm/creds
-func CredsDir(home string) string {
-	return filepath.Join(RootDir(home), "creds")
+// ResolveDir 返回显式指定的根目录；若为空则回退到 RootDir()。
+func ResolveDir(rootDir string) string {
+	if strings.TrimSpace(rootDir) != "" {
+		return filepath.Clean(rootDir)
+	}
+	return RootDir()
 }
 
-// MCPDir 返回 MCP 协议与授权脚本存放目录 ~/.airhelm/mcp
-func MCPDir(home string) string {
-	return filepath.Join(RootDir(home), "mcp")
+// ConfigPath 返回本地 Agent 配置文件路径 <AIRHELM_DIR>/config.yaml。
+func ConfigPath() string {
+	return ConfigPathForDir("")
 }
 
-// PluginsDir 返回本地数据源插件存放目录 ~/.airhelm/plugins
-func PluginsDir(home string) string {
-	return filepath.Join(RootDir(home), "plugins")
+// ConfigPathForDir 返回指定根目录下的 config.yaml 路径。
+func ConfigPathForDir(rootDir string) string {
+	return filepath.Join(ResolveDir(rootDir), "config.yaml")
 }
 
-// EnginesDir 返回本地外部引擎插件存放目录 ~/.airhelm/engines
-func EnginesDir(home string) string {
-	return filepath.Join(RootDir(home), "engines")
+// DeviceIDPath 返回设备唯一标识文件路径 <AIRHELM_DIR>/device_id。
+func DeviceIDPath() string {
+	return DeviceIDPathForDir("")
 }
 
-// StateDir 返回 Agent 持久化状态目录 ~/.airhelm/state
-func StateDir(home string) string {
-	return filepath.Join(RootDir(home), "state")
+// DeviceIDPathForDir 返回指定根目录下的 device_id 路径。
+func DeviceIDPathForDir(rootDir string) string {
+	return filepath.Join(ResolveDir(rootDir), "device_id")
 }
 
-// TasksStatePath 返回任务列表状态文件路径 ~/.airhelm/state/tasks.json
-func TasksStatePath(home string) string {
-	return filepath.Join(StateDir(home), "tasks.json")
+// CredsDir 返回按 provider 隔离的凭据目录 <AIRHELM_DIR>/creds。
+func CredsDir() string {
+	return CredsDirForDir("")
 }
 
-// ActionsStatePath 返回操作审计日志文件路径 ~/.airhelm/state/actions.json
-func ActionsStatePath(home string) string {
-	return filepath.Join(StateDir(home), "actions.json")
+// CredsDirForDir 返回指定根目录下的 creds 目录路径。
+func CredsDirForDir(rootDir string) string {
+	return filepath.Join(ResolveDir(rootDir), "creds")
 }
 
-// RunDir 返回守护进程运行时目录 ~/.airhelm/run
-func RunDir(home string) string {
-	return filepath.Join(RootDir(home), "run")
+// MCPDir 返回 MCP 协议与授权脚本存放目录 <AIRHELM_DIR>/mcp。
+func MCPDir() string {
+	return filepath.Join(RootDir(), "mcp")
 }
 
-// SocketPath 返回本地 IPC Unix Domain Socket 路径 ~/.airhelm/run/daemon.sock
-func SocketPath(home string) string {
-	return filepath.Join(RunDir(home), "daemon.sock")
+// PluginsDir 返回本地数据源插件存放目录 <AIRHELM_DIR>/plugins。
+func PluginsDir() string {
+	return PluginsDirForDir("")
 }
 
-// LockPath 返回守护进程单实例文件锁路径 ~/.airhelm/run/daemon.lock
-func LockPath(home string) string {
-	return filepath.Join(RunDir(home), "daemon.lock")
+// PluginsDirForDir 返回指定根目录下的 plugins 目录路径。
+func PluginsDirForDir(rootDir string) string {
+	return filepath.Join(ResolveDir(rootDir), "plugins")
 }
 
-// SessionsDir 返回运行时沙箱会话目录 ~/.airhelm/run/sessions
-func SessionsDir(home string) string {
-	return filepath.Join(RunDir(home), "sessions")
+// EnginesDir 返回本地外部引擎插件存放目录 <AIRHELM_DIR>/engines。
+func EnginesDir() string {
+	return EnginesDirForDir("")
 }
 
-// TaskSessionDir 返回单个任务的沙箱工作/凭据根目录 ~/.airhelm/run/sessions/<taskID>
-func TaskSessionDir(home, taskID string) string {
+// EnginesDirForDir 返回指定根目录下的 engines 目录路径。
+func EnginesDirForDir(rootDir string) string {
+	return filepath.Join(ResolveDir(rootDir), "engines")
+}
+
+// StateDir 返回 Agent 持久化状态目录 <AIRHELM_DIR>/state。
+func StateDir() string {
+	return filepath.Join(RootDir(), "state")
+}
+
+// TasksStatePath 返回任务列表状态文件路径 <AIRHELM_DIR>/state/tasks.json。
+func TasksStatePath() string {
+	return filepath.Join(StateDir(), "tasks.json")
+}
+
+// ActionsStatePath 返回操作审计日志文件路径 <AIRHELM_DIR>/state/actions.json。
+func ActionsStatePath() string {
+	return filepath.Join(StateDir(), "actions.json")
+}
+
+// RunDir 返回守护进程运行时目录 <AIRHELM_DIR>/run。
+func RunDir() string {
+	return RunDirForDir("")
+}
+
+// RunDirForDir 返回指定根目录下的 run 目录路径。
+func RunDirForDir(rootDir string) string {
+	return filepath.Join(ResolveDir(rootDir), "run")
+}
+
+// SocketPath 返回本地 IPC Unix Domain Socket 路径 <AIRHELM_DIR>/run/daemon.sock。
+func SocketPath() string {
+	return filepath.Join(RunDir(), "daemon.sock")
+}
+
+// LockPath 返回守护进程单实例文件锁路径 <AIRHELM_DIR>/run/daemon.lock。
+func LockPath() string {
+	return filepath.Join(RunDir(), "daemon.lock")
+}
+
+// SessionsDir 返回运行时沙箱会话目录 <AIRHELM_DIR>/run/sessions。
+func SessionsDir() string {
+	return filepath.Join(RunDir(), "sessions")
+}
+
+// TaskSessionDir 返回单个任务的沙箱工作/凭据根目录 <AIRHELM_DIR>/run/sessions/<taskID>。
+func TaskSessionDir(taskID string) string {
+	return TaskSessionDirForDir("", taskID)
+}
+
+// TaskSessionDirForDir 返回指定根目录下单个任务的沙箱工作/凭据根目录。
+func TaskSessionDirForDir(rootDir, taskID string) string {
 	safeID := strings.NewReplacer("/", "_", "\\", "_", "..", "_").Replace(strings.TrimSpace(taskID))
 	if safeID == "" {
 		safeID = "default"
 	}
-	return filepath.Join(SessionsDir(home), strings.ToLower(safeID))
+	return filepath.Join(RunDirForDir(rootDir), "sessions", strings.ToLower(safeID))
 }
 
-// LogsDir 返回守护进程日志目录 ~/.airhelm/logs
-func LogsDir(home string) string {
-	return filepath.Join(RootDir(home), "logs")
+// LogsDir 返回守护进程日志目录 <AIRHELM_DIR>/logs。
+func LogsDir() string {
+	return filepath.Join(RootDir(), "logs")
 }
 
-// DaemonLogPath 返回守护进程运行日志路径 ~/.airhelm/logs/daemon.log
-func DaemonLogPath(home string) string {
-	return filepath.Join(LogsDir(home), "daemon.log")
+// DaemonLogPath 返回守护进程运行日志路径 <AIRHELM_DIR>/logs/daemon.log。
+func DaemonLogPath() string {
+	return filepath.Join(LogsDir(), "daemon.log")
 }

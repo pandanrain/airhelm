@@ -25,19 +25,25 @@ type AllCreds struct {
 	Providers map[string]map[string]any
 }
 
-func resolveHome(home string) string {
-	return paths.ResolveHome(home)
+// Dir 返回隔离凭据目录 <AIRHELM_DIR>/creds
+func Dir() string {
+	return paths.CredsDir()
 }
 
-// Dir 返回隔离凭据目录 ~/.airhelm/creds
-func Dir(home string) string {
-	return paths.CredsDir(home)
+// DirForDir 返回指定根目录下的 creds 目录
+func DirForDir(rootDir string) string {
+	return paths.CredsDirForDir(rootDir)
 }
 
-// ProviderPath 返回指定 provider 的凭据文件路径 ~/.airhelm/creds/<provider>.json
-func ProviderPath(home, provider string) string {
+// ProviderPath 返回指定 provider 的凭据文件路径 <AIRHELM_DIR>/creds/<provider>.json
+func ProviderPath(provider string) string {
+	return ProviderPathForDir("", provider)
+}
+
+// ProviderPathForDir 返回指定根目录下 provider 的凭据文件路径
+func ProviderPathForDir(rootDir, provider string) string {
 	safe := strings.TrimSpace(strings.ToLower(provider))
-	return filepath.Join(Dir(home), safe+".json")
+	return filepath.Join(DirForDir(rootDir), safe+".json")
 }
 
 func readJSONObject(path string) (map[string]any, bool) {
@@ -52,9 +58,14 @@ func readJSONObject(path string) (map[string]any, bool) {
 	return obj, true
 }
 
-// WriteProvider 将单个 provider 的凭据以 0600 权限写入 ~/.airhelm/creds/<provider>.json
-func WriteProvider(home, provider string, data map[string]any) error {
-	credsDir := Dir(home)
+// WriteProvider 将单个 provider 的凭据以 0600 权限写入 <AIRHELM_DIR>/creds/<provider>.json
+func WriteProvider(provider string, data map[string]any) error {
+	return WriteProviderForDir("", provider, data)
+}
+
+// WriteProviderForDir 将单个 provider 的凭据写入指定根目录
+func WriteProviderForDir(rootDir, provider string, data map[string]any) error {
+	credsDir := DirForDir(rootDir)
 	if err := os.MkdirAll(credsDir, 0700); err != nil {
 		return err
 	}
@@ -72,13 +83,17 @@ func WriteProvider(home, provider string, data map[string]any) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(ProviderPath(home, provider), raw, 0600)
+	return os.WriteFile(ProviderPathForDir(rootDir, provider), raw, 0600)
 }
 
 // ReadProvider 读取指定 provider 的独立凭据文件
-func ReadProvider(home, provider string) (map[string]any, error) {
-	home = resolveHome(home)
-	path := ProviderPath(home, provider)
+func ReadProvider(provider string) (map[string]any, error) {
+	return ReadProviderForDir("", provider)
+}
+
+// ReadProviderForDir 从指定根目录读取 provider 凭据文件
+func ReadProviderForDir(rootDir, provider string) (map[string]any, error) {
+	path := ProviderPathForDir(rootDir, provider)
 	if obj, ok := readJSONObject(path); ok {
 		return obj, nil
 	}
@@ -86,20 +101,30 @@ func ReadProvider(home, provider string) (map[string]any, error) {
 }
 
 // DeleteProvider 删除指定 provider 的凭据文件
-func DeleteProvider(home, provider string) error {
-	err := os.Remove(ProviderPath(home, provider))
+func DeleteProvider(provider string) error {
+	return DeleteProviderForDir("", provider)
+}
+
+// DeleteProviderForDir 从指定根目录删除 provider 凭据文件
+func DeleteProviderForDir(rootDir, provider string) error {
+	err := os.Remove(ProviderPathForDir(rootDir, provider))
 	if os.IsNotExist(err) {
 		return nil
 	}
 	return err
 }
 
-// LoadAll 加载全部 provider 的凭据视图（relay + 任意插件凭据 ~/.airhelm/creds/<provider>.json）
-func LoadAll(home string) AllCreds {
-	home = resolveHome(home)
-	relay, _ := readJSONObject(ProviderPath(home, ProviderRelay))
+// LoadAll 加载全部 provider 的凭据视图（relay + 任意插件凭据 <AIRHELM_DIR>/creds/<provider>.json）
+func LoadAll() AllCreds {
+	return LoadAllForDir("")
+}
+
+// LoadAllForDir 从指定根目录加载全部 provider 的凭据视图
+func LoadAllForDir(rootDir string) AllCreds {
+	relay, _ := readJSONObject(ProviderPathForDir(rootDir, ProviderRelay))
 	providers := make(map[string]map[string]any)
-	if entries, err := os.ReadDir(Dir(home)); err == nil {
+	credsDir := DirForDir(rootDir)
+	if entries, err := os.ReadDir(credsDir); err == nil {
 		for _, entry := range entries {
 			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 				continue
@@ -108,7 +133,7 @@ func LoadAll(home string) AllCreds {
 			if name == "" || name == ProviderRelay || name == ProviderAgentDevice {
 				continue
 			}
-			if obj, ok := readJSONObject(filepath.Join(Dir(home), entry.Name())); ok {
+			if obj, ok := readJSONObject(filepath.Join(credsDir, entry.Name())); ok {
 				providers[name] = obj
 			}
 		}
@@ -120,8 +145,13 @@ func LoadAll(home string) AllCreds {
 }
 
 // LoadRelayToken 读取当前有效的中继会话 Token
-func LoadRelayToken(home string) string {
-	relay, err := ReadProvider(home, ProviderRelay)
+func LoadRelayToken() string {
+	return LoadRelayTokenForDir("")
+}
+
+// LoadRelayTokenForDir 从指定根目录读取有效的中继会话 Token
+func LoadRelayTokenForDir(rootDir string) string {
+	relay, err := ReadProviderForDir(rootDir, ProviderRelay)
 	if err != nil {
 		return ""
 	}
@@ -129,31 +159,41 @@ func LoadRelayToken(home string) string {
 	return t
 }
 
-// LoadServerURL returns an explicitly configured server URL if present, or empty string otherwise.
-func LoadServerURL(home string) string {
+// LoadServerURL returns an explicitly configured relay provider or env server URL if present.
+func LoadServerURL() string {
+	return LoadServerURLForDir("")
+}
+
+// LoadServerURLForDir returns the relay provider or env server URL for rootDir.
+func LoadServerURLForDir(rootDir string) string {
 	if envURL := strings.TrimSpace(os.Getenv("AIRHELM_SERVER_URL")); envURL != "" {
 		return strings.TrimRight(envURL, "/")
 	}
-	relay, err := ReadProvider(home, ProviderRelay)
+	relay, err := ReadProviderForDir(rootDir, ProviderRelay)
 	if err == nil {
 		if u, ok := relay["serverUrl"].(string); ok && strings.TrimSpace(u) != "" {
-			return u
+			return strings.TrimRight(strings.TrimSpace(u), "/")
 		}
 	}
 	return ""
 }
 
-// DeviceCreds 存储本地 airhelm 独立设备身份凭据 (~/.airhelm/creds/agent-device.json)
+// DeviceCreds 存储本地 airhelm 独立设备身份凭据 (<AIRHELM_DIR>/creds/agent-device.json)
+// ServerURL 仅记录已绑定服务端源用于跨源防误传校验，权威服务端地址以 config.yaml 为准。
 type DeviceCreds struct {
-	ServerURL    string `json:"serverUrl"`
+	ServerURL    string `json:"serverUrl,omitempty"`
 	DeviceID     string `json:"deviceId"`
 	DeviceSecret string `json:"deviceSecret"`
 	Hostname     string `json:"hostname,omitempty"`
 	UpdatedAt    string `json:"updatedAt,omitempty"`
 }
 
-func LoadDeviceCreds(home string) (*DeviceCreds, error) {
-	raw, err := os.ReadFile(ProviderPath(home, ProviderAgentDevice))
+func LoadDeviceCreds() (*DeviceCreds, error) {
+	return LoadDeviceCredsForDir("")
+}
+
+func LoadDeviceCredsForDir(rootDir string) (*DeviceCreds, error) {
+	raw, err := os.ReadFile(ProviderPathForDir(rootDir, ProviderAgentDevice))
 	if err != nil {
 		return nil, err
 	}
@@ -164,11 +204,15 @@ func LoadDeviceCreds(home string) (*DeviceCreds, error) {
 	return &dc, nil
 }
 
-func SaveDeviceCreds(home string, dc *DeviceCreds) error {
+func SaveDeviceCreds(dc *DeviceCreds) error {
+	return SaveDeviceCredsForDir("", dc)
+}
+
+func SaveDeviceCredsForDir(rootDir string, dc *DeviceCreds) error {
 	if dc == nil {
 		return fmt.Errorf("nil device creds")
 	}
-	credsDir := Dir(home)
+	credsDir := DirForDir(rootDir)
 	if err := os.MkdirAll(credsDir, 0700); err != nil {
 		return err
 	}
@@ -180,7 +224,7 @@ func SaveDeviceCreds(home string, dc *DeviceCreds) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(ProviderPath(home, ProviderAgentDevice), raw, 0600)
+	return os.WriteFile(ProviderPathForDir(rootDir, ProviderAgentDevice), raw, 0600)
 }
 
 func generateRandomHex(nBytes int) string {
@@ -190,30 +234,32 @@ func generateRandomHex(nBytes int) string {
 }
 
 // EnsureDeviceCreds 读取或自动签发本机独立设备 ID 与 256-bit 设备密钥
-func EnsureDeviceCreds(home, serverURL, hostname string) (*DeviceCreds, error) {
-	home = resolveHome(home)
+func EnsureDeviceCreds(boundServerURL, hostname string) (*DeviceCreds, error) {
+	return EnsureDeviceCredsForDir("", boundServerURL, hostname)
+}
+
+// EnsureDeviceCredsForDir 在指定根目录下读取或自动签发设备凭据
+func EnsureDeviceCredsForDir(rootDir, boundServerURL, hostname string) (*DeviceCreds, error) {
 	if strings.TrimSpace(hostname) == "" {
 		hostname, _ = os.Hostname()
 	}
-	if strings.TrimSpace(serverURL) == "" {
-		serverURL = LoadAgentURL(home)
-	}
+	cleanBound := strings.TrimRight(strings.TrimSpace(boundServerURL), "/")
 
-	dc, err := LoadDeviceCreds(home)
+	dc, err := LoadDeviceCredsForDir(rootDir)
 	changed := false
 	if err != nil || dc == nil {
 		dc = &DeviceCreds{
-			ServerURL: strings.TrimRight(strings.TrimSpace(serverURL), "/"),
+			ServerURL: cleanBound,
 			Hostname:  hostname,
 		}
 		changed = true
 	}
-	if strings.TrimSpace(dc.ServerURL) == "" {
-		dc.ServerURL = strings.TrimRight(strings.TrimSpace(serverURL), "/")
+	if strings.TrimSpace(dc.ServerURL) == "" && cleanBound != "" {
+		dc.ServerURL = cleanBound
 		changed = true
 	}
 	if strings.TrimSpace(dc.DeviceID) == "" {
-		if rawID, idErr := os.ReadFile(paths.DeviceIDPath(home)); idErr == nil && strings.TrimSpace(string(rawID)) != "" {
+		if rawID, idErr := os.ReadFile(paths.DeviceIDPathForDir(rootDir)); idErr == nil && strings.TrimSpace(string(rawID)) != "" {
 			dc.DeviceID = strings.TrimSpace(string(rawID))
 		} else {
 			dc.DeviceID = fmt.Sprintf("%s-%s", hostname, generateRandomHex(4))
@@ -230,7 +276,7 @@ func EnsureDeviceCreds(home, serverURL, hostname string) (*DeviceCreds, error) {
 	}
 
 	// 同步写入 device_id 兼容文件，保持 doctor 与其他组件读取一致
-	devIDFile := paths.DeviceIDPath(home)
+	devIDFile := paths.DeviceIDPathForDir(rootDir)
 	if existing, err := os.ReadFile(devIDFile); err != nil || strings.TrimSpace(string(existing)) != dc.DeviceID {
 		_ = os.MkdirAll(filepath.Dir(devIDFile), 0755)
 		_ = os.WriteFile(devIDFile, []byte(dc.DeviceID), 0644)
@@ -238,17 +284,9 @@ func EnsureDeviceCreds(home, serverURL, hostname string) (*DeviceCreds, error) {
 
 	if changed {
 		dc.UpdatedAt = time.Now().Format(time.RFC3339)
-		if err := SaveDeviceCreds(home, dc); err != nil {
+		if err := SaveDeviceCredsForDir(rootDir, dc); err != nil {
 			return nil, err
 		}
 	}
 	return dc, nil
-}
-
-// LoadAgentURL 优先从独立设备凭据读取 Agent 服务端地址
-func LoadAgentURL(home string) string {
-	if dc, err := LoadDeviceCreds(home); err == nil && strings.TrimSpace(dc.ServerURL) != "" {
-		return strings.TrimRight(strings.TrimSpace(dc.ServerURL), "/")
-	}
-	return strings.TrimRight(LoadServerURL(home), "/")
 }

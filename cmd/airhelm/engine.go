@@ -22,7 +22,7 @@ import (
 )
 
 func handleEngineCommand(args []string) error {
-	return runEngineCommand(args, "", os.Stdout)
+	return runEngineCommand(args, os.Stdout)
 }
 
 func handleInternalEngineCommand(args []string) int {
@@ -38,7 +38,7 @@ func handleInternalEngineCommand(args []string) int {
 	return engines.RunBuiltinAdapter(id, action, os.Stdin, os.Stdout)
 }
 
-func runEngineCommand(args []string, home string, out io.Writer) error {
+func runEngineCommand(args []string, out io.Writer) error {
 	sub := "list"
 	var rest []string
 	if len(args) > 0 {
@@ -51,15 +51,15 @@ func runEngineCommand(args []string, home string, out io.Writer) error {
 	if cfg != nil {
 		ws = cfg.WorkspaceRoot
 	}
-	mgr := engines.NewManager(home, ws)
-	interactive := home == "" && out == os.Stdout
+	mgr := engines.NewManager(ws)
+	interactive := out == os.Stdout
 
 	switch sub {
 	case "list", "ls":
 		manifests := mgr.DiscoverManifests()
 		installed := make(map[string]bool, len(manifests))
 		if len(manifests) == 0 {
-			fmt.Fprintf(out, "No external engine plugins installed in %s\n", paths.EnginesDir(home))
+			fmt.Fprintf(out, "No external engine plugins installed in %s\n", paths.EnginesDir())
 		} else {
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			infos := mgr.DiscoverEngines(ctx)
@@ -120,11 +120,11 @@ func runEngineCommand(args []string, home string, out io.Writer) error {
 		var engineID, destDir string
 		var err error
 		if info, statErr := os.Stat(target); statErr == nil && info.IsDir() {
-			engineID, destDir, err = engines.InstallFromDir(home, target, idOverride, force)
+			engineID, destDir, err = engines.InstallFromDir(target, idOverride, force)
 		} else if engines.HasPreset(target) {
 			engineID = strings.ToLower(target)
 			// Updating built-in presets is idempotent without requiring --force.
-			destDir, err = engines.InstallPreset(home, engineID, true)
+			destDir, err = engines.InstallPreset(engineID, true)
 		} else {
 			return fmt.Errorf("unknown preset %q and directory does not exist (available presets: %s)", target, strings.Join(engines.ListPresets(), ", "))
 		}
@@ -215,7 +215,7 @@ func runEngineCommand(args []string, home string, out io.Writer) error {
 			return fmt.Errorf("usage: airhelm engine remove <id>")
 		}
 		id := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
-		if err := engines.Remove(home, id); err != nil {
+		if err := engines.Remove(id); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "✓ Removed external engine plugin %q\n", id)
@@ -235,7 +235,7 @@ func runEngineCommand(args []string, home string, out io.Writer) error {
 		if fs.NArg() == 0 {
 			return fmt.Errorf("usage: airhelm engine init <id> [--name \"Display Name\"]")
 		}
-		dir, err := engines.InitScaffold(home, fs.Arg(0), name)
+		dir, err := engines.InitScaffold(fs.Arg(0), name)
 		if err != nil {
 			return err
 		}

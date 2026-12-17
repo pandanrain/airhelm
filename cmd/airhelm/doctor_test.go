@@ -11,6 +11,7 @@ import (
 
 func TestHandleDoctorCommandTextAndJSON(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AIRHELM_DIR", "")
 
 	var textBuf bytes.Buffer
 	if _, err := handleDoctorCommand(nil, &textBuf); err != nil {

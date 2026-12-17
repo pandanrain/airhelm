@@ -48,17 +48,17 @@ func TestResolvePolicy_ProdTaskSetsAllowProdRead(t *testing.T) {
 }
 
 func TestPrepareScopedCredsDirAndBuildChildEnv(t *testing.T) {
-	home := t.TempDir()
-	_ = creds.WriteProvider(home, creds.ProviderRelay, map[string]any{
+	dir := t.TempDir()
+	_ = creds.WriteProviderForDir(dir, creds.ProviderRelay, map[string]any{
 		"serverUrl": "https://relay.example.com",
 		"token":     "session-tok",
 	})
-	_ = creds.WriteProvider(home, "tracker", map[string]any{
+	_ = creds.WriteProviderForDir(dir, "tracker", map[string]any{
 		"account":      "alice",
 		"passwordHash": "md5secret",
 		"sessionId":    "sid-ok",
 	})
-	_ = creds.WriteProvider(home, "notifier", map[string]any{
+	_ = creds.WriteProviderForDir(dir, "notifier", map[string]any{
 		"appId":       "cli_1",
 		"appSecret":   "secret-1",
 		"accessToken": "tok-1",
@@ -71,7 +71,7 @@ func TestPrepareScopedCredsDirAndBuildChildEnv(t *testing.T) {
 		RepoPath:   "/tmp/repo",
 	}
 	p := ResolvePolicy(task, false)
-	scopedDir, cleanup, err := PrepareScopedCredsDir(home, task.ID, p)
+	scopedDir, cleanup, err := PrepareScopedCredsDirForDir(dir, task.ID, p)
 	if err != nil {
 		t.Fatal(err)
 	}

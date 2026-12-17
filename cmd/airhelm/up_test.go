@@ -16,6 +16,7 @@ import (
 func TestEnsureUpConfigAutoInitializes(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("AIRHELM_DIR", "")
 	ws := filepath.Join(home, "workspace")
 	repoDir := filepath.Join(ws, "demo-app")
 	if err := os.MkdirAll(repoDir, 0755); err != nil {
@@ -26,7 +27,7 @@ func TestEnsureUpConfigAutoInitializes(t *testing.T) {
 		t.Fatalf("git init failed: %v (%s)", err, string(out))
 	}
 
-	cfg, err := ensureUpConfig(home, "", ws, "claude", "")
+	cfg, err := ensureUpConfig("", ws, "claude", "")
 	if err != nil {
 		t.Fatalf("ensureUpConfig failed: %v", err)
 	}
@@ -107,26 +108,26 @@ func TestBuildDetachedUpArgsAndRuntimeState(t *testing.T) {
 		}
 	}
 
-	home := t.TempDir()
+	t.Setenv("AIRHELM_DIR", t.TempDir())
 	st := upRuntimeState{
 		PID:       4242,
 		WebURL:    "http://127.0.0.1:6790",
 		MobileURL: "https://dev.tailnet.ts.net",
 	}
-	if err := saveUpRuntimeState(home, st); err != nil {
+	if err := saveUpRuntimeState(st); err != nil {
 		t.Fatal(err)
 	}
-	got := loadUpRuntimeState(home)
+	got := loadUpRuntimeState()
 	if got == nil || got.PID != 4242 || got.MobileURL != "https://dev.tailnet.ts.net" {
 		t.Fatalf("loadUpRuntimeState = %+v", got)
 	}
 	// Mismatched PID must not clear another process's state.
-	clearUpRuntimeState(home, 9999)
-	if loadUpRuntimeState(home) == nil {
+	clearUpRuntimeState(9999)
+	if loadUpRuntimeState() == nil {
 		t.Fatal("clearUpRuntimeState removed state belonging to a different PID")
 	}
-	clearUpRuntimeState(home, 4242)
-	if loadUpRuntimeState(home) != nil {
+	clearUpRuntimeState(4242)
+	if loadUpRuntimeState() != nil {
 		t.Fatal("expected up-state.json removed for matching PID")
 	}
 

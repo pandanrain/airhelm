@@ -18,7 +18,6 @@ import (
 	"github.com/pandanrain/airhelm/local/claudeclient"
 	"github.com/pandanrain/airhelm/local/codebuddyclient"
 	"github.com/pandanrain/airhelm/local/codexclient"
-	"github.com/pandanrain/airhelm/local/creds"
 	"github.com/pandanrain/airhelm/local/deepseekclient"
 	"github.com/pandanrain/airhelm/local/engines"
 	"github.com/pandanrain/airhelm/local/paths"
@@ -154,9 +153,9 @@ func DefaultConfig() *AgentConfig {
 	}
 }
 
-// GetConfigPath returns the local Airhelm config file path (~/.airhelm/config.yaml).
+// GetConfigPath returns the local Airhelm config file path (<AIRHELM_DIR>/config.yaml).
 func GetConfigPath() string {
-	return paths.ConfigPath("")
+	return paths.ConfigPath()
 }
 
 // LoadConfig 读取本地配置文件，若不存在则生成并返回默认配置
@@ -212,11 +211,6 @@ func LoadConfig() (*AgentConfig, error) {
 		_ = SaveConfig(cfg)
 	}
 
-	// 优先从独立设备凭据 ~/.airhelm/creds/agent-device.json 读取服务地址
-	if u := creds.LoadAgentURL(os.Getenv("HOME")); u != "" {
-		cfg.RemoteControl.ServerURL = u
-	}
-
 	return cfg, nil
 }
 
@@ -262,7 +256,7 @@ func (c *AgentConfig) GetEngineModel(engine string) string {
 	case "deepseek", "ds":
 		return "4.1-flash high"
 	default:
-		if mf, err := engines.NewManager("", c.WorkspaceRoot).FindManifest(norm); err == nil {
+		if mf, err := engines.NewManager(c.WorkspaceRoot).FindManifest(norm); err == nil {
 			return strings.TrimSpace(mf.DefaultModel)
 		}
 		return ""
@@ -430,7 +424,7 @@ func (c *AgentConfig) DiscoverEngines() []EngineInfo {
 }
 
 func externalEnginesDiscover(ctx context.Context, workspaceRoot string) []EngineInfo {
-	return engines.NewManager("", workspaceRoot).DiscoverEngines(ctx)
+	return engines.NewManager(workspaceRoot).DiscoverEngines(ctx)
 }
 
 func setEngineStatus(engine *EngineInfo, label string) {

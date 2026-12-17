@@ -13,15 +13,16 @@ import (
 )
 
 func TestBuildSecurityCategory(t *testing.T) {
-	home := t.TempDir()
-	cDir := creds.Dir(home)
+	rootDir := t.TempDir()
+	t.Setenv("AIRHELM_DIR", rootDir)
+	cDir := creds.Dir()
 	if err := os.MkdirAll(cDir, 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(cDir, "agent-device.json"), []byte(`{}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	pDir := filepath.Join(home, ".airhelm", "plugins", "demo")
+	pDir := filepath.Join(rootDir, "plugins", "demo")
 	if err := os.MkdirAll(pDir, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +37,7 @@ func TestBuildSecurityCategory(t *testing.T) {
 	cfg.ApprovalMode = "ask"
 	cfg.RemoteControl.StrictTLS = true
 
-	cat, logText, hasWarn := buildSecurityCategory(home, cfg, "https://airhelm.example.com")
+	cat, logText, hasWarn := buildSecurityCategory(cfg, "https://airhelm.example.com")
 	if hasWarn || cat.Status != StatusOk {
 		t.Fatalf("expected ok security category, got status=%s hasWarn=%v log=%s", cat.Status, hasWarn, logText)
 	}
@@ -51,7 +52,7 @@ func TestBuildSecurityCategory(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		_ = os.Chmod(cDir, 0755)
 	}
-	catWarn, _, hasWarn2 := buildSecurityCategory(home, cfg, "https://relay.example.com")
+	catWarn, _, hasWarn2 := buildSecurityCategory(cfg, "https://relay.example.com")
 	if !hasWarn2 || catWarn.Status != StatusWarn {
 		t.Fatalf("expected warn security category, got status=%s hasWarn=%v", catWarn.Status, hasWarn2)
 	}

@@ -12,17 +12,17 @@ import (
 )
 
 func TestInitScaffoldAndDiscoverAndProbeAndRun(t *testing.T) {
-	home := t.TempDir()
+	rootDir := filepath.Join(t.TempDir(), ".airhelm")
 	ws := t.TempDir()
 
-	if _, err := InitScaffold(home, "codex", "Reserved"); err == nil {
+	if _, err := InitScaffoldForDir(rootDir, "codex", "Reserved"); err == nil {
 		t.Fatal("expected reserved engine id error")
 	}
-	if _, err := InitScaffold(home, "gemini", "Reserved Alias"); err == nil {
+	if _, err := InitScaffoldForDir(rootDir, "gemini", "Reserved Alias"); err == nil {
 		t.Fatal("expected reserved alias error for gemini")
 	}
 
-	dir, err := InitScaffold(home, "custom-demo", "Custom Demo")
+	dir, err := InitScaffoldForDir(rootDir, "custom-demo", "Custom Demo")
 	if err != nil {
 		t.Fatalf("InitScaffold failed: %v", err)
 	}
@@ -30,7 +30,7 @@ func TestInitScaffoldAndDiscoverAndProbeAndRun(t *testing.T) {
 		t.Fatalf("unexpected scaffold dir: %s", dir)
 	}
 
-	mgr := NewManager(home, ws)
+	mgr := NewManagerForDir(rootDir, ws)
 	manifests := mgr.DiscoverManifests()
 	if len(manifests) != 1 || manifests[0].ID != "custom-demo" {
 		t.Fatalf("DiscoverManifests = %+v, want custom-demo", manifests)
@@ -86,7 +86,7 @@ func TestResolveCommandRejectsPathEscape(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mgr := NewManager(home, "")
+	mgr := NewManagerForDir(filepath.Join(home, ".airhelm"), "")
 	mf, err := mgr.FindManifest("bad-engine")
 	if err != nil {
 		t.Fatalf("FindManifest failed: %v", err)
@@ -97,7 +97,7 @@ func TestResolveCommandRejectsPathEscape(t *testing.T) {
 }
 
 func TestGeminiAppBuiltinAdapterWithMockCLI(t *testing.T) {
-	home := t.TempDir()
+	rootDir := t.TempDir()
 	ws := t.TempDir()
 	stateDir := t.TempDir()
 	fakeAppDir := filepath.Join(t.TempDir(), "Gemini.app")
@@ -105,7 +105,7 @@ func TestGeminiAppBuiltinAdapterWithMockCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	destDir, err := InstallPreset(home, "gemini-app", false)
+	destDir, err := InstallPresetForDir(rootDir, "gemini-app", false)
 	if err != nil {
 		t.Fatalf("InstallPreset failed: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestGeminiAppBuiltinAdapterWithMockCLI(t *testing.T) {
 	t.Setenv("GEMINI_APP_RUN_STATE_DIR", stateDir)
 	t.Setenv("AIRHELM_GEMINI_APP_PATH", fakeAppDir)
 
-	mgr := NewManager(home, ws)
+	mgr := NewManagerForDir(rootDir, ws)
 	mf, err := mgr.FindManifest("gemini-app")
 	if err != nil {
 		t.Fatalf("FindManifest failed: %v", err)
@@ -190,7 +190,7 @@ func TestGeminiAppBuiltinAdapterWithMockCLI(t *testing.T) {
 		t.Fatalf("expected empty .gemini-task to be cleaned up after completion, statErr=%v", statErr)
 	}
 
-	if err := Remove(home, "gemini-app"); err != nil {
+	if err := RemoveForDir(rootDir, "gemini-app"); err != nil {
 		t.Fatalf("Remove failed: %v", err)
 	}
 	if mgr.HasEngine("gemini-app") {

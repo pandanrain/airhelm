@@ -42,7 +42,7 @@ fi
 		t.Fatal(err)
 	}
 
-	mgr := NewManager(home, "/tmp/ws")
+	mgr := NewManagerForDir(filepath.Join(home, ".airhelm"), "/tmp/ws")
 	descs := mgr.DiscoverDescriptors()
 	if len(descs) != 1 || descs[0].ID != "demo-issues" || descs[0].Name != "Demo Issues" || !descs[0].HasDetail {
 		t.Fatalf("unexpected descriptors: %+v", descs)
@@ -98,7 +98,7 @@ printf '[{"id":"1","title":"Params Check","summary":"%s"}]' "$(printf '%s' "$AIR
 		t.Fatal(err)
 	}
 
-	mgr := NewManager(home, "")
+	mgr := NewManagerForDir(filepath.Join(home, ".airhelm"), "")
 	descs := mgr.DiscoverDescriptors()
 	if len(descs) != 1 || !strings.Contains(string(descs[0].Fields), `"assignee"`) || !json.Valid(descs[0].Fields) {
 		t.Fatalf("unexpected raw fields descriptor: %s", string(descs[0].Fields))
@@ -139,7 +139,7 @@ printf '{"items":[{"id":"1","title":"Item 1"}],"chatName":"BUG Group","hasMore":
 		t.Fatal(err)
 	}
 
-	mgr := NewManager(home, "")
+	mgr := NewManagerForDir(filepath.Join(home, ".airhelm"), "")
 	descs := mgr.DiscoverDescriptors()
 	if len(descs) != 1 || !descs[0].HasUI {
 		t.Fatalf("expected HasUI=true, got %+v", descs)
@@ -172,26 +172,26 @@ printf '{"items":[{"id":"1","title":"Item 1"}],"chatName":"BUG Group","hasMore":
 }
 
 func TestInitScaffold(t *testing.T) {
-	home := t.TempDir()
-	dir, err := InitScaffold(home, "my-tracker", "My Tracker", true)
+	dirRoot := t.TempDir()
+	dir, err := InitScaffoldForDir(dirRoot, "my-tracker", "My Tracker", true)
 	if err != nil {
 		t.Fatalf("InitScaffold failed: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "ui.html")); err != nil {
 		t.Fatalf("expected ui.html in %s: %v", dir, err)
 	}
-	mgr := NewManager(home, "")
+	mgr := NewManagerForDir(dirRoot, "")
 	descs := mgr.DiscoverDescriptors()
 	if len(descs) != 1 || descs[0].ID != "my-tracker" || descs[0].Name != "My Tracker" || !descs[0].HasUI {
 		t.Fatalf("unexpected scaffold descriptors: %+v", descs)
 	}
-	if _, err := InitScaffold(home, "my-tracker", "", true); err == nil {
+	if _, err := InitScaffoldForDir(dirRoot, "my-tracker", "", true); err == nil {
 		t.Fatal("expected error when plugin dir already exists")
 	}
 
 	// Special characters in displayName should still produce valid YAML and escaped HTML title.
 	specialName := `Team: "Alpha" <beta> & Co`
-	dir2, err := InitScaffold(home, "special-ui", specialName, true)
+	dir2, err := InitScaffoldForDir(dirRoot, "special-ui", specialName, true)
 	if err != nil {
 		t.Fatalf("InitScaffold specialName failed: %v", err)
 	}
@@ -233,7 +233,7 @@ func TestRunPluginKillsRunawayStdout(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mgr := NewManager(home, "")
+	mgr := NewManagerForDir(filepath.Join(home, ".airhelm"), "")
 	_, err := mgr.ListItems(context.Background(), "flood", "", 10)
 	if err == nil || !strings.Contains(err.Error(), "exceeded") {
 		t.Fatalf("expected stdout size limit error, got: %v", err)

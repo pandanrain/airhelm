@@ -37,15 +37,20 @@ func HasPreset(id string) bool {
 	return ok
 }
 
-// InstallPreset installs an embedded preset engine plugin into ~/.airhelm/engines/<id>.
-func InstallPreset(home, id string, force bool) (string, error) {
+// InstallPreset installs an embedded preset engine plugin into <AIRHELM_DIR>/engines/<id>.
+func InstallPreset(id string, force bool) (string, error) {
+	return InstallPresetForDir("", id, force)
+}
+
+// InstallPresetForDir installs an embedded preset engine plugin into <rootDir>/engines/<id>.
+func InstallPresetForDir(rootDir, id string, force bool) (string, error) {
 	norm := strings.ToLower(strings.TrimSpace(id))
 	subRoot, ok := presetRegistry[norm]
 	if !ok {
 		return "", fmt.Errorf("unknown engine preset %q (available: %s)", id, strings.Join(ListPresets(), ", "))
 	}
 
-	destDir := filepath.Join(paths.EnginesDir(home), norm)
+	destDir := filepath.Join(paths.EnginesDirForDir(rootDir), norm)
 	if _, err := os.Stat(destDir); err == nil && !force {
 		return "", fmt.Errorf("engine plugin %q already exists at %s (pass --force to overwrite)", norm, destDir)
 	}
@@ -77,7 +82,12 @@ func InstallPreset(home, id string, force bool) (string, error) {
 }
 
 // InstallFromDir installs an external engine plugin from a local directory containing engine.yaml.
-func InstallFromDir(home, srcDir, idOverride string, force bool) (string, string, error) {
+func InstallFromDir(srcDir, idOverride string, force bool) (string, string, error) {
+	return InstallFromDirForDir("", srcDir, idOverride, force)
+}
+
+// InstallFromDirForDir installs an external engine plugin into <rootDir>/engines/<id>.
+func InstallFromDirForDir(rootDir, srcDir, idOverride string, force bool) (string, string, error) {
 	absSrc, err := filepath.Abs(strings.TrimSpace(srcDir))
 	if err != nil {
 		return "", "", err
@@ -101,7 +111,7 @@ func InstallFromDir(home, srcDir, idOverride string, force bool) (string, string
 		return "", "", fmt.Errorf("invalid or reserved engine id %q", id)
 	}
 
-	destDir := filepath.Join(paths.EnginesDir(home), id)
+	destDir := filepath.Join(paths.EnginesDirForDir(rootDir), id)
 	if _, err := os.Stat(destDir); err == nil && !force {
 		return "", "", fmt.Errorf("engine plugin %q already exists at %s (pass --force to overwrite)", id, destDir)
 	}
@@ -111,15 +121,20 @@ func InstallFromDir(home, srcDir, idOverride string, force bool) (string, string
 	return id, destDir, nil
 }
 
-// Remove deletes an installed external engine plugin from ~/.airhelm/engines/<id>.
-func Remove(home, id string) error {
+// Remove deletes an installed external engine plugin from <AIRHELM_DIR>/engines/<id>.
+func Remove(id string) error {
+	return RemoveForDir("", id)
+}
+
+// RemoveForDir deletes an installed external engine plugin from <rootDir>/engines/<id>.
+func RemoveForDir(rootDir, id string) error {
 	norm := strings.ToLower(strings.TrimSpace(id))
 	if !validEngineIDRe.MatchString(norm) || IsReservedID(norm) {
 		return fmt.Errorf("invalid external engine id %q", id)
 	}
-	destDir := filepath.Join(paths.EnginesDir(home), norm)
+	destDir := filepath.Join(paths.EnginesDirForDir(rootDir), norm)
 	if _, err := os.Stat(destDir); os.IsNotExist(err) {
-		return fmt.Errorf("external engine %q is not installed in %s", norm, paths.EnginesDir(home))
+		return fmt.Errorf("external engine %q is not installed in %s", norm, paths.EnginesDirForDir(rootDir))
 	}
 	return os.RemoveAll(destDir)
 }

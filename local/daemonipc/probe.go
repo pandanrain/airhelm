@@ -13,19 +13,19 @@ import (
 	"github.com/pandanrain/airhelm/local/paths"
 )
 
-// GetSocketPath 获取本地 IPC Unix Domain Socket 路径 (~/.airhelm/run/daemon.sock)
+// GetSocketPath 获取本地 IPC Unix Domain Socket 路径 (<AIRHELM_DIR>/run/daemon.sock)
 func GetSocketPath() string {
-	return paths.SocketPath("")
+	return paths.SocketPath()
 }
 
-// GetLockPath 获取单实例排他文件锁路径 (~/.airhelm/run/daemon.lock)
+// GetLockPath 获取单实例排他文件锁路径 (<AIRHELM_DIR>/run/daemon.lock)
 func GetLockPath() string {
-	return paths.LockPath("")
+	return paths.LockPath()
 }
 
-// GetLogPath 获取守护进程运行日志路径 (~/.airhelm/logs/daemon.log)
+// GetLogPath 获取守护进程运行日志路径 (<AIRHELM_DIR>/logs/daemon.log)
 func GetLogPath() string {
-	return paths.DaemonLogPath("")
+	return paths.DaemonLogPath()
 }
 
 // GetDaemonPID 读取锁文件中记录的活跃守护进程 PID (若未运行、未持锁或进程不存在返回 0)

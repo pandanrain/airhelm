@@ -28,11 +28,11 @@ func isLoopbackRelay(rawURL string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-func buildSecurityCategory(home string, cfg doctorConfigSummary, relayURL string) (CheckCategory, string, bool) {
-	return buildSecurityCategoryWithPlugins(home, cfg, relayURL, plugins.NewManager(home, "").DiscoverManifests())
+func buildSecurityCategory(cfg doctorConfigSummary, relayURL string) (CheckCategory, string, bool) {
+	return buildSecurityCategoryWithPlugins(cfg, relayURL, plugins.NewManager("").DiscoverManifests())
 }
 
-func buildSecurityCategoryWithPlugins(home string, cfg doctorConfigSummary, relayURL string, manifests []plugins.Manifest) (CheckCategory, string, bool) {
+func buildSecurityCategoryWithPlugins(cfg doctorConfigSummary, relayURL string, manifests []plugins.Manifest) (CheckCategory, string, bool) {
 	cat := CheckCategory{
 		Key:    "security_posture",
 		Title:  "安全边界与暴露自检",
@@ -132,8 +132,8 @@ func buildSecurityCategoryWithPlugins(home string, cfg doctorConfigSummary, rela
 	}
 
 	// 3. Credentials Directory & Config File Permissions
-	credsDir := creds.Dir(home)
-	cfgPath := paths.ConfigPath(home)
+	credsDir := creds.Dir()
+	cfgPath := paths.ConfigPath()
 	if runtime.GOOS == "windows" {
 		cat.Items = append(cat.Items, CheckItem{
 			Key:     "sec_creds_perm",
@@ -222,7 +222,7 @@ func buildSecurityCategoryWithPlugins(home string, cfg doctorConfigSummary, rela
 	}
 
 	// 5. Tunnel Exposure Notice
-	statePath := filepath.Join(paths.RunDir(home), "up-state.json")
+	statePath := filepath.Join(paths.RunDir(), "up-state.json")
 	if raw, err := os.ReadFile(statePath); err == nil {
 		var st struct {
 			TunnelMode string `json:"tunnelMode"`

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pandanrain/airhelm/local/creds"
 	"github.com/pandanrain/airhelm/local/model"
 	"github.com/pandanrain/airhelm/local/notify"
 	"github.com/pandanrain/airhelm/local/paths"
@@ -22,7 +21,7 @@ func (c *BrokerClient) resolveTaskURL(taskID string) string {
 		return ""
 	}
 	base := ""
-	if raw, err := os.ReadFile(filepath.Join(paths.RunDir(""), "up-state.json")); err == nil {
+	if raw, err := os.ReadFile(filepath.Join(paths.RunDir(), "up-state.json")); err == nil {
 		var st struct {
 			MobileURL string `json:"mobileUrl"`
 			WebURL    string `json:"webUrl"`
@@ -37,9 +36,6 @@ func (c *BrokerClient) resolveTaskURL(taskID string) string {
 	}
 	if base == "" && c != nil && c.cfg != nil {
 		base = strings.TrimSpace(c.cfg.RemoteControl.ServerURL)
-	}
-	if base == "" {
-		base = strings.TrimSpace(creds.LoadAgentURL(""))
 	}
 	base = strings.TrimRight(base, "/")
 	if base == "" {

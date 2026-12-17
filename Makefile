@@ -34,32 +34,19 @@ clean: ## 清理构建产物
 # ── Install & Remote ──────────────────────────────────────────────────────
 install: build ## 安装 /usr/local/bin/airhelm、airhelm-server 与 airhelm-pub
 	@mkdir -p /usr/local/bin 2>/dev/null || true
-	@cp bin/airhelm /usr/local/bin/airhelm && chmod 755 /usr/local/bin/airhelm
-	@cp bin/airhelm-server /usr/local/bin/airhelm-server && chmod 755 /usr/local/bin/airhelm-server
+	@cp bin/airhelm /usr/local/bin/.airhelm.tmp && chmod 755 /usr/local/bin/.airhelm.tmp
 	@if [ "$$(uname -s)" = "Darwin" ]; then \
-		./bin/airhelm _codesign --target /usr/local/bin/airhelm || true; \
+		./bin/airhelm _codesign --target /usr/local/bin/.airhelm.tmp || true; \
 	fi
+	@mv -f /usr/local/bin/.airhelm.tmp /usr/local/bin/airhelm
+	@cp bin/airhelm-server /usr/local/bin/.airhelm-server.tmp && chmod 755 /usr/local/bin/.airhelm-server.tmp
+	@mv -f /usr/local/bin/.airhelm-server.tmp /usr/local/bin/airhelm-server
 	@printf '#!/bin/sh\nexport AIRHELM_DIR="$${AIRHELM_DIR:-$(REMOTE_DIR)}"\nexec /usr/local/bin/airhelm "$$@"\n' > /usr/local/bin/airhelm-pub
 	@chmod 755 /usr/local/bin/airhelm-pub
 	@echo "✓ Installed /usr/local/bin/airhelm, airhelm-server and airhelm-pub"
 
 up-remote: ## 后台启动隔离客户端连接远程 Server (读取 $(REMOTE_DIR)/config.yaml，或传 REMOTE_SERVER=...)
-	@mkdir -p "$(REMOTE_DIR)/logs"
-	@if AIRHELM_DIR="$(REMOTE_DIR)" /usr/local/bin/airhelm status 2>/dev/null | grep -q "正在运行"; then \
-		echo "✓ 隔离客户端已在运行 ($(REMOTE_DIR))"; \
-		AIRHELM_DIR="$(REMOTE_DIR)" /usr/local/bin/airhelm status; \
-		exit 0; \
-	fi; \
-	nohup env AIRHELM_DIR="$(REMOTE_DIR)" /usr/local/bin/airhelm up --no-pair $(if $(strip $(REMOTE_SERVER)),--server "$(REMOTE_SERVER)") > "$(REMOTE_DIR)/logs/daemon.log" 2>&1 < /dev/null & \
-	pid=$$!; \
-	sleep 1; \
-	if kill -0 "$$pid" 2>/dev/null; then \
-		echo "✓ 已在后台启动隔离客户端 (PID: $$pid, 日志: $(REMOTE_DIR)/logs/daemon.log)"; \
-	else \
-		echo "✗ 隔离客户端启动失败，最近日志:"; \
-		tail -n 20 "$(REMOTE_DIR)/logs/daemon.log"; \
-		exit 1; \
-	fi
+	@AIRHELM_DIR="$(REMOTE_DIR)" /usr/local/bin/airhelm up -d --no-pair $(if $(strip $(REMOTE_SERVER)),--server "$(REMOTE_SERVER)")
 
 deploy: build-web ## 部署 airhelm-server 到远端 (用法: make deploy DEPLOY_HOST=<ssh-host>)
 	@DEPLOY_HOST="$(DEPLOY_HOST)" bash scripts/deploy-server.sh

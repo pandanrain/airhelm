@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/pandanrain/airhelm/local/creds"
 )
 
 func TestDefaultConfig(t *testing.T) {
@@ -233,5 +235,60 @@ func TestRemoteControlBuildTLSConfigDefaultsStrict(t *testing.T) {
 	tlsCfgStrictOverride, err := rc.BuildTLSConfig()
 	if err != nil || tlsCfgStrictOverride.InsecureSkipVerify {
 		t.Fatalf("expected StrictTLS to override InsecureSkipVerify, got err=%v skip=%v", err, tlsCfgStrictOverride.InsecureSkipVerify)
+	}
+}
+
+func TestLoadConfigRespectsExplicitServerURLAndAirhelmDir(t *testing.T) {
+	tmpHome := t.TempDir()
+	isolatedDir := filepath.Join(t.TempDir(), "public")
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("AIRHELM_DIR", "")
+
+	// Default dir has a loopback device credential that must not affect AIRHELM_DIR or config.yaml.
+	if err := creds.SaveDeviceCredsForDir(filepath.Join(tmpHome, ".airhelm"), &creds.DeviceCreds{
+		ServerURL:    "http://127.0.0.1:6790",
+		DeviceID:     "default-dev",
+		DeviceSecret: "sec-default",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("AIRHELM_DIR", isolatedDir)
+	if err := creds.SaveDeviceCreds(&creds.DeviceCreds{
+		ServerURL:    "http://127.0.0.1:6791",
+		DeviceID:     "pub-dev",
+		DeviceSecret: "sec-pub",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgPath := GetConfigPath()
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	yamlCfg := "workspace_root: " + tmpHome + "\nremote_control:\n  server_url: https://relay.example.com\n  sync_interval_sec: 12\n"
+	if err := os.WriteFile(cfgPath, []byte(yamlCfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if cfg.RemoteControl.ServerURL != "https://relay.example.com" {
+		t.Fatalf("ServerURL = %q, want https://relay.example.com", cfg.RemoteControl.ServerURL)
+	}
+
+	// config.yaml is the single source of truth: omitting server_url must stay empty rather than reading agent-device.json.
+	yamlNoURL := "workspace_root: " + tmpHome + "\nremote_control:\n  sync_interval_sec: 12\n"
+	if err := os.WriteFile(cfgPath, []byte(yamlNoURL), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfgEmpty, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig empty server_url failed: %v", err)
+	}
+	if cfgEmpty.RemoteControl.ServerURL != "" {
+		t.Fatalf("ServerURL = %q, want empty when config.yaml omits server_url", cfgEmpty.RemoteControl.ServerURL)
 	}
 }

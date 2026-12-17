@@ -40,17 +40,19 @@ type doctorConfigSummary struct {
 	} `yaml:"remote_control"`
 }
 
-func loadDoctorConfigSummary(home string) doctorConfigSummary {
+func loadDoctorConfigSummary(userHome string) doctorConfigSummary {
 	var summary doctorConfigSummary
-	cfgPath := paths.ConfigPath(home)
+	cfgPath := paths.ConfigPath()
 	if data, err := os.ReadFile(cfgPath); err == nil {
 		_ = yaml.Unmarshal(data, &summary)
 	}
 	if strings.TrimSpace(summary.RemoteControl.ServerURL) == "" {
-		summary.RemoteControl.ServerURL = creds.LoadAgentURL(home)
+		if envURL := strings.TrimSpace(os.Getenv("AIRHELM_SERVER_URL")); envURL != "" {
+			summary.RemoteControl.ServerURL = strings.TrimRight(envURL, "/")
+		}
 	}
-	if strings.TrimSpace(summary.WorkspaceRoot) == "" {
-		summary.WorkspaceRoot = filepath.Join(home, "workspace")
+	if strings.TrimSpace(summary.WorkspaceRoot) == "" && userHome != "" {
+		summary.WorkspaceRoot = filepath.Join(userHome, "workspace")
 	}
 	return summary
 }
@@ -76,18 +78,18 @@ type UnifiedAuthData struct {
 	Providers map[string]map[string]any `json:"providers,omitempty"`
 }
 
-// LoadAndMigrateUnifiedAuth 从隔离凭据目录 ~/.airhelm/creds/<provider>.json 加载凭据
-func LoadAndMigrateUnifiedAuth(home string) (UnifiedAuthData, string) {
-	all := creds.LoadAll(home)
+// LoadAndMigrateUnifiedAuth 从隔离凭据目录 <AIRHELM_DIR>/creds/<provider>.json 加载凭据
+func LoadAndMigrateUnifiedAuth() (UnifiedAuthData, string) {
+	all := creds.LoadAll()
 	return UnifiedAuthData{
 		Version:   1,
 		Relay:     all.Relay,
 		Providers: all.Providers,
-	}, creds.Dir(home)
+	}, creds.Dir()
 }
 
 func getStableDeviceID() string {
-	devFile := paths.DeviceIDPath("")
+	devFile := paths.DeviceIDPath()
 	if data, err := os.ReadFile(devFile); err == nil {
 		s := strings.TrimSpace(string(data))
 		if s != "" {
@@ -166,7 +168,7 @@ func RunDoctor(appVersion string) *DoctorReport {
 		needsCodesign   bool
 		resolvedBin     string
 	)
-	installedPlugins := plugins.NewManager(home, "").DiscoverManifests()
+	installedPlugins := plugins.NewManager("").DiscoverManifests()
 
 	relayURL := strings.TrimRight(strings.TrimSpace(cfg.RemoteControl.ServerURL), "/")
 	if relayURL != "" {
@@ -228,7 +230,7 @@ func RunDoctor(appVersion string) *DoctorReport {
 		}
 	}()
 
-	extMgr := engines.NewManager(home, cfg.WorkspaceRoot)
+	extMgr := engines.NewManager(cfg.WorkspaceRoot)
 	if extManifests := extMgr.DiscoverManifests(); len(extManifests) > 0 {
 		hasExtManifests = true
 		probeWG.Add(1)
@@ -337,9 +339,9 @@ func RunDoctor(appVersion string) *DoctorReport {
 		fmt.Fprintf(&rawBuf, "  - 中继服务端:   ❌ %s 连通失败 (%v)\n", relayURL, relayErr)
 	}
 
-	// 1.3 设备凭据目录 (~/.airhelm/creds/)
-	auth, credsDir := LoadAndMigrateUnifiedAuth(home)
-	if dc, dcErr := creds.LoadDeviceCreds(home); dcErr == nil && dc != nil && dc.DeviceID != "" {
+	// 1.3 设备凭据目录 (<AIRHELM_DIR>/creds/)
+	auth, credsDir := LoadAndMigrateUnifiedAuth()
+	if dc, dcErr := creds.LoadDeviceCreds(); dcErr == nil && dc != nil && dc.DeviceID != "" {
 		cat1.Items = append(cat1.Items, CheckItem{
 			Key:     "device_creds",
 			Title:   "设备配对凭据",
@@ -723,10 +725,10 @@ func RunDoctor(appVersion string) *DoctorReport {
 		}
 	}
 
-	if dc, err := creds.LoadDeviceCreds(home); err == nil && dc != nil && strings.TrimSpace(dc.DeviceID) != "" {
-		nodeRelayURL := strings.TrimSpace(dc.ServerURL)
+	if dc, err := creds.LoadDeviceCreds(); err == nil && dc != nil && strings.TrimSpace(dc.DeviceID) != "" {
+		nodeRelayURL := relayURL
 		if nodeRelayURL == "" {
-			nodeRelayURL = relayURL
+			nodeRelayURL = strings.TrimSpace(dc.ServerURL)
 		}
 		cat4.Items = append(cat4.Items, CheckItem{
 			Key:     "agent_device",
@@ -750,7 +752,7 @@ func RunDoctor(appVersion string) *DoctorReport {
 	// ==========================================
 	// 5. 安全边界与暴露自检
 	// ==========================================
-	cat5, secLog, secWarn := buildSecurityCategoryWithPlugins(home, cfg, relayURL, installedPlugins)
+	cat5, secLog, secWarn := buildSecurityCategoryWithPlugins(cfg, relayURL, installedPlugins)
 	categories = append(categories, cat5)
 	rawBuf.WriteString(secLog)
 	if secWarn {

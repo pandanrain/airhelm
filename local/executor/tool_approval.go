@@ -352,7 +352,7 @@ func PrepareHookSettingsFile(taskID, engine string) (string, func(), error) {
 	if err != nil || strings.TrimSpace(binPath) == "" {
 		binPath = "airhelm"
 	}
-	sessionDir := paths.TaskSessionDir("", taskID)
+	sessionDir := paths.TaskSessionDir(taskID)
 	if err := os.MkdirAll(sessionDir, 0700); err != nil {
 		return "", func() {}, err
 	}

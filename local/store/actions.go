@@ -33,7 +33,7 @@ var (
 // GetActionJournal 获取单例操作日志存储
 func GetActionJournal() *ActionJournal {
 	actionJournalOnce.Do(func() {
-		journalPath := paths.ActionsStatePath("")
+		journalPath := paths.ActionsStatePath()
 		actionJournalInstance = newActionJournal(journalPath)
 	})
 	return actionJournalInstance

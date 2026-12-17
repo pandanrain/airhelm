@@ -23,7 +23,10 @@ func resolveAgentServerURL() string {
 	if cfg, err := config.LoadConfig(); err == nil && cfg != nil && strings.TrimSpace(cfg.RemoteControl.ServerURL) != "" {
 		return strings.TrimRight(strings.TrimSpace(cfg.RemoteControl.ServerURL), "/")
 	}
-	return creds.LoadAgentURL("")
+	if envURL := strings.TrimSpace(os.Getenv("AIRHELM_SERVER_URL")); envURL != "" {
+		return strings.TrimRight(envURL, "/")
+	}
+	return ""
 }
 
 func renderTerminalQR(content string) string {
@@ -118,7 +121,7 @@ func isLoopbackHost(rawURL string) bool {
 }
 
 func trustedRelayOrigins() []string {
-	origins := []string{creds.LoadServerURL("")}
+	origins := []string{creds.LoadServerURL()}
 	if cfg, err := config.LoadConfig(); err == nil && cfg != nil && strings.TrimSpace(cfg.RemoteControl.ServerURL) != "" {
 		origins = append(origins, cfg.RemoteControl.ServerURL)
 	}
@@ -157,7 +160,7 @@ func doDeviceRequestWithTrustedOrigins(method, rawURL string, trustedOrigins []s
 	req.Header.Set("X-Agent-Device-ID", deviceID)
 	req.Header.Set("Authorization", "Bearer "+secret)
 	if isTrustedRelayTarget(rawURL, trustedOrigins) {
-		if relaySession := strings.TrimSpace(creds.LoadRelayToken("")); relaySession != "" {
+		if relaySession := strings.TrimSpace(creds.LoadRelayToken()); relaySession != "" {
 			req.Header.Set("X-Airhelm-Session", relaySession)
 		}
 		if bootstrap := strings.TrimSpace(os.Getenv("AGENT_BOOTSTRAP_SECRET")); bootstrap != "" {
@@ -251,25 +254,31 @@ func handleAgentPair(args []string) error {
 			return fmt.Errorf("出于安全限制，自定义 --server 地址必须使用 https://（仅本机回环地址允许 http://）")
 		}
 		serverURL = strings.TrimRight(serverOverride, "/")
-		if existingDC, lErr := creds.LoadDeviceCreds(""); lErr == nil && existingDC != nil &&
+		if existingDC, lErr := creds.LoadDeviceCreds(); lErr == nil && existingDC != nil &&
 			strings.TrimSpace(existingDC.ServerURL) != "" &&
 			!sameOriginURL(existingDC.ServerURL, serverURL) &&
 			!isTrustedRelayTarget(serverURL, trustedRelayOrigins()) {
-			return fmt.Errorf("拒绝将已绑定的设备凭据跨源发送到未受信任地址 %s（当前绑定服务端为 %s）；如需更换服务端，请先解除原绑定或清理 ~/.airhelm/creds/agent-device.json", serverURL, existingDC.ServerURL)
+			return fmt.Errorf("拒绝将已绑定的设备凭据跨源发送到未受信任地址 %s（当前绑定服务端为 %s）；如需更换服务端，请先解除原绑定或清理 agent-device.json", serverURL, existingDC.ServerURL)
 		}
 	}
 	if strings.TrimSpace(serverURL) == "" {
 		return fmt.Errorf("未配置 Airhelm 中继地址，请通过 `--server https://your-airhelm-server` 指定，或设置 `AIRHELM_SERVER_URL`")
 	}
 
-	dc, err := creds.EnsureDeviceCreds("", serverURL, hostname)
+	dc, err := creds.EnsureDeviceCreds(serverURL, hostname)
 	if err != nil {
 		return fmt.Errorf("初始化设备凭据失败: %w", err)
 	}
-	if serverOverride != "" && dc.ServerURL != serverURL {
-		dc.ServerURL = serverURL
-		if err := creds.SaveDeviceCreds("", dc); err != nil {
-			return fmt.Errorf("保存设备服务端地址失败: %w", err)
+	if serverOverride != "" {
+		if dc.ServerURL != serverURL {
+			dc.ServerURL = serverURL
+			if err := creds.SaveDeviceCreds(dc); err != nil {
+				return fmt.Errorf("保存设备绑定源失败: %w", err)
+			}
+		}
+		if cfg, cErr := config.LoadConfig(); cErr == nil && cfg != nil && strings.TrimRight(strings.TrimSpace(cfg.RemoteControl.ServerURL), "/") != serverURL {
+			cfg.RemoteControl.ServerURL = serverURL
+			_ = config.SaveConfig(cfg)
 		}
 	}
 
@@ -311,8 +320,7 @@ func handleAgentPair(args []string) error {
 
 	displayURL := serverURL
 	if serverOverride == "" && isLoopbackHost(serverURL) {
-		home, _ := os.UserHomeDir()
-		if upState := loadUpRuntimeState(home); upState != nil && strings.TrimSpace(upState.MobileURL) != "" {
+		if upState := loadUpRuntimeState(); upState != nil && strings.TrimSpace(upState.MobileURL) != "" {
 			displayURL = strings.TrimRight(strings.TrimSpace(upState.MobileURL), "/")
 		}
 	}

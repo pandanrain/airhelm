@@ -467,10 +467,10 @@ func TestResolveCallerViaCodexThreadID(t *testing.T) {
 }
 
 func TestSpawnExternalEnginePlugin(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("AIRHELM_HOME", home)
+	dir := filepath.Join(t.TempDir(), ".airhelm")
+	t.Setenv("AIRHELM_DIR", dir)
 
-	pluginDir := filepath.Join(home, ".airhelm", "engines", "gemini-app")
+	pluginDir := filepath.Join(dir, "engines", "gemini-app")
 	if err := os.MkdirAll(pluginDir, 0755); err != nil {
 		t.Fatal(err)
 	}

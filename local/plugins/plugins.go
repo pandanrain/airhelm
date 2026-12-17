@@ -111,19 +111,25 @@ func (m Manifest) Descriptor() proto.SourcePluginDescriptor {
 	}
 }
 
-// Manager discovers and executes local Source Plugins under ~/.airhelm/plugins/.
+// Manager discovers and executes local Source Plugins under <AIRHELM_DIR>/plugins/.
 type Manager struct {
-	home          string
+	rootDir       string
 	workspaceRoot string
 }
 
-func NewManager(home, workspaceRoot string) *Manager {
-	return &Manager{home: home, workspaceRoot: workspaceRoot}
+// NewManager creates a source plugin manager rooted at paths.RootDir().
+func NewManager(workspaceRoot string) *Manager {
+	return &Manager{workspaceRoot: workspaceRoot}
 }
 
-// DiscoverManifests loads all valid plugin manifests from ~/.airhelm/plugins/*/plugin.yaml.
+// NewManagerForDir creates a source plugin manager rooted at rootDir.
+func NewManagerForDir(rootDir, workspaceRoot string) *Manager {
+	return &Manager{rootDir: rootDir, workspaceRoot: workspaceRoot}
+}
+
+// DiscoverManifests loads all valid plugin manifests from <AIRHELM_DIR>/plugins/*/plugin.yaml.
 func (m *Manager) DiscoverManifests() []Manifest {
-	root := paths.PluginsDir(m.home)
+	root := paths.PluginsDirForDir(m.rootDir)
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return nil
@@ -186,7 +192,7 @@ func (m *Manager) findManifest(pluginID string) (Manifest, error) {
 			return mf, nil
 		}
 	}
-	return Manifest{}, fmt.Errorf("source plugin %q not installed in %s", id, paths.PluginsDir(m.home))
+	return Manifest{}, fmt.Errorf("source plugin %q not installed in %s", id, paths.PluginsDirForDir(m.rootDir))
 }
 
 func (m *Manager) resolveCommand(mf Manifest, extraArgs ...string) (string, []string, error) {
@@ -298,8 +304,8 @@ func (m *Manager) runPlugin(ctx context.Context, mf Manifest, action string, req
 		"AIRHELM_PLUGIN_ID="+mf.ID,
 		"AIRHELM_PLUGIN_ACTION="+action,
 		"AIRHELM_PLUGIN_DIR="+mf.Dir,
-		"AIRHELM_DIR="+paths.RootDir(m.home),
-		"AIRHELM_CREDS_DIR="+paths.CredsDir(m.home),
+		"AIRHELM_DIR="+paths.ResolveDir(m.rootDir),
+		"AIRHELM_CREDS_DIR="+paths.CredsDirForDir(m.rootDir),
 	)
 	if m.workspaceRoot != "" {
 		env = append(env, "AIRHELM_WORKSPACE_ROOT="+m.workspaceRoot)
@@ -439,8 +445,13 @@ func (m *Manager) GetUI(pluginID string) (string, string, error) {
 	return string(data), hex.EncodeToString(sum[:8]), nil
 }
 
-// InitScaffold creates a starter local source plugin under ~/.airhelm/plugins/<id>/.
-func InitScaffold(home, pluginID, displayName string, withUI bool) (string, error) {
+// InitScaffold creates a starter local source plugin under <AIRHELM_DIR>/plugins/<id>/.
+func InitScaffold(pluginID, displayName string, withUI bool) (string, error) {
+	return InitScaffoldForDir("", pluginID, displayName, withUI)
+}
+
+// InitScaffoldForDir creates a starter local source plugin under <rootDir>/plugins/<id>/.
+func InitScaffoldForDir(rootDir, pluginID, displayName string, withUI bool) (string, error) {
 	id := strings.ToLower(strings.TrimSpace(pluginID))
 	if !validPluginIDRe.MatchString(id) {
 		return "", fmt.Errorf("invalid plugin id %q (must match ^[a-z0-9][a-z0-9_-]{0,47}$)", pluginID)
@@ -449,7 +460,7 @@ func InitScaffold(home, pluginID, displayName string, withUI bool) (string, erro
 	if name == "" {
 		name = id
 	}
-	dir := filepath.Join(paths.PluginsDir(home), id)
+	dir := filepath.Join(paths.PluginsDirForDir(rootDir), id)
 	if _, err := os.Stat(dir); err == nil {
 		return "", fmt.Errorf("plugin directory already exists: %s", dir)
 	}

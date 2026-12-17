@@ -234,7 +234,7 @@ func (c *AgentConfig) probeSingleEngineModels(engine string, sharedCodex *codexc
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return engines.NewManager("", ws).ProbeModels(ctx, engine)
+		return engines.NewManager(ws).ProbeModels(ctx, engine)
 	}
 }
 
