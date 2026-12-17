@@ -4,6 +4,12 @@ All notable changes to **Airhelm** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.8] - 2026-12-17
+
+### Fixed
+- **Remote GitHub Self-Update (`HTTP 302`)**: Used a redirect-following HTTP client when downloading GitHub Release assets (`github:latest`) instead of sharing the relay client's `ErrUseLastResponse` redirect blocker (`cmd/airhelm/agent_update.go`).
+- **Up-to-Date Version Detection & UI**: Added semantic version comparison and lightweight GitHub `/releases/latest` tag lookup on the server (`proto/release.go`, `server/agent_update.go`), cleared stale update errors once a device is already running the latest release, and updated `DeviceManagerSheet` to show `Already on the latest version` without offering an unnecessary restart.
+
 ## [1.1.7] - 2026-12-17
 
 ### Fixed
