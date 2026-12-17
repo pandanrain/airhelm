@@ -157,6 +157,8 @@ type BrokerClient struct {
 	ingressMgr   *ingress.IngressManager
 	token        string
 	tokenMu      sync.RWMutex
+	enrollToken  string
+	enrollMu     sync.RWMutex
 	deviceID     string
 	httpClient   *http.Client
 	updateClient *http.Client
@@ -635,10 +637,11 @@ func NewBrokerClient(cfg *config.AgentConfig) *BrokerClient {
 		log.Printf("[BrokerClient] ⚠️ WARNING: remote_control.insecure_skip_verify is enabled; TLS certificate verification is disabled for %s", serverURL)
 	}
 	client := &BrokerClient{
-		cfg:        cfg,
-		ingressMgr: ingress.NewIngressManager(cfg),
-		token:      token,
-		deviceID:   devID,
+		cfg:         cfg,
+		ingressMgr:  ingress.NewIngressManager(cfg),
+		token:       token,
+		enrollToken: strings.TrimSpace(os.Getenv("AIRHELM_ENROLL_TOKEN")),
+		deviceID:    devID,
 		httpClient: &http.Client{
 			Timeout: 15 * time.Second,
 			Transport: &http.Transport{
@@ -718,6 +721,24 @@ func (c *BrokerClient) GetToken() string {
 	c.tokenMu.RLock()
 	defer c.tokenMu.RUnlock()
 	return c.token
+}
+
+func (c *BrokerClient) GetEnrollToken() string {
+	if c == nil {
+		return ""
+	}
+	c.enrollMu.RLock()
+	defer c.enrollMu.RUnlock()
+	return c.enrollToken
+}
+
+func (c *BrokerClient) ClearEnrollToken() {
+	if c == nil {
+		return
+	}
+	c.enrollMu.Lock()
+	c.enrollToken = ""
+	c.enrollMu.Unlock()
 }
 
 func loadAuthToken() string {
@@ -1009,6 +1030,7 @@ func (c *BrokerClient) SendHeartbeatOnce() ([]*model.ActionCommand, error) {
 		c.restoreACKs(pendingACKs)
 		return nil, fmt.Errorf("heartbeat HTTP %d: %s", resp.StatusCode, string(respBytes))
 	}
+	c.ClearEnrollToken()
 
 	if sendMeta {
 		c.metaMu.Lock()
@@ -2096,6 +2118,9 @@ func (c *BrokerClient) startActionWakeupStream(stopCh <-chan struct{}) {
 			}
 			if token := c.GetToken(); token != "" {
 				req.Header.Set("Authorization", "Bearer "+token)
+			}
+			if enrollTok := c.GetEnrollToken(); enrollTok != "" {
+				req.Header.Set("X-Agent-Enroll-Token", enrollTok)
 			}
 
 			resp, err := streamClient.Do(req)

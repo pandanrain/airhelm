@@ -14,6 +14,7 @@ import (
 	"github.com/pandanrain/airhelm/local/model"
 	"github.com/pandanrain/airhelm/local/safego"
 	"github.com/pandanrain/airhelm/local/store"
+	"github.com/pandanrain/airhelm/local/worktree"
 	"github.com/pandanrain/airhelm/proto"
 )
 
@@ -26,23 +27,25 @@ func (c *BrokerClient) handleRoomPromptAction(act *model.ActionCommand) {
 	engine, _ := act.Payload["engine"].(string)
 	modelName, _ := act.Payload["model"].(string)
 	repo, _ := act.Payload["repo"].(string)
-	approvalMode, _ := act.Payload["approvalMode"].(string)
 	localTaskID, _ := act.Payload["localTaskId"].(string)
+	rawAtts := act.Payload["attachments"]
+	taskAtts := worktree.ParseTaskAttachments(rawAtts)
 
 	roomID = strings.TrimSpace(roomID)
 	replyMessageID = strings.TrimSpace(replyMessageID)
 	agentID = strings.TrimSpace(agentID)
 	mentionName = strings.TrimSpace(mentionName)
 	prompt = strings.TrimSpace(prompt)
-	if roomID == "" || replyMessageID == "" || agentID == "" || prompt == "" {
+	if prompt == "" && len(taskAtts) > 0 {
+		prompt = fmt.Sprintf("请查看附带的 %d 张图片/附件并给出分析回复。", len(taskAtts))
+	}
+	if roomID == "" || replyMessageID == "" || agentID == "" || (prompt == "" && len(taskAtts) == 0) {
 		c.recordACK(act.ID, localTaskID, act.Action, "FAILED", "room_prompt 参数不完整")
 		return
 	}
 
-	normApproval := executor.NormalizeApprovalMode(approvalMode)
-	if normApproval == "" {
-		normApproval = "read-only"
-	}
+	// 群聊统一收口为安全只读模式（允许读取及执行只读检查命令，禁止写入修改）
+	normApproval := "read-only"
 	if strings.TrimSpace(engine) == "" {
 		engine = c.cfg.DefaultEngine
 	}
@@ -67,6 +70,7 @@ func (c *BrokerClient) handleRoomPromptAction(act *model.ActionCommand) {
 				Engine:             engine,
 				Model:              modelName,
 				CreatedAt:          time.Now(),
+				Attachments:        taskAtts,
 				RoomReplyMessageID: replyMessageID,
 				ApprovalMode:       normApproval,
 			}
@@ -85,6 +89,7 @@ func (c *BrokerClient) handleRoomPromptAction(act *model.ActionCommand) {
 			"engine":                engine,
 			"model":                 modelName,
 			"approval_mode":         normApproval,
+			"attachments":           rawAtts,
 			"room_id":               roomID,
 			"room_agent_id":         agentID,
 			"room_reply_message_id": replyMessageID,
@@ -118,7 +123,7 @@ func (c *BrokerClient) handleRoomPromptAction(act *model.ActionCommand) {
 		"room_reply_message_id": replyMessageID,
 		"room_mention_name":     mentionName,
 	}
-	task, err := c.ingressMgr.CreateCustomTask(prompt, repo, engine, false, "", nil, extraParams)
+	task, err := c.ingressMgr.CreateCustomTask(prompt, repo, engine, false, "", rawAtts, extraParams)
 	if err != nil {
 		c.sendRoomCallbackAsync(roomID, replyMessageID, agentID, "", "failed", "", err.Error())
 		c.recordACK(act.ID, "", act.Action, "FAILED", err.Error())
@@ -146,6 +151,45 @@ func extractFinalRoomReply(task *model.Task) string {
 	return ""
 }
 
+func extractFinalRoomError(task *model.Task) string {
+	if task == nil {
+		return "Agent 执行失败"
+	}
+	rawErr := strings.TrimSpace(task.ErrorMessage)
+	isGenericExit := rawErr == "" || strings.HasPrefix(rawErr, "exit status ")
+	if !isGenericExit {
+		return rawErr
+	}
+	for i := len(task.ChatHistory) - 1; i >= 0; i-- {
+		m := task.ChatHistory[i]
+		if m.Role != "assistant" {
+			continue
+		}
+		for j := len(m.Parts) - 1; j >= 0; j-- {
+			p := m.Parts[j]
+			if p.Kind == "log" && strings.TrimSpace(p.Text) != "" {
+				lines := strings.Split(strings.TrimSpace(p.Text), "\n")
+				for k := len(lines) - 1; k >= 0; k-- {
+					line := strings.TrimSpace(lines[k])
+					if line != "" && !strings.HasPrefix(line, "Reading additional input") {
+						if rawErr != "" {
+							return fmt.Sprintf("%s: %s", rawErr, line)
+						}
+						return line
+					}
+				}
+			}
+		}
+		if strings.TrimSpace(m.Error) != "" && !strings.HasPrefix(strings.TrimSpace(m.Error), "exit status ") {
+			return strings.TrimSpace(m.Error)
+		}
+	}
+	if rawErr != "" {
+		return rawErr
+	}
+	return "Agent 执行失败"
+}
+
 func (c *BrokerClient) notifyRoomTaskFinished(task *model.Task, stopped bool) {
 	if c == nil || task == nil || task.RoomID == "" || task.RoomReplyMessageID == "" || task.RoomAgentID == "" {
 		return
@@ -154,17 +198,14 @@ func (c *BrokerClient) notifyRoomTaskFinished(task *model.Task, stopped bool) {
 	case task.Status == model.StatusWaitingApproval:
 		c.sendRoomCallbackAsync(task.RoomID, task.RoomReplyMessageID, task.RoomAgentID, task.ID, "waiting_approval", "", "")
 	case task.Status == model.StatusFailed:
-		errMsg := strings.TrimSpace(task.ErrorMessage)
-		if errMsg == "" {
-			errMsg = "Agent 执行失败"
-		}
-		c.sendRoomCallbackAsync(task.RoomID, task.RoomReplyMessageID, task.RoomAgentID, task.ID, "failed", "", errMsg)
+		c.sendRoomCallbackAsync(task.RoomID, task.RoomReplyMessageID, task.RoomAgentID, task.ID, "failed", "", extractFinalRoomError(task))
 	case stopped || task.Status == model.StatusPaused:
 		c.sendRoomCallbackAsync(task.RoomID, task.RoomReplyMessageID, task.RoomAgentID, task.ID, "failed", "", "设备主人已暂停或拒绝本次执行")
 	default:
 		reply := extractFinalRoomReply(task)
 		if reply == "" {
-			reply = strings.TrimSpace(task.CurrentStage)
+			c.sendRoomCallbackAsync(task.RoomID, task.RoomReplyMessageID, task.RoomAgentID, task.ID, "failed", "", "Agent 本轮未产出有效文本回复，请查看设备本地任务日志")
+			return
 		}
 		c.sendRoomCallbackAsync(task.RoomID, task.RoomReplyMessageID, task.RoomAgentID, task.ID, "completed", reply, "")
 	}
@@ -186,16 +227,18 @@ func (c *BrokerClient) syncRoomTaskStatuses(tasks []*model.Task) {
 			targetStatus = "waiting_approval"
 		case model.StatusFailed:
 			targetStatus = "failed"
-			errMsg = strings.TrimSpace(t.ErrorMessage)
-			if errMsg == "" {
-				errMsg = "Agent 执行失败"
-			}
+			errMsg = extractFinalRoomError(t)
 		case model.StatusPaused:
 			targetStatus = "failed"
 			errMsg = "设备主人已暂停或拒绝本次执行"
 		case model.StatusFinished, model.StatusResolved:
-			targetStatus = "completed"
 			content = extractFinalRoomReply(t)
+			if content == "" {
+				targetStatus = "failed"
+				errMsg = "Agent 本轮未产出有效文本回复，请查看设备本地任务日志"
+			} else {
+				targetStatus = "completed"
+			}
 		default:
 			continue
 		}

@@ -502,6 +502,29 @@ func codexHomeDir() string {
 	return filepath.Join(home, ".codex")
 }
 
+// ResolveCodexModel replaces legacy/stale fallback defaults (e.g. gpt-6.2-astra)
+// with the first live discovered Codex model when available in models_cache.json.
+func ResolveCodexModel(configured string) string {
+	trimmed := strings.TrimSpace(configured)
+	live, _, _ := GetCachedEngineModels("codex")
+	if len(live) == 0 {
+		live, _ = readCodexModelsCache()
+	}
+	if len(live) == 0 {
+		return trimmed
+	}
+	for _, m := range live {
+		if strings.EqualFold(trimmed, strings.TrimSpace(m.Value)) {
+			return m.Value
+		}
+	}
+	norm := strings.ToLower(trimmed)
+	if norm == "" || norm == "default" || norm == "gpt-6.2-astra" || norm == "6.2 astra high" {
+		return live[0].Value
+	}
+	return trimmed
+}
+
 func readCodexModelsCache() ([]EngineModelOption, string) {
 	home := codexHomeDir()
 	if home == "" {

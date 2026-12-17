@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"io/fs"
 	"log"
@@ -20,24 +21,43 @@ var (
 	buildTime    = ""
 )
 
-func envOrDefault(key, fallback string) string {
-	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-		return v
+func resolveFileConfig(path string, explicit bool) (agentserver.FileConfig, error) {
+	cleanPath := strings.TrimSpace(path)
+	if cleanPath == "" {
+		cleanPath = "config.yaml"
 	}
-	return fallback
+	if !explicit {
+		if _, err := os.Stat(cleanPath); errors.Is(err, os.ErrNotExist) {
+			log.Printf("[agent-server] config %s not found, using defaults", cleanPath)
+			return agentserver.DefaultFileConfig(), nil
+		}
+	}
+	cfg, err := agentserver.LoadFileConfig(cleanPath)
+	if err != nil {
+		return agentserver.FileConfig{}, err
+	}
+	log.Printf("[agent-server] loaded config from %s (addr=%s, enroll_mode=%q, admin_devices=%d, admin_sessions=%d)",
+		cleanPath, cfg.Addr, cfg.EnrollMode, len(cfg.AdminDevices), len(cfg.AdminSessions))
+	return cfg, nil
 }
 
 func main() {
-	addr := flag.String("addr", envOrDefault("AGENT_SERVER_ADDR", "127.0.0.1:6790"), "HTTP listen address")
-	dataDir := flag.String("data-dir", envOrDefault("AGENT_SERVER_DATA_DIR", "data/agent-server"), "Directory for pairing, deletion tombstones, and local assets")
-	binDir := flag.String("bin-dir", envOrDefault("AGENT_SERVER_BIN_DIR", "bin"), "Directory containing airhelm binary distributions")
-	webDir := flag.String("web-dir", envOrDefault("AGENT_SERVER_WEB_DIR", ""), "Optional Agent frontend build directory overriding the embedded app")
+	cfgPath := flag.String("config", "config.yaml", "Path to server YAML config file")
 	flag.Parse()
 
-	srv := agentserver.New(agentserver.Config{
-		DataDir: *dataDir,
-		BinDir:  *binDir,
+	explicitConfig := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "config" {
+			explicitConfig = true
+		}
 	})
+
+	fileCfg, err := resolveFileConfig(*cfgPath, explicitConfig)
+	if err != nil {
+		log.Fatalf("[agent-server] failed to load config %s: %v", *cfgPath, err)
+	}
+
+	srv := agentserver.New(fileCfg.ToServerConfig())
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -60,18 +80,18 @@ func main() {
 	srv.RegisterRoutes(mux)
 
 	var webFS fs.FS
-	if *webDir != "" {
+	if fileCfg.WebDir != "" {
 		var err error
-		webFS, err = agentweb.OpenBundle(*webDir)
+		webFS, err = agentweb.OpenBundle(fileCfg.WebDir)
 		if err != nil {
-			log.Printf("[agent-server] using embedded frontend instead of %q: %v", *webDir, err)
+			log.Printf("[agent-server] using embedded frontend instead of %q: %v", fileCfg.WebDir, err)
 		}
 	}
 	agentweb.RegisterRoutes(mux, webFS)
 
 	handlerWithSecurity := withRecovery(withSecurityHeaders(withRequestBodyLimit(mux)))
 	httpServer := &http.Server{
-		Addr:              *addr,
+		Addr:              fileCfg.Addr,
 		Handler:           handlerWithSecurity,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
@@ -79,7 +99,7 @@ func main() {
 		IdleTimeout:       120 * time.Second,
 	}
 
-	log.Printf("[agent-server] listening on %s (data=%s, bin=%s)", *addr, *dataDir, *binDir)
+	log.Printf("[agent-server] listening on %s (data=%s, bin=%s)", fileCfg.Addr, fileCfg.DataDir, fileCfg.BinDir)
 	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("[agent-server] server failed: %v", err)
 	}

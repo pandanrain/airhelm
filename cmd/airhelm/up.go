@@ -64,19 +64,21 @@ func runUpCommand(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("up", flag.ContinueOnError)
 	fs.SetOutput(out)
 	var (
-		addr       string
-		serverURL  string
-		workspace  string
-		engine     string
-		mode       string
-		tunnelMode string
-		localOnly  bool
-		noPair     bool
-		detach     bool
-		daemonFlag bool
+		addr        string
+		serverURL   string
+		enrollToken string
+		workspace   string
+		engine      string
+		mode        string
+		tunnelMode  string
+		localOnly   bool
+		noPair      bool
+		detach      bool
+		daemonFlag  bool
 	)
 	fs.StringVar(&addr, "addr", "0.0.0.0:6790", "embedded relay listen address")
 	fs.StringVar(&serverURL, "server", "", "connect to an existing remote relay URL instead of starting embedded relay")
+	fs.StringVar(&enrollToken, "enroll-token", "", "one-time device enrollment token for invite-only relay")
 	fs.StringVar(&workspace, "workspace", "", "root directory containing git repositories")
 	fs.StringVar(&engine, "engine", "", "default AI coding engine (claude/codex/antigravity/deepseek/codebuddy)")
 	fs.StringVar(&mode, "mode", "", "safety approval mode (ask/auto/read-only)")
@@ -105,7 +107,30 @@ func runUpCommand(args []string, out io.Writer) error {
 		return err
 	}
 
+	if strings.TrimSpace(enrollToken) != "" {
+		_ = os.Setenv("AIRHELM_ENROLL_TOKEN", strings.TrimSpace(enrollToken))
+	}
+
 	if detach || daemonFlag {
+		if tok := strings.TrimSpace(os.Getenv("AIRHELM_ENROLL_TOKEN")); tok != "" && strings.TrimSpace(cfg.RemoteControl.ServerURL) != "" {
+			hostname, _ := os.Hostname()
+			if dc, dcErr := creds.EnsureDeviceCreds("", strings.TrimRight(cfg.RemoteControl.ServerURL, "/"), hostname); dcErr == nil && dc != nil {
+				code, data, reqErr := doDeviceRequest(
+					http.MethodPost,
+					strings.TrimRight(cfg.RemoteControl.ServerURL, "/")+"/api/agent/pair/start",
+					dc.DeviceID,
+					dc.DeviceSecret,
+					proto.PairStartRequest{DeviceID: dc.DeviceID, Hostname: dc.Hostname},
+				)
+				if reqErr != nil {
+					return fmt.Errorf("enroll device with server: %w", reqErr)
+				}
+				if code != http.StatusOK {
+					return fmt.Errorf("enroll device rejected (HTTP %d): %s", code, strings.TrimSpace(string(data)))
+				}
+				_ = os.Unsetenv("AIRHELM_ENROLL_TOKEN")
+			}
+		}
 		return runUpDetached(home, cfg, addr, serverURL, tunnelMode, localOnly, noPair, out)
 	}
 
@@ -113,8 +138,8 @@ func runUpCommand(args []string, out io.Writer) error {
 		return fmt.Errorf("airhelm daemon is already running (PID: %d); run `airhelm down` first or `airhelm pair` to add a device", pid)
 	}
 
-	// Always start the embedded relay unless the user explicitly points `airhelm up` at a remote `--server`.
-	useEmbedded := strings.TrimSpace(serverURL) == ""
+	// Start the embedded relay unless `--server` is set or config already points to a non-loopback remote relay.
+	useEmbedded := strings.TrimSpace(serverURL) == "" && !shouldUseExternalRelay(cfg.RemoteControl.ServerURL)
 
 	var (
 		embeddedSrv   *agentserver.Server
@@ -141,6 +166,11 @@ func runUpCommand(args []string, out io.Writer) error {
 			DataDir:           dataDir,
 			BinDir:            binDir,
 			AllowGitHubUpdate: true,
+			VAPIDSubject:      cfg.Server.VAPIDSubject,
+			BootstrapSecret:   cfg.Server.BootstrapSecret,
+			EnrollMode:        cfg.Server.EnrollMode,
+			AdminDeviceIDs:    cfg.Server.AdminDevices,
+			AdminSessionIDs:   cfg.Server.AdminSessions,
 		})
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {

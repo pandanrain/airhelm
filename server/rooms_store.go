@@ -190,11 +190,11 @@ func (s *brokerSQLiteStore) createRoomAgent(a proto.RoomAgent) error {
 	_, err := s.db.Exec(`
 		INSERT INTO room_agents (
 			id, room_id, owner_session_id, owner_name, device_id, device_name,
-			mention_name, engine, model, repo_name, approval_mode,
+			mention_name, engine, model, repo_name, approval_mode, max_replies, reply_count,
 			last_seen_message_id, local_task_id, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, a.ID, a.RoomID, a.OwnerSessionID, a.OwnerName, a.DeviceID, a.DeviceName,
-		a.MentionName, a.Engine, a.Model, a.RepoName, a.ApprovalMode,
+		a.MentionName, a.Engine, a.Model, a.RepoName, a.ApprovalMode, a.MaxReplies, a.ReplyCount,
 		a.LastSeenMessageID, a.LocalTaskID, a.CreatedAt.UnixNano(), a.UpdatedAt.UnixNano())
 	if err != nil && strings.Contains(strings.ToLower(err.Error()), "unique") {
 		return errMentionNameConflict
@@ -209,10 +209,10 @@ func (s *brokerSQLiteStore) updateRoomAgent(a proto.RoomAgent) error {
 	res, err := s.db.Exec(`
 		UPDATE room_agents SET
 			mention_name = ?, engine = ?, model = ?, repo_name = ?, approval_mode = ?,
-			device_name = ?, owner_name = ?, updated_at = ?
+			max_replies = ?, reply_count = ?, device_name = ?, owner_name = ?, updated_at = ?
 		WHERE id = ? AND room_id = ?
 	`, a.MentionName, a.Engine, a.Model, a.RepoName, a.ApprovalMode,
-		a.DeviceName, a.OwnerName, a.UpdatedAt.UnixNano(), a.ID, a.RoomID)
+		a.MaxReplies, a.ReplyCount, a.DeviceName, a.OwnerName, a.UpdatedAt.UnixNano(), a.ID, a.RoomID)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
 			return errMentionNameConflict
@@ -251,12 +251,12 @@ func (s *brokerSQLiteStore) getRoomAgent(roomID, agentID string) (*proto.RoomAge
 	)
 	err := s.db.QueryRow(`
 		SELECT id, room_id, owner_session_id, owner_name, device_id, device_name,
-		       mention_name, engine, model, repo_name, approval_mode,
+		       mention_name, engine, model, repo_name, approval_mode, max_replies, reply_count,
 		       last_seen_message_id, local_task_id, created_at, updated_at
 		FROM room_agents WHERE id = ? AND room_id = ?
 	`, agentID, roomID).Scan(
 		&a.ID, &a.RoomID, &a.OwnerSessionID, &a.OwnerName, &a.DeviceID, &a.DeviceName,
-		&a.MentionName, &a.Engine, &a.Model, &a.RepoName, &a.ApprovalMode,
+		&a.MentionName, &a.Engine, &a.Model, &a.RepoName, &a.ApprovalMode, &a.MaxReplies, &a.ReplyCount,
 		&a.LastSeenMessageID, &a.LocalTaskID, &createdNs, &updatedNs,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -276,7 +276,7 @@ func (s *brokerSQLiteStore) listRoomAgents(roomID string) ([]proto.RoomAgent, er
 	}
 	rows, err := s.db.Query(`
 		SELECT id, room_id, owner_session_id, owner_name, device_id, device_name,
-		       mention_name, engine, model, repo_name, approval_mode,
+		       mention_name, engine, model, repo_name, approval_mode, max_replies, reply_count,
 		       last_seen_message_id, local_task_id, created_at, updated_at
 		FROM room_agents WHERE room_id = ?
 		ORDER BY created_at ASC
@@ -294,7 +294,7 @@ func (s *brokerSQLiteStore) listRoomAgents(roomID string) ([]proto.RoomAgent, er
 		)
 		if err := rows.Scan(
 			&a.ID, &a.RoomID, &a.OwnerSessionID, &a.OwnerName, &a.DeviceID, &a.DeviceName,
-			&a.MentionName, &a.Engine, &a.Model, &a.RepoName, &a.ApprovalMode,
+			&a.MentionName, &a.Engine, &a.Model, &a.RepoName, &a.ApprovalMode, &a.MaxReplies, &a.ReplyCount,
 			&a.LastSeenMessageID, &a.LocalTaskID, &createdNs, &updatedNs,
 		); err != nil {
 			return nil, err
@@ -335,6 +335,78 @@ func (s *brokerSQLiteStore) updateRoomAgentDispatchState(roomID, agentID, lastSe
 	return nil
 }
 
+func (s *brokerSQLiteStore) tryReserveRoomAgentReply(roomID, agentID, lastSeenMsgID string) (bool, int, int, error) {
+	if s == nil || s.db == nil {
+		return true, 0, 0, nil
+	}
+	nowNs := time.Now().UnixNano()
+	res, err := s.db.Exec(`
+		UPDATE room_agents
+		SET reply_count = reply_count + 1,
+		    last_seen_message_id = CASE WHEN ? != '' THEN ? ELSE last_seen_message_id END,
+		    updated_at = ?
+		WHERE id = ? AND room_id = ? AND (max_replies <= 0 OR reply_count < max_replies)
+	`, lastSeenMsgID, lastSeenMsgID, nowNs, agentID, roomID)
+	if err != nil {
+		return false, 0, 0, err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return true, 0, 0, nil
+	}
+	var curCount, maxLim int
+	if qErr := s.db.QueryRow(`SELECT reply_count, max_replies FROM room_agents WHERE id = ? AND room_id = ?`, agentID, roomID).Scan(&curCount, &maxLim); qErr != nil {
+		return false, 0, 0, qErr
+	}
+	return false, curCount, maxLim, nil
+}
+
+func (s *brokerSQLiteStore) ensureRoomMigrations() error {
+	migrations := []struct {
+		table  string
+		column string
+		def    string
+	}{
+		{"room_messages", "attachments_json", "TEXT NOT NULL DEFAULT '[]'"},
+		{"room_agents", "max_replies", "INTEGER NOT NULL DEFAULT 0"},
+		{"room_agents", "reply_count", "INTEGER NOT NULL DEFAULT 0"},
+	}
+	for _, m := range migrations {
+		if err := s.ensureTableColumn(m.table, m.column, m.def); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *brokerSQLiteStore) ensureTableColumn(table, column, colDef string) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	rows, err := s.db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return err
+	}
+	hasCol := false
+	for rows.Next() {
+		var (
+			cid        int
+			name, typ  string
+			notnull    int
+			dflt       sql.NullString
+			pk         int
+		)
+		if rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk) == nil && name == column {
+			hasCol = true
+		}
+	}
+	_ = rows.Close()
+	if hasCol {
+		return nil
+	}
+	_, err = s.db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` ` + colDef)
+	return err
+}
+
 func (s *brokerSQLiteStore) insertRoomMessage(msg proto.RoomMessage) error {
 	if s == nil || s.db == nil {
 		return errors.New("sqlite store unavailable")
@@ -342,6 +414,10 @@ func (s *brokerSQLiteStore) insertRoomMessage(msg proto.RoomMessage) error {
 	mentionsJSON, err := json.Marshal(msg.MentionAgentIDs)
 	if err != nil {
 		mentionsJSON = []byte("[]")
+	}
+	attachmentsJSON, err := json.Marshal(msg.Attachments)
+	if err != nil || len(msg.Attachments) == 0 {
+		attachmentsJSON = []byte("[]")
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -353,11 +429,11 @@ func (s *brokerSQLiteStore) insertRoomMessage(msg proto.RoomMessage) error {
 		INSERT INTO room_messages (
 			id, room_id, kind, sender_type, sender_session_id, sender_agent_id,
 			sender_name, sender_engine, mention_agent_ids_json, reply_to_message_id,
-			target_agent_id, status, content, error, created_at_ns, updated_at_ns
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			target_agent_id, status, content, attachments_json, error, created_at_ns, updated_at_ns
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, msg.ID, msg.RoomID, msg.Kind, msg.SenderType, msg.SenderSessionID, msg.SenderAgentID,
 		msg.SenderName, msg.SenderEngine, string(mentionsJSON), msg.ReplyToMessageID,
-		msg.TargetAgentID, msg.Status, msg.Content, msg.Error, msg.CreatedAt.UnixNano(), msg.UpdatedAt.UnixNano()); err != nil {
+		msg.TargetAgentID, msg.Status, msg.Content, string(attachmentsJSON), msg.Error, msg.CreatedAt.UnixNano(), msg.UpdatedAt.UnixNano()); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE rooms SET updated_at = ? WHERE id = ?`, msg.UpdatedAt.UnixNano(), msg.RoomID); err != nil {
@@ -396,17 +472,18 @@ func (s *brokerSQLiteStore) getRoomMessage(roomID, messageID string) (*proto.Roo
 	var (
 		m                    proto.RoomMessage
 		mentionsRaw          string
+		attachmentsRaw       string
 		createdNs, updatedNs int64
 	)
 	err := s.db.QueryRow(`
 		SELECT id, room_id, kind, sender_type, sender_session_id, sender_agent_id,
 		       sender_name, sender_engine, mention_agent_ids_json, reply_to_message_id,
-		       target_agent_id, status, content, error, created_at_ns, updated_at_ns
+		       target_agent_id, status, content, attachments_json, error, created_at_ns, updated_at_ns
 		FROM room_messages WHERE id = ? AND room_id = ?
 	`, messageID, roomID).Scan(
 		&m.ID, &m.RoomID, &m.Kind, &m.SenderType, &m.SenderSessionID, &m.SenderAgentID,
 		&m.SenderName, &m.SenderEngine, &mentionsRaw, &m.ReplyToMessageID,
-		&m.TargetAgentID, &m.Status, &m.Content, &m.Error, &createdNs, &updatedNs,
+		&m.TargetAgentID, &m.Status, &m.Content, &attachmentsRaw, &m.Error, &createdNs, &updatedNs,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -416,6 +493,9 @@ func (s *brokerSQLiteStore) getRoomMessage(roomID, messageID string) (*proto.Roo
 	}
 	if mentionsRaw != "" {
 		_ = json.Unmarshal([]byte(mentionsRaw), &m.MentionAgentIDs)
+	}
+	if attachmentsRaw != "" && attachmentsRaw != "[]" {
+		_ = json.Unmarshal([]byte(attachmentsRaw), &m.Attachments)
 	}
 	m.CreatedAt = time.Unix(0, createdNs)
 	m.UpdatedAt = time.Unix(0, updatedNs)
@@ -432,11 +512,11 @@ func (s *brokerSQLiteStore) listRoomMessages(roomID string, limit int) ([]proto.
 	rows, err := s.db.Query(`
 		SELECT id, room_id, kind, sender_type, sender_session_id, sender_agent_id,
 		       sender_name, sender_engine, mention_agent_ids_json, reply_to_message_id,
-		       target_agent_id, status, content, error, created_at_ns, updated_at_ns
+		       target_agent_id, status, content, attachments_json, error, created_at_ns, updated_at_ns
 		FROM (
 			SELECT id, room_id, kind, sender_type, sender_session_id, sender_agent_id,
 			       sender_name, sender_engine, mention_agent_ids_json, reply_to_message_id,
-			       target_agent_id, status, content, error, created_at_ns, updated_at_ns
+			       target_agent_id, status, content, attachments_json, error, created_at_ns, updated_at_ns
 			FROM room_messages
 			WHERE room_id = ?
 			ORDER BY created_at_ns DESC
@@ -454,17 +534,21 @@ func (s *brokerSQLiteStore) listRoomMessages(roomID string, limit int) ([]proto.
 		var (
 			m                    proto.RoomMessage
 			mentionsRaw          string
+			attachmentsRaw       string
 			createdNs, updatedNs int64
 		)
 		if err := rows.Scan(
 			&m.ID, &m.RoomID, &m.Kind, &m.SenderType, &m.SenderSessionID, &m.SenderAgentID,
 			&m.SenderName, &m.SenderEngine, &mentionsRaw, &m.ReplyToMessageID,
-			&m.TargetAgentID, &m.Status, &m.Content, &m.Error, &createdNs, &updatedNs,
+			&m.TargetAgentID, &m.Status, &m.Content, &attachmentsRaw, &m.Error, &createdNs, &updatedNs,
 		); err != nil {
 			return nil, err
 		}
 		if mentionsRaw != "" {
 			_ = json.Unmarshal([]byte(mentionsRaw), &m.MentionAgentIDs)
+		}
+		if attachmentsRaw != "" && attachmentsRaw != "[]" {
+			_ = json.Unmarshal([]byte(attachmentsRaw), &m.Attachments)
 		}
 		m.CreatedAt = time.Unix(0, createdNs)
 		m.UpdatedAt = time.Unix(0, updatedNs)
@@ -473,30 +557,148 @@ func (s *brokerSQLiteStore) listRoomMessages(roomID string, limit int) ([]proto.
 	return out, rows.Err()
 }
 
-func (s *brokerSQLiteStore) leaveOrDeleteRoom(roomID, sessionID string) error {
-	if s == nil || s.db == nil {
-		return errors.New("sqlite store unavailable")
+func (s *brokerSQLiteStore) listSessionRoomIDs(sessionID string) ([]string, error) {
+	if s == nil || s.db == nil || sessionID == "" {
+		return nil, nil
 	}
+	rows, err := s.db.Query(`SELECT room_id FROM room_members WHERE session_id = ?`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var rid string
+		if rows.Scan(&rid) == nil && rid != "" {
+			ids = append(ids, rid)
+		}
+	}
+	return ids, rows.Err()
+}
+
+func (s *brokerSQLiteStore) leaveOrDeleteRoom(roomID, sessionID string) (bool, []string, error) {
+	if s == nil || s.db == nil {
+		return false, nil, errors.New("sqlite store unavailable")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(`DELETE FROM room_agents WHERE room_id = ? AND owner_session_id = ?`, roomID, sessionID); err != nil {
+		return false, nil, err
+	}
+	if _, err := tx.Exec(`DELETE FROM room_members WHERE room_id = ? AND session_id = ?`, roomID, sessionID); err != nil {
+		return false, nil, err
+	}
+	var remaining int
+	if err := tx.QueryRow(`SELECT COUNT(1) FROM room_members WHERE room_id = ?`, roomID).Scan(&remaining); err != nil {
+		return false, nil, err
+	}
+	dissolved := remaining == 0
+	var assetKeys []string
+	if dissolved {
+		if rows, qErr := tx.Query(`SELECT asset_key FROM room_assets WHERE room_id = ?`, roomID); qErr == nil {
+			for rows.Next() {
+				var k string
+				if rows.Scan(&k) == nil && k != "" {
+					assetKeys = append(assetKeys, k)
+				}
+			}
+			_ = rows.Close()
+		}
+		_, _ = tx.Exec(`DELETE FROM room_messages WHERE room_id = ?`, roomID)
+		_, _ = tx.Exec(`DELETE FROM room_agents WHERE room_id = ?`, roomID)
+		_, _ = tx.Exec(`DELETE FROM room_assets WHERE room_id = ?`, roomID)
+		_, _ = tx.Exec(`DELETE FROM rooms WHERE id = ?`, roomID)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, nil, err
+	}
+	return dissolved, assetKeys, nil
+}
+
+func (s *brokerSQLiteStore) clearRoomAgentLocalTaskID(deviceID, taskID string) {
+	if s == nil || s.db == nil || deviceID == "" || taskID == "" {
+		return
+	}
+	_, _ = s.db.Exec(`UPDATE room_agents SET local_task_id = '' WHERE device_id = ? AND local_task_id = ?`, deviceID, taskID)
+}
+
+func (s *brokerSQLiteStore) registerRoomAssets(roomID string, keys []string) error {
+	if s == nil || s.db == nil || roomID == "" || len(keys) == 0 {
+		return nil
+	}
+	now := time.Now().Unix()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.Exec(`DELETE FROM room_agents WHERE room_id = ? AND owner_session_id = ?`, roomID, sessionID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM room_members WHERE room_id = ? AND session_id = ?`, roomID, sessionID); err != nil {
-		return err
-	}
-	var remaining int
-	if err := tx.QueryRow(`SELECT COUNT(1) FROM room_members WHERE room_id = ?`, roomID).Scan(&remaining); err != nil {
-		return err
-	}
-	if remaining == 0 {
-		_, _ = tx.Exec(`DELETE FROM room_messages WHERE room_id = ?`, roomID)
-		_, _ = tx.Exec(`DELETE FROM room_agents WHERE room_id = ?`, roomID)
-		_, _ = tx.Exec(`DELETE FROM rooms WHERE id = ?`, roomID)
+	for _, k := range keys {
+		clean := strings.TrimSpace(k)
+		if clean == "" {
+			continue
+		}
+		if _, err := tx.Exec(`
+			INSERT OR IGNORE INTO room_assets (asset_key, room_id, created_at)
+			VALUES (?, ?, ?)
+		`, clean, roomID, now); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
+}
+
+func (s *brokerSQLiteStore) canSessionAccessRoomAsset(key, sessionID string) bool {
+	if s == nil || s.db == nil || key == "" || sessionID == "" {
+		return false
+	}
+	var hit int
+	err := s.db.QueryRow(`
+		SELECT 1
+		FROM room_assets a
+		INNER JOIN room_members m ON m.room_id = a.room_id
+		WHERE a.asset_key = ? AND m.session_id = ?
+		LIMIT 1
+	`, key, sessionID).Scan(&hit)
+	return err == nil && hit == 1
+}
+
+func (s *brokerSQLiteStore) canDeviceAccessRoomAsset(key, deviceID string) bool {
+	if s == nil || s.db == nil || key == "" || deviceID == "" {
+		return false
+	}
+	var hit int
+	err := s.db.QueryRow(`
+		SELECT 1
+		FROM room_assets a
+		INNER JOIN room_agents ag ON ag.room_id = a.room_id
+		WHERE a.asset_key = ? AND ag.device_id = ?
+		LIMIT 1
+	`, key, deviceID).Scan(&hit)
+	return err == nil && hit == 1
+}
+
+func (s *brokerSQLiteStore) deleteRoomAgentsByDevice(deviceID string) ([]string, error) {
+	if s == nil || s.db == nil || deviceID == "" {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`SELECT DISTINCT room_id FROM room_agents WHERE device_id = ?`, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	var roomIDs []string
+	for rows.Next() {
+		var rid string
+		if rows.Scan(&rid) == nil && rid != "" {
+			roomIDs = append(roomIDs, rid)
+		}
+	}
+	_ = rows.Close()
+	if _, err := s.db.Exec(`DELETE FROM room_agents WHERE device_id = ?`, deviceID); err != nil {
+		return nil, err
+	}
+	return roomIDs, nil
 }

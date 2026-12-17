@@ -25,12 +25,10 @@ FROM alpine:3.21
 RUN apk add --no-cache ca-certificates tzdata wget
 WORKDIR /app
 COPY --from=go-builder /out/airhelm-server /usr/local/bin/airhelm-server
-RUN mkdir -p /data/airhelm-server /app/bin
+RUN mkdir -p /data/airhelm-server /app/bin && \
+    printf 'addr: "0.0.0.0:6790"\ndata_dir: "/data/airhelm-server"\nbin_dir: "/app/bin"\nenroll_mode: "open"\n' > /app/config.yaml
 VOLUME ["/data/airhelm-server"]
 EXPOSE 6790
-ENV AGENT_SERVER_ADDR=0.0.0.0:6790 \
-    AGENT_SERVER_DATA_DIR=/data/airhelm-server \
-    AGENT_SERVER_BIN_DIR=/app/bin
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
     CMD wget -qO- http://127.0.0.1:6790/healthz >/dev/null || exit 1
-ENTRYPOINT ["/usr/local/bin/airhelm-server"]
+ENTRYPOINT ["/usr/local/bin/airhelm-server", "-config", "/app/config.yaml"]

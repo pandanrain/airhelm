@@ -71,6 +71,8 @@ CREATE TABLE IF NOT EXISTS room_agents (
 	model TEXT NOT NULL DEFAULT '',
 	repo_name TEXT NOT NULL DEFAULT '',
 	approval_mode TEXT NOT NULL DEFAULT 'read-only',
+	max_replies INTEGER NOT NULL DEFAULT 0,
+	reply_count INTEGER NOT NULL DEFAULT 0,
 	last_seen_message_id TEXT NOT NULL DEFAULT '',
 	local_task_id TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL,
@@ -92,11 +94,19 @@ CREATE TABLE IF NOT EXISTS room_messages (
 	target_agent_id TEXT NOT NULL DEFAULT '',
 	status TEXT NOT NULL DEFAULT '',
 	content TEXT NOT NULL DEFAULT '',
+	attachments_json TEXT NOT NULL DEFAULT '[]',
 	error TEXT NOT NULL DEFAULT '',
 	created_at_ns INTEGER NOT NULL,
 	updated_at_ns INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_room_messages_room_time ON room_messages(room_id, created_at_ns);
+CREATE TABLE IF NOT EXISTS room_assets (
+	asset_key TEXT NOT NULL,
+	room_id TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	PRIMARY KEY (asset_key, room_id)
+);
+CREATE INDEX IF NOT EXISTS idx_room_assets_room ON room_assets(room_id);
 `
 
 type brokerSQLiteStore struct {
@@ -141,7 +151,12 @@ func openBrokerSQLiteStore(dbPath string) (*brokerSQLiteStore, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	return &brokerSQLiteStore{db: db}, nil
+	st := &brokerSQLiteStore{db: db}
+	if err := st.ensureRoomMigrations(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return st, nil
 }
 
 func (s *brokerSQLiteStore) Close() error {

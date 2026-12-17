@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 var ErrPresignUnsupported = errors.New("presigned upload unsupported by local asset store")
@@ -34,6 +36,76 @@ type Config struct {
 	BinDir            string
 	AssetStore        AssetStore
 	AllowGitHubUpdate bool
+	VAPIDSubject      string
+	BootstrapSecret   string
+	EnrollMode        string
+	AdminDeviceIDs    []string
+	AdminSessionIDs   []string
+}
+
+// FileConfig 定义独立运行 airhelm-server 的 YAML 配置文件结构
+type FileConfig struct {
+	Addr            string   `yaml:"addr" json:"addr"`
+	DataDir         string   `yaml:"data_dir" json:"data_dir"`
+	BinDir          string   `yaml:"bin_dir" json:"bin_dir"`
+	WebDir          string   `yaml:"web_dir,omitempty" json:"web_dir,omitempty"`
+	VAPIDSubject    string   `yaml:"vapid_subject,omitempty" json:"vapid_subject,omitempty"`
+	BootstrapSecret string   `yaml:"bootstrap_secret,omitempty" json:"bootstrap_secret,omitempty"`
+	EnrollMode      string   `yaml:"enroll_mode,omitempty" json:"enroll_mode,omitempty"`
+	AdminDevices    []string `yaml:"admin_devices,omitempty" json:"admin_devices,omitempty"`
+	AdminSessions   []string `yaml:"admin_sessions,omitempty" json:"admin_sessions,omitempty"`
+}
+
+// DefaultFileConfig 返回独立运行 airhelm-server 的默认配置
+func DefaultFileConfig() FileConfig {
+	return FileConfig{
+		Addr:    "127.0.0.1:6790",
+		DataDir: "data/agent-server",
+		BinDir:  "bin",
+	}
+}
+
+// LoadFileConfig 从指定 YAML 文件读取并规范化服务端配置
+func LoadFileConfig(path string) (FileConfig, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return FileConfig{}, err
+	}
+	cfg := DefaultFileConfig()
+	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+		return FileConfig{}, err
+	}
+	defaults := DefaultFileConfig()
+	cfg.Addr = strings.TrimSpace(cfg.Addr)
+	if cfg.Addr == "" {
+		cfg.Addr = defaults.Addr
+	}
+	cfg.DataDir = strings.TrimSpace(cfg.DataDir)
+	if cfg.DataDir == "" {
+		cfg.DataDir = defaults.DataDir
+	}
+	cfg.BinDir = strings.TrimSpace(cfg.BinDir)
+	if cfg.BinDir == "" {
+		cfg.BinDir = defaults.BinDir
+	}
+	cfg.WebDir = strings.TrimSpace(cfg.WebDir)
+	cfg.VAPIDSubject = strings.TrimSpace(cfg.VAPIDSubject)
+	cfg.BootstrapSecret = strings.TrimSpace(cfg.BootstrapSecret)
+	cfg.EnrollMode = strings.TrimSpace(cfg.EnrollMode)
+	return cfg, nil
+}
+
+// ToServerConfig 将文件配置转换为 agentserver.Config
+func (fc FileConfig) ToServerConfig() Config {
+	return Config{
+		DataDir:         fc.DataDir,
+		BinDir:          fc.BinDir,
+		VAPIDSubject:    fc.VAPIDSubject,
+		BootstrapSecret: fc.BootstrapSecret,
+		EnrollMode:      fc.EnrollMode,
+		AdminDeviceIDs:  fc.AdminDevices,
+		AdminSessionIDs: fc.AdminSessions,
+	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
@@ -173,4 +245,19 @@ func (s *LocalAssetStore) DeleteTaskAssets(_ context.Context, taskID string) err
 		return err
 	}
 	return os.RemoveAll(targetDir)
+}
+
+func (s *LocalAssetStore) DeleteAssetKey(_ context.Context, key string) error {
+	if !s.IsAvailable() || strings.TrimSpace(key) == "" {
+		return nil
+	}
+	fullPath, err := s.safePathForKey(key)
+	if err != nil {
+		return err
+	}
+	err = os.Remove(fullPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }

@@ -11,7 +11,7 @@
         <div class="rc-title-block">
           <div class="rc-title">{{ snapshot?.room.name || '群聊加载中...' }}</div>
           <div v-if="snapshot" class="rc-subtitle">
-            <span>{{ snapshot.members.length }} 人</span>
+            <span>{{ snapshot.members.length }} 位成员</span>
             <span>·</span>
             <span>{{ onlineAgentsCount }}/{{ snapshot.agents.length }} Agent 在线</span>
           </div>
@@ -32,7 +32,7 @@
             class="rc-pill-btn is-primary"
             @click="openManageDrawer"
           >
-            Agent & 成员 ({{ snapshot?.agents.length || 0 }})
+            成员 {{ snapshot?.members.length || 0 }} · Agent {{ snapshot?.agents.length || 0 }}
           </button>
           <AgentThemeToggle />
         </div>
@@ -46,12 +46,11 @@
           type="button"
           class="rc-agent-chip"
           :class="{ 'is-online': ag.online, 'is-mine': ag.ownerSessionId === snapshot.mySessionId }"
-          :title="`${ag.ownerName || '成员'} · ${ag.engine}${ag.repoName ? ' · ' + ag.repoName : ''} · 权限 ${ag.approvalMode}`"
+          :title="`${ag.ownerName || '成员'} · ${ag.engine}${ag.repoName ? ' · ' + ag.repoName : ''} · 安全只读`"
           @click="insertMention(ag.mentionName)"
         >
           <span class="rc-dot"></span>
           <span class="rc-mention">@{{ ag.mentionName }}</span>
-          <span class="rc-mode-tag">{{ modeShortLabel(ag.approvalMode) }}</span>
         </button>
         <button
           type="button"
@@ -75,7 +74,7 @@
       <main ref="messagesScrollRef" class="rc-messages-scroll">
         <div class="rc-messages-inner">
           <div v-if="snapshot.agents.length === 0" class="rc-onboard-banner">
-            <div>群里还没有接入任何 Agent。点右上角「Agent & 成员」把你电脑上的 Agent 接入群聊即可开始 @ 问答。</div>
+            <div>群里还没有接入任何 Agent。点右上角「成员与 Agent」把你电脑上的 Agent 接入群聊即可开始 @ 问答。</div>
             <button type="button" class="rc-onboard-btn" @click="openManageDrawer">立即接入我的 Agent</button>
           </div>
 
@@ -89,7 +88,19 @@
                 <span>{{ msg.senderName }}</span>
                 <span class="rc-time">{{ formatTime(msg.createdAt) }}</span>
               </div>
-              <div class="rc-user-bubble">{{ msg.content }}</div>
+              <div v-if="msg.attachments && msg.attachments.length > 0" class="rc-msg-images is-right">
+                <button
+                  v-for="(att, idx) in msg.attachments"
+                  :key="att.key || att.url || idx"
+                  type="button"
+                  class="rc-msg-image-btn"
+                  :title="`${att.name || '图片'}（点击放大预览）`"
+                  @click="openImagePreview(resolveAttachmentSrc(att), att.name || '图片')"
+                >
+                  <img :src="resolveAttachmentSrc(att)" :alt="att.name || '图片'" class="rc-msg-image" />
+                </button>
+              </div>
+              <div v-if="msg.content" class="rc-user-bubble">{{ msg.content }}</div>
             </div>
 
             <div v-else class="rc-agent-bubble-wrap">
@@ -121,8 +132,26 @@
         </div>
       </main>
 
-      <!-- 底部 @mention 输入区 -->
-      <footer class="rc-composer-wrap">
+      <!-- 底部 @mention 与图片输入区 -->
+      <footer class="rc-composer-wrap" @dragover.prevent @drop.prevent="handleComposerDrop">
+        <div v-if="pendingImages.length > 0" class="rc-pending-images">
+          <div
+            v-for="(img, idx) in pendingImages"
+            :key="img.id"
+            class="rc-pending-tile"
+            :class="`is-${img.status}`"
+            :title="img.status === 'error' ? (img.errorMessage || '上传失败，点击重试') : `${img.name}（点击预览）`"
+            @click="handlePendingImageClick(img)"
+          >
+            <img :src="img.previewUrl || img.url" :alt="img.name" />
+            <div v-if="img.status === 'uploading'" class="rc-tile-overlay">
+              <span class="rc-spinner"></span>
+            </div>
+            <div v-else-if="img.status === 'error'" class="rc-tile-overlay is-error">重试</div>
+            <button type="button" class="rc-tile-remove" title="移除图片" @click.stop="removePendingImage(idx)">×</button>
+          </div>
+        </div>
+
         <div class="rc-composer-inner">
           <div v-if="showMentionMenu && filteredMentionAgents.length > 0" class="rc-mention-popup">
             <button
@@ -135,153 +164,256 @@
             >
               <span class="rc-dot" :class="{ 'is-online': ag.online }"></span>
               <span class="rc-opt-name">@{{ ag.mentionName }}</span>
-              <span class="rc-opt-meta">{{ ag.ownerName }} · {{ ag.engine }} · {{ ag.approvalMode }}</span>
+              <span class="rc-opt-meta">{{ ag.ownerName }} · {{ ag.engine }}</span>
             </button>
           </div>
+
+          <input
+            ref="imageInputRef"
+            type="file"
+            accept="image/*"
+            multiple
+            class="rc-hidden-input"
+            @change="handleImageFileChange"
+          />
+          <button
+            type="button"
+            class="rc-attach-btn"
+            title="上传图片（也支持直接 Ctrl+V / Cmd+V 粘贴截图）"
+            @click="triggerImagePicker"
+          >
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="3" ry="3"></rect>
+              <circle cx="8.5" cy="8.5" r="1.5"></circle>
+              <polyline points="21 15 16 10 5 21"></polyline>
+            </svg>
+          </button>
 
           <textarea
             ref="composerRef"
             v-model="draft"
             rows="2"
             class="rc-textarea"
-            placeholder="输入消息，使用 @Agent名称 点名对方电脑上的 Agent 回答（Enter 发送，Shift+Enter 换行）"
+            placeholder="输入消息或粘贴截图，使用 @Agent名称 点名对方电脑上的 Agent 回答（Enter 发送）"
             @input="handleDraftInput"
+            @paste="handleComposerPaste"
             @keydown="handleComposerKeydown"
           ></textarea>
           <button
             type="button"
             class="rc-send-btn"
-            :disabled="sending || !draft.trim()"
+            :disabled="!canSend"
             @click="handleSend"
           >
-            {{ sending ? '发送中' : '发送' }}
+            {{ sending ? '发送中' : hasUploadingImages ? '传图中' : '发送' }}
           </button>
         </div>
       </footer>
     </template>
 
-    <!-- 群成员、Agent 挂载与个人权限配置抽屉 -->
-    <div v-if="showManageDrawer && snapshot" class="rc-drawer-backdrop" @click.self="showManageDrawer = false">
-      <div class="rc-drawer">
-        <div class="rc-drawer-head">
-          <h2>群成员与 Agent 管理</h2>
-          <button type="button" class="rc-close-btn" @click="showManageDrawer = false">✕</button>
-        </div>
+    <ImagePreviewLightbox
+      :image-url="previewImageUrl"
+      :title="previewImageTitle"
+      @close="closeImagePreview"
+    />
 
-        <div class="rc-drawer-body">
-          <section class="rc-drawer-section">
-            <div class="rc-sec-title">群成员 ({{ snapshot.members.length }})</div>
-            <div class="rc-members-chips">
-              <span v-for="m in snapshot.members" :key="m.sessionId" class="rc-member-chip">
-                {{ m.displayName }}
-                <small v-if="m.sessionId === snapshot.mySessionId">(我)</small>
-              </span>
+    <!-- 从下往上弹出的群 Agent 管理抽屉 -->
+    <Transition name="rc-sheet">
+      <div v-if="showManageDrawer && snapshot" class="rc-sheet-mask" @click.self="showManageDrawer = false">
+        <section class="rc-sheet-panel" role="dialog" aria-modal="true" aria-label="群 Agent 管理">
+          <div class="rc-sheet-handle" aria-hidden="true"></div>
+          <div class="rc-sheet-head">
+            <div>
+              <h2>群成员与 Agent 管理</h2>
+              <p class="rc-sheet-sub">真人成员负责发问与补充上下文，各自电脑上的 Agent 负责被 @ 协同回答</p>
             </div>
-          </section>
+            <button type="button" class="rc-close-btn" aria-label="关闭" @click="showManageDrawer = false">✕</button>
+          </div>
 
-          <section class="rc-drawer-section">
-            <div class="rc-sec-title">已接入的 Agent ({{ snapshot.agents.length }})</div>
-            <div v-if="snapshot.agents.length === 0" class="rc-muted-tip">暂无接入的 Agent</div>
-            <div v-for="ag in snapshot.agents" :key="ag.id" class="rc-bound-agent-card">
-              <div class="rc-bound-top">
-                <div class="rc-bound-id">
-                  <span class="rc-dot" :class="{ 'is-online': ag.online }"></span>
-                  <strong>@{{ ag.mentionName }}</strong>
-                  <span class="rc-engine-pill">{{ ag.engine }}</span>
-                  <span v-if="ag.repoName" class="rc-repo-pill">{{ ag.repoName }}</span>
+          <div class="rc-sheet-body">
+            <section class="rc-sheet-section">
+              <div class="rc-sec-head">
+                <span class="rc-sec-title">群成员 ({{ snapshot.members.length }})</span>
+              </div>
+              <div class="rc-members-row">
+                <span v-for="m in snapshot.members" :key="m.sessionId" class="rc-member-pill" :class="{ 'is-me': m.sessionId === snapshot.mySessionId }">
+                  <span>{{ m.displayName }}</span>
+                  <small v-if="m.sessionId === snapshot.mySessionId">我</small>
+                  <small v-else-if="m.role === 'owner'">群主</small>
+                </span>
+              </div>
+            </section>
+
+            <section class="rc-sheet-section">
+              <div class="rc-sec-head">
+                <span class="rc-sec-title">已接入 Agent ({{ snapshot.agents.length }})</span>
+                <span v-if="snapshot.agents.length > 0" class="rc-sec-hint">{{ onlineAgentsCount }}/{{ snapshot.agents.length }} 在线</span>
+              </div>
+              <div v-if="snapshot.agents.length === 0" class="rc-empty-card">
+                还没有任何 Agent 接入，在下方把你电脑上的本地 Agent 挂载进来即可被 @ 提问。
+              </div>
+              <div v-else class="rc-agent-cards">
+                <div v-for="ag in snapshot.agents" :key="ag.id" class="rc-bound-agent-card">
+                  <div class="rc-bound-top">
+                    <div class="rc-bound-id">
+                      <span class="rc-dot" :class="{ 'is-online': ag.online }"></span>
+                      <strong class="rc-bound-mention">@{{ ag.mentionName }}</strong>
+                      <span class="rc-engine-pill">{{ ag.engine }}</span>
+                      <span v-if="ag.model" class="rc-model-pill">{{ ag.model }}</span>
+                      <span v-if="ag.repoName" class="rc-repo-pill">{{ ag.repoName }}</span>
+                      <span
+                        v-if="(ag.maxReplies || 0) > 0"
+                        class="rc-quota-pill"
+                        :class="{ 'is-exhausted': (ag.replyCount || 0) >= (ag.maxReplies || 0) }"
+                      >
+                        回复 {{ ag.replyCount || 0 }}/{{ ag.maxReplies }}
+                      </span>
+                    </div>
+                    <span class="rc-owner-label">{{ ag.ownerName }} · {{ ag.deviceName || '本机' }}</span>
+                  </div>
+
+                  <!-- 设备主人本人可调整模型、回复次数上限或移除 -->
+                  <div v-if="ag.ownerSessionId === snapshot.mySessionId" class="rc-owner-controls">
+                    <span class="rc-perm-badge">安全只读</span>
+                    <div class="rc-owner-actions">
+                      <select
+                        v-if="modelsForEngine(ag.engine).length > 0"
+                        class="rc-card-model-select"
+                        :value="ag.model || ''"
+                        aria-label="切换模型"
+                        @change="handleUpdateAgentModel(ag, ($event.target as HTMLSelectElement).value)"
+                      >
+                        <option value="">默认模型</option>
+                        <option v-for="m in modelsForEngine(ag.engine)" :key="m.value" :value="m.value">
+                          {{ m.label }}
+                        </option>
+                      </select>
+                      <label class="rc-quota-input-wrap" title="最多回复次数（0 表示不限，防他人无限耗 Token）">
+                        <span>上限</span>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          class="rc-quota-input"
+                          :value="ag.maxReplies || 0"
+                          @change="handleUpdateAgentMaxReplies(ag, ($event.target as HTMLInputElement).value)"
+                        />
+                        <span>次</span>
+                      </label>
+                      <button
+                        v-if="(ag.replyCount || 0) > 0"
+                        type="button"
+                        class="rc-reset-btn"
+                        title="将已回复计数清零"
+                        @click="handleResetAgentReplyCount(ag)"
+                      >
+                        重置
+                      </button>
+                      <button type="button" class="rc-remove-btn" @click="handleRemoveAgent(ag)">移除</button>
+                    </div>
+                  </div>
+                  <div v-else class="rc-readonly-perm">
+                    <span class="rc-perm-badge">安全只读</span>
+                    <span class="rc-perm-note">可读代码与只读排查命令，禁止写入</span>
+                  </div>
                 </div>
-                <span class="rc-owner-label">{{ ag.ownerName }} · {{ ag.deviceName || '本机' }}</span>
               </div>
+            </section>
 
-              <!-- 设备主人本人可随时调整自己在当前群聊的权限等级 -->
-              <div v-if="ag.ownerSessionId === snapshot.mySessionId" class="rc-owner-controls">
-                <label class="rc-inline-field">
-                  <span>群内权限</span>
-                  <select
-                    :value="ag.approvalMode"
-                    @change="handleUpdateAgentMode(ag, ($event.target as HTMLSelectElement).value as RoomApprovalMode)"
-                  >
-                    <option value="read-only">read-only（仅只读分析）</option>
-                    <option value="ask">ask（写入需我审批）</option>
-                    <option value="auto">auto（自动执行）</option>
-                  </select>
-                </label>
-                <button type="button" class="rc-remove-btn" @click="handleRemoveAgent(ag)">移除</button>
+            <section class="rc-sheet-section rc-bind-panel">
+              <div class="rc-sec-head">
+                <span class="rc-sec-title">接入我的本地 Agent</span>
               </div>
-              <div v-else class="rc-readonly-perm">
-                权限等级：<span>{{ ag.approvalMode }}</span>（仅设备主人可修改）
-              </div>
+              <form class="rc-bind-form" @submit.prevent="handleBindAgent">
+                <div class="rc-form-grid">
+                  <label class="rc-field">
+                    <span>选择设备</span>
+                    <select v-model="bindForm.deviceId" @change="loadDeviceCapabilities">
+                      <option v-for="d in agentAuth.devices" :key="d.deviceId" :value="d.deviceId">
+                        {{ d.name || d.hostname || d.deviceId }} {{ d.online ? '(在线)' : '(离线)' }}
+                      </option>
+                    </select>
+                  </label>
+
+                  <label class="rc-field">
+                    <span>群内 @名称（唯一）</span>
+                    <input
+                      v-model="bindForm.mentionName"
+                      type="text"
+                      placeholder="例如：devA、qaB、pmC"
+                      maxlength="32"
+                    />
+                  </label>
+                </div>
+
+                <div class="rc-form-grid">
+                  <label class="rc-field">
+                    <span>底层引擎</span>
+                    <select v-model="bindForm.engine" @change="bindForm.model = ''">
+                      <option v-for="eng in availableEngines" :key="eng.value" :value="eng.value">
+                        {{ eng.label }} ({{ eng.value }})
+                      </option>
+                    </select>
+                  </label>
+
+                  <label class="rc-field">
+                    <span>模型（可选）</span>
+                    <select v-model="bindForm.model">
+                      <option value="">
+                        默认模型{{ currentEngineDefaultModel ? ` (${currentEngineDefaultModel})` : '' }}
+                      </option>
+                      <option v-for="m in selectedEngineModels" :key="m.value" :value="m.value">
+                        {{ m.label }}
+                      </option>
+                    </select>
+                  </label>
+
+                  <label class="rc-field">
+                    <span>限定本地仓库（可选）</span>
+                    <select v-model="bindForm.repoName">
+                      <option value="">不绑定仓库（纯问答）</option>
+                      <option v-for="r in availableRepos" :key="r" :value="r">{{ r }}</option>
+                    </select>
+                  </label>
+
+                  <label class="rc-field">
+                    <span>最多回复次数（0 为不限，防刷 Token）</span>
+                    <input
+                      v-model.number="bindForm.maxReplies"
+                      type="number"
+                      min="0"
+                      step="1"
+                      placeholder="0（不限次数）"
+                    />
+                  </label>
+                </div>
+
+                <div class="rc-safe-hint">
+                  群内 Agent 统一以「安全只读」模式运行：可读代码与执行 git show/diff 等只读检查，禁止写入修改或切换分支。
+                </div>
+
+                <button type="submit" class="rc-bind-submit" :disabled="binding || !bindForm.mentionName.trim()">
+                  {{ binding ? '接入中...' : '接入到当前群聊' }}
+                </button>
+              </form>
+            </section>
+
+            <div class="rc-sheet-footer">
+              <span class="rc-collab-foot">共 {{ snapshot.members.length }} 位成员 · {{ snapshot.agents.length }} 个 Agent</span>
+              <button type="button" class="rc-leave-btn" @click="handleLeaveRoom">退出群聊</button>
             </div>
-          </section>
-
-          <section class="rc-drawer-section">
-            <div class="rc-sec-title">接入我的本地 Agent</div>
-            <form class="rc-bind-form" @submit.prevent="handleBindAgent">
-              <label class="rc-field">
-                <span>选择设备</span>
-                <select v-model="bindForm.deviceId" @change="loadDeviceCapabilities">
-                  <option v-for="d in agentAuth.devices" :key="d.deviceId" :value="d.deviceId">
-                    {{ d.name || d.hostname || d.deviceId }} {{ d.online ? '(在线)' : '(离线)' }}
-                  </option>
-                </select>
-              </label>
-
-              <label class="rc-field">
-                <span>群内 @名称（唯一）</span>
-                <input
-                  v-model="bindForm.mentionName"
-                  type="text"
-                  placeholder="例如：devA、qaB、pmC"
-                  maxlength="32"
-                />
-              </label>
-
-              <label class="rc-field">
-                <span>底层引擎</span>
-                <select v-model="bindForm.engine">
-                  <option v-for="eng in availableEngines" :key="eng.value" :value="eng.value">
-                    {{ eng.label }} ({{ eng.value }})
-                  </option>
-                </select>
-              </label>
-
-              <label class="rc-field">
-                <span>限定本地仓库（可选，留空为纯问答）</span>
-                <select v-model="bindForm.repoName">
-                  <option value="">不绑定仓库（纯问答/通用上下文）</option>
-                  <option v-for="r in availableRepos" :key="r" :value="r">{{ r }}</option>
-                </select>
-              </label>
-
-              <label class="rc-field">
-                <span>本群权限等级（仅你可更改）</span>
-                <select v-model="bindForm.approvalMode">
-                  <option value="read-only">read-only（推荐：只读检索与问答）</option>
-                  <option value="ask">ask（涉及修改需我在单人控制台确认）</option>
-                  <option value="auto">auto（允许群消息直接执行）</option>
-                </select>
-              </label>
-
-              <button type="submit" class="rc-bind-submit" :disabled="binding || !bindForm.mentionName.trim()">
-                {{ binding ? '接入中...' : '接入到当前群聊' }}
-              </button>
-            </form>
-          </section>
-
-          <section class="rc-drawer-section rc-danger-zone">
-            <button type="button" class="rc-leave-btn" @click="handleLeaveRoom">退出当前群聊</button>
-          </section>
-        </div>
+          </div>
+        </section>
       </div>
-    </div>
+    </Transition>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAgentAuthStore } from '@agent/stores/agentAuth'
-import { getAgentEngines, getAgentTasks, type EngineInfo } from '@agent/api/agent'
+import { getAgentEngines, getAgentTasks, uploadAgentAsset, type EngineInfo } from '@agent/api/agent'
 import {
   bindRoomAgent,
   getRoomDetail,
@@ -290,7 +422,7 @@ import {
   sendRoomMessage,
   updateRoomAgent,
   type RoomAgent,
-  type RoomApprovalMode,
+  type RoomAttachment,
   type RoomMessage,
   type RoomSnapshot
 } from '@agent/api/rooms'
@@ -298,6 +430,20 @@ import { renderMarkdown } from '@agent/utils/agentChat'
 import { toast } from '@agent/utils/toast'
 import AgentThemeToggle from '@agent/components/common/AgentThemeToggle.vue'
 import AgentPairCard from '@agent/components/common/AgentPairCard.vue'
+import ImagePreviewLightbox from '@agent/components/common/ImagePreviewLightbox.vue'
+
+interface PendingRoomImage {
+  id: string
+  name: string
+  size: number
+  type: string
+  previewUrl: string
+  url?: string
+  key?: string
+  status: 'uploading' | 'done' | 'error'
+  errorMessage?: string
+  rawFile: File
+}
 
 const route = useRoute()
 const router = useRouter()
@@ -313,6 +459,29 @@ const binding = ref(false)
 
 const messagesScrollRef = ref<HTMLElement | null>(null)
 const composerRef = ref<HTMLTextAreaElement | null>(null)
+const imageInputRef = ref<HTMLInputElement | null>(null)
+const pendingImages = ref<PendingRoomImage[]>([])
+const previewImageUrl = ref('')
+const previewImageTitle = ref('')
+
+const hasUploadingImages = computed(() => pendingImages.value.some((i) => i.status === 'uploading'))
+const readyAttachments = computed<RoomAttachment[]>(() =>
+  pendingImages.value
+    .filter((i) => i.status === 'done' && (i.key || i.url))
+    .map((i) => ({
+      name: i.name,
+      key: i.key,
+      url: i.url,
+      previewUrl: i.url,
+      size: i.size,
+      type: i.type,
+    }))
+)
+const canSend = computed(() =>
+  !sending.value &&
+  !hasUploadingImages.value &&
+  Boolean(draft.value.trim() || readyAttachments.value.length > 0)
+)
 
 const showMentionMenu = ref(false)
 const mentionQuery = ref('')
@@ -331,9 +500,20 @@ const bindForm = ref({
   deviceId: '',
   mentionName: '',
   engine: 'claude',
+  model: '',
   repoName: '',
-  approvalMode: 'read-only' as RoomApprovalMode,
+  maxReplies: 0,
 })
+
+const selectedEngineInfo = computed(() =>
+  availableEngines.value.find((e) => e.value === bindForm.value.engine)
+)
+const selectedEngineModels = computed(() => selectedEngineInfo.value?.models || [])
+const currentEngineDefaultModel = computed(() => selectedEngineInfo.value?.model || '')
+
+function modelsForEngine(engineValue: string) {
+  return availableEngines.value.find((e) => e.value === engineValue)?.models || []
+}
 
 const onlineAgentsCount = computed(() => (snapshot.value?.agents || []).filter((a) => a.online).length)
 
@@ -346,12 +526,6 @@ const filteredMentionAgents = computed(() => {
 
 let sseSource: EventSource | null = null
 let fallbackTimer: any = null
-
-function modeShortLabel(mode: string): string {
-  if (mode === 'read-only') return '只读'
-  if (mode === 'ask') return '审批'
-  return '自动'
-}
 
 function rowClass(msg: RoomMessage): string {
   if (msg.kind === 'system') return 'is-system'
@@ -489,19 +663,139 @@ function handleComposerKeydown(e: KeyboardEvent) {
 
 async function handleSend() {
   const text = draft.value.trim()
-  if (!text || sending.value || !roomId.value) return
+  const atts = readyAttachments.value
+  if ((!text && atts.length === 0) || sending.value || hasUploadingImages.value || !roomId.value) return
+  if (pendingImages.value.some((i) => i.status === 'error')) {
+    toast.error('存在上传失败的图片，请点击重试或移除后再发送')
+    return
+  }
   sending.value = true
   showMentionMenu.value = false
   try {
-    const snap = await sendRoomMessage(roomId.value, text)
+    const snap = await sendRoomMessage(roomId.value, text, undefined, atts.length > 0 ? atts : undefined)
     snapshot.value = snap
     draft.value = ''
+    for (const img of pendingImages.value) {
+      if (img.previewUrl.startsWith('blob:')) {
+        try { URL.revokeObjectURL(img.previewUrl) } catch {}
+      }
+    }
+    pendingImages.value = []
     scrollToBottom()
   } catch (e: any) {
     toast.error(e?.message || '发送失败')
   } finally {
     sending.value = false
   }
+}
+
+function resolveAttachmentSrc(att: RoomAttachment): string {
+  if (att.url) return att.url
+  if (att.previewUrl) return att.previewUrl
+  if (att.key) return `/api/agent/assets/view?key=${encodeURIComponent(att.key)}`
+  return ''
+}
+
+function openImagePreview(url: string, title: string) {
+  if (!url) return
+  previewImageUrl.value = url
+  previewImageTitle.value = title || '图片预览'
+}
+
+function closeImagePreview() {
+  previewImageUrl.value = ''
+  previewImageTitle.value = ''
+}
+
+function triggerImagePicker() {
+  imageInputRef.value?.click()
+}
+
+function handleImageFileChange(e: Event) {
+  const input = e.target as HTMLInputElement
+  if (input.files && input.files.length > 0) {
+    addImageFiles(Array.from(input.files))
+    input.value = ''
+  }
+}
+
+function handleComposerPaste(e: ClipboardEvent) {
+  const items = e.clipboardData?.items
+  if (!items) return
+  const files: File[] = []
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]
+    if (item.kind === 'file' && item.type.startsWith('image/')) {
+      const f = item.getAsFile()
+      if (f) files.push(f)
+    }
+  }
+  if (files.length > 0) {
+    e.preventDefault()
+    addImageFiles(files)
+  }
+}
+
+function handleComposerDrop(e: DragEvent) {
+  const files = Array.from(e.dataTransfer?.files || [])
+  if (files.length > 0) {
+    addImageFiles(files)
+  }
+}
+
+function addImageFiles(files: File[]) {
+  const imageFiles = files.filter((f) => f.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp)$/i.test(f.name))
+  if (imageFiles.length === 0) {
+    toast.warning('群聊暂仅支持发送图片文件')
+    return
+  }
+  for (const file of imageFiles) {
+    if (pendingImages.value.length >= 6) {
+      toast.warning('单条消息最多附带 6 张图片')
+      break
+    }
+    const item: PendingRoomImage = reactive({
+      id: `rimg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      name: file.name || `screenshot_${Date.now()}.png`,
+      size: file.size,
+      type: file.type || 'image/png',
+      previewUrl: URL.createObjectURL(file),
+      status: 'uploading',
+      rawFile: file,
+    })
+    pendingImages.value.push(item)
+    void uploadPendingImage(item)
+  }
+}
+
+async function uploadPendingImage(item: PendingRoomImage) {
+  item.status = 'uploading'
+  item.errorMessage = ''
+  try {
+    const res = await uploadAgentAsset(item.rawFile, roomId.value ? `room_${roomId.value}` : 'room')
+    item.key = res.key
+    item.url = res.url || res.previewUrl
+    item.status = 'done'
+  } catch (err: any) {
+    item.status = 'error'
+    item.errorMessage = err?.message || '上传失败'
+  }
+}
+
+function handlePendingImageClick(item: PendingRoomImage) {
+  if (item.status === 'error') {
+    void uploadPendingImage(item)
+    return
+  }
+  openImagePreview(item.url || item.previewUrl, item.name)
+}
+
+function removePendingImage(idx: number) {
+  const item = pendingImages.value[idx]
+  if (item?.previewUrl?.startsWith('blob:')) {
+    try { URL.revokeObjectURL(item.previewUrl) } catch {}
+  }
+  pendingImages.value.splice(idx, 1)
 }
 
 async function copyInviteLink() {
@@ -550,11 +844,13 @@ async function handleBindAgent() {
       deviceId: bindForm.value.deviceId,
       mentionName: bindForm.value.mentionName.trim(),
       engine: bindForm.value.engine,
+      model: bindForm.value.model || undefined,
       repoName: bindForm.value.repoName,
-      approvalMode: bindForm.value.approvalMode,
+      maxReplies: Math.max(0, Math.floor(Number(bindForm.value.maxReplies) || 0)),
     })
     snapshot.value = snap
     bindForm.value.mentionName = ''
+    bindForm.value.model = ''
     toast.success('已接入群聊')
   } catch (e: any) {
     toast.error(e?.message || '接入失败')
@@ -563,14 +859,37 @@ async function handleBindAgent() {
   }
 }
 
-async function handleUpdateAgentMode(ag: RoomAgent, mode: RoomApprovalMode) {
+async function handleUpdateAgentModel(ag: RoomAgent, model: string) {
   if (!roomId.value) return
   try {
-    const snap = await updateRoomAgent(roomId.value, { agentId: ag.id, approvalMode: mode })
+    const snap = await updateRoomAgent(roomId.value, { agentId: ag.id, model })
     snapshot.value = snap
-    toast.success(`@${ag.mentionName} 权限已设为 ${mode}`)
+    toast.success(`@${ag.mentionName} 模型已切换为 ${model || '默认模型'}`)
   } catch (e: any) {
-    toast.error(e?.message || '更新权限失败')
+    toast.error(e?.message || '切换模型失败')
+  }
+}
+
+async function handleUpdateAgentMaxReplies(ag: RoomAgent, raw: string) {
+  if (!roomId.value) return
+  const parsed = Math.max(0, Math.floor(Number(raw) || 0))
+  try {
+    const snap = await updateRoomAgent(roomId.value, { agentId: ag.id, maxReplies: parsed })
+    snapshot.value = snap
+    toast.success(parsed > 0 ? `@${ag.mentionName} 回复上限已设为 ${parsed} 次` : `@${ag.mentionName} 已取消回复次数限制`)
+  } catch (e: any) {
+    toast.error(e?.message || '更新回复上限失败')
+  }
+}
+
+async function handleResetAgentReplyCount(ag: RoomAgent) {
+  if (!roomId.value) return
+  try {
+    const snap = await updateRoomAgent(roomId.value, { agentId: ag.id, resetReplyCount: true })
+    snapshot.value = snap
+    toast.success(`@${ag.mentionName} 已回复计数已清零`)
+  } catch (e: any) {
+    toast.error(e?.message || '重置计数失败')
   }
 }
 
@@ -975,6 +1294,119 @@ onUnmounted(() => {
   color: var(--agent-text-muted, #6b7280);
 }
 
+.rc-msg-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.rc-msg-images.is-right {
+  justify-content: flex-end;
+}
+
+.rc-msg-image-btn {
+  padding: 0;
+  border: 1px solid var(--agent-border, #e5e7eb);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--agent-surface, #ffffff);
+  cursor: zoom-in;
+  display: block;
+}
+
+.rc-msg-image {
+  display: block;
+  max-width: 220px;
+  max-height: 200px;
+  object-fit: cover;
+}
+
+.rc-pending-images {
+  max-width: 900px;
+  margin: 0 auto 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.rc-pending-tile {
+  position: relative;
+  width: 60px;
+  height: 60px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--agent-border, #d1d5db);
+  background: var(--agent-canvas, #f8fafc);
+  cursor: pointer;
+}
+
+.rc-pending-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.rc-pending-tile.is-error {
+  border-color: var(--agent-red-border, #fca5a5);
+}
+
+.rc-tile-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.rc-tile-overlay.is-error {
+  background: rgba(220, 38, 38, 0.72);
+}
+
+.rc-tile-remove {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(15, 23, 42, 0.72);
+  color: #ffffff;
+  font-size: 12px;
+  line-height: 18px;
+  padding: 0;
+  cursor: pointer;
+}
+
+.rc-hidden-input {
+  display: none;
+}
+
+.rc-attach-btn {
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--agent-border, #d1d5db);
+  background: var(--agent-canvas, #f9fafb);
+  color: var(--agent-text-secondary, #374151);
+  border-radius: 11px;
+  cursor: pointer;
+}
+
+.rc-attach-btn:hover {
+  border-color: var(--theme-primary, #4f46e5);
+  color: var(--theme-primary, #4f46e5);
+}
+
 .rc-textarea {
   flex: 1;
   resize: none;
@@ -1009,82 +1441,246 @@ onUnmounted(() => {
   cursor: not-allowed;
 }
 
-.rc-drawer-backdrop {
+.rc-sheet-mask {
   position: fixed;
   inset: 0;
-  z-index: 50;
-  background: rgba(15, 23, 42, 0.48);
-  display: flex;
-  justify-content: flex-end;
-}
-
-.rc-drawer {
-  width: min(440px, 100vw);
-  height: 100%;
-  background: var(--agent-surface, #ffffff);
+  z-index: 60;
+  background: rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   display: flex;
   flex-direction: column;
-  box-shadow: -8px 0 32px rgba(0, 0, 0, 0.18);
+  justify-content: flex-end;
+  align-items: center;
 }
 
-.rc-drawer-head {
-  padding: 14px 16px;
+.rc-sheet-panel {
+  width: min(640px, 100vw);
+  max-height: 86vh;
+  background: var(--agent-surface, #ffffff);
+  border-top: 1px solid var(--agent-border, #e5e7eb);
+  border-radius: 22px 22px 0 0;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 -14px 40px rgba(15, 23, 42, 0.18);
+  overflow: hidden;
+}
+
+.rc-sheet-handle {
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--agent-border-strong, #cbd5e1);
+  margin: 10px auto 4px;
+  flex-shrink: 0;
+}
+
+.rc-sheet-head {
+  padding: 10px 20px 14px;
   border-bottom: 1px solid var(--agent-border, #e5e7eb);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.rc-sheet-head h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.rc-sheet-sub {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--agent-text-muted, #6b7280);
+}
+
+.rc-close-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid var(--agent-border, #e5e7eb);
+  background: var(--agent-soft, #f3f4f6);
+  color: var(--agent-text-muted, #6b7280);
+  font-size: 13px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.rc-sheet-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px 20px calc(20px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.rc-sheet-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rc-sec-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
 }
 
-.rc-drawer-head h2 {
-  margin: 0;
-  font-size: 15px;
-}
-
-.rc-close-btn {
-  border: none;
-  background: transparent;
-  color: inherit;
-  font-size: 16px;
-  cursor: pointer;
-}
-
-.rc-drawer-body {
-  flex: 1;
-  overflow-y: auto;
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
 .rc-sec-title {
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--agent-text-muted, #6b7280);
-  margin-bottom: 8px;
+  color: var(--agent-text-secondary, #374151);
 }
 
-.rc-members-chips {
+.rc-sec-hint {
+  font-size: 11.5px;
+  color: #10b981;
+  font-weight: 500;
+}
+
+.rc-members-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
 }
 
-.rc-member-chip {
+.rc-member-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--agent-canvas, #f8fafc);
+  border: 1px solid var(--agent-border, #e5e7eb);
   font-size: 12.5px;
-  padding: 4px 10px;
+  font-weight: 500;
+}
+
+.rc-member-pill.is-me {
+  border-color: var(--theme-primary-border, #c7d2fe);
+  background: var(--theme-primary-light, #eef2ff);
+  color: var(--theme-primary-text, #4338ca);
+}
+
+.rc-member-pill small {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--agent-soft, #e5e7eb);
+  color: var(--agent-text-muted, #6b7280);
+}
+
+.rc-model-pill {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--theme-primary-light, #eef2ff);
+  color: var(--theme-primary-text, #4338ca);
+}
+
+.rc-quota-pill {
+  font-size: 11px;
+  padding: 1px 7px;
   border-radius: 999px;
   background: var(--agent-soft, #f3f4f6);
+  color: var(--agent-text-muted, #6b7280);
 }
 
-.rc-bound-agent-card {
-  border: 1px solid var(--agent-border, #e5e7eb);
-  border-radius: 10px;
-  padding: 10px 12px;
-  margin-bottom: 8px;
+.rc-quota-pill.is-exhausted {
+  background: rgba(239, 68, 68, 0.12);
+  color: var(--agent-red-text, #dc2626);
+}
+
+.rc-quota-input-wrap {
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  border: 1px solid var(--agent-border, #d1d5db);
+  background: var(--agent-surface, #ffffff);
+  color: var(--agent-text-muted, #6b7280);
+  border-radius: 9px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.rc-quota-input {
+  width: 44px;
+  border: none;
+  background: transparent;
+  color: var(--agent-text, #111827);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+  outline: none;
+}
+
+.rc-reset-btn {
+  height: 32px;
+  border: 1px solid var(--agent-border, #d1d5db);
+  background: var(--agent-surface, #ffffff);
+  color: var(--agent-text-secondary, #374151);
+  border-radius: 9px;
+  padding: 0 10px;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.rc-card-model-select {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 176px;
+  height: 32px;
+  border: 1px solid var(--agent-border, #d1d5db);
+  background-color: var(--agent-surface, #ffffff);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  color: var(--agent-text, #111827);
+  border-radius: 9px;
+  padding: 0 26px 0 10px;
+  font-size: 12px;
+  line-height: 30px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  outline: none;
+}
+
+.rc-card-model-select:focus {
+  border-color: var(--theme-primary, #4f46e5);
+}
+
+.rc-empty-card {
+  border: 1px dashed var(--agent-border-strong, #cbd5e1);
+  background: var(--agent-canvas, #f8fafc);
+  border-radius: 12px;
+  padding: 14px;
+  font-size: 12.5px;
+  color: var(--agent-text-muted, #6b7280);
+  text-align: center;
+}
+
+.rc-agent-cards {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.rc-bound-agent-card {
+  background: var(--agent-canvas, #f8fafc);
+  border: 1px solid var(--agent-border, #e5e7eb);
+  border-radius: 14px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .rc-bound-top {
@@ -1099,12 +1695,15 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: 13.5px;
+}
+
+.rc-bound-mention {
+  color: var(--theme-primary-text, #4338ca);
 }
 
 .rc-owner-label,
-.rc-readonly-perm,
-.rc-muted-tip {
+.rc-readonly-perm {
   font-size: 12px;
   color: var(--agent-text-muted, #6b7280);
 }
@@ -1113,81 +1712,231 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.rc-owner-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
   gap: 8px;
 }
 
-.rc-inline-field {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
+.rc-perm-segmented {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--agent-surface, #ffffff);
+  border: 1px solid var(--agent-border, #e5e7eb);
 }
 
-.rc-inline-field select,
-.rc-field select,
-.rc-field input {
-  border: 1px solid var(--agent-border, #d1d5db);
-  background: var(--agent-canvas, #f9fafb);
-  color: inherit;
-  border-radius: 8px;
-  padding: 6px 8px;
-  font-size: 12.5px;
+.rc-perm-segmented.is-full {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
-.rc-remove-btn {
-  border: 1px solid var(--agent-red-border, #fca5a5);
+.rc-perm-pill {
+  border: none;
   background: transparent;
-  color: var(--agent-red-text, #dc2626);
-  border-radius: 8px;
+  color: var(--agent-text-muted, #6b7280);
+  border-radius: 7px;
   padding: 5px 10px;
   font-size: 12px;
   cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.rc-perm-pill small {
+  font-size: 10.5px;
+  opacity: 0.85;
+}
+
+.rc-perm-pill.is-active {
+  background: var(--theme-primary, #4f46e5);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.rc-perm-badge {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--agent-soft, #eef2ff);
+  color: var(--theme-primary-text, #4338ca);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.rc-safe-hint {
+  font-size: 12px;
+  color: var(--agent-text-muted, #6b7280);
+  background: var(--agent-surface, #ffffff);
+  border: 1px solid var(--agent-border, #e5e7eb);
+  border-radius: 10px;
+  padding: 8px 11px;
+  line-height: 1.45;
+}
+
+.rc-perm-note {
+  opacity: 0.8;
+}
+
+.rc-remove-btn {
+  height: 32px;
+  border: 1px solid var(--agent-red-border, #fca5a5);
+  background: transparent;
+  color: var(--agent-red-text, #dc2626);
+  border-radius: 9px;
+  padding: 0 12px;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.rc-bind-panel {
+  background: var(--agent-canvas, #f8fafc);
+  border: 1px solid var(--agent-border, #e5e7eb);
+  border-radius: 16px;
+  padding: 14px;
 }
 
 .rc-bind-form {
   display: flex;
   flex-direction: column;
+  gap: 12px;
+}
+
+.rc-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+}
+
+.rc-form-grid.is-three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .rc-field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
+  min-width: 0;
   font-size: 12px;
   color: var(--agent-text-muted, #6b7280);
 }
 
+.rc-field select,
+.rc-field input {
+  width: 100%;
+  height: 38px;
+  box-sizing: border-box;
+  border: 1px solid var(--agent-border, #d1d5db);
+  background-color: var(--agent-surface, #ffffff);
+  color: var(--agent-text, #111827);
+  border-radius: 10px;
+  padding: 0 11px;
+  font-size: 13px;
+  outline: none;
+}
+
+.rc-field select {
+  -webkit-appearance: none;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  padding-right: 30px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.rc-field select:focus,
+.rc-field input:focus {
+  border-color: var(--theme-primary, #4f46e5);
+  box-shadow: 0 0 0 3px var(--theme-primary-focus, rgba(79, 70, 229, 0.12));
+}
+
 .rc-bind-submit {
   border: none;
-  border-radius: 10px;
-  padding: 9px 14px;
+  border-radius: 11px;
+  padding: 10px 16px;
   background: var(--theme-primary, #4f46e5);
   color: #ffffff;
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
   cursor: pointer;
 }
 
 .rc-bind-submit:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
-.rc-danger-zone {
-  padding-top: 8px;
+.rc-sheet-footer {
+  padding-top: 12px;
   border-top: 1px solid var(--agent-border, #e5e7eb);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.rc-collab-foot {
+  font-size: 12px;
+  color: var(--agent-text-muted, #6b7280);
 }
 
 .rc-leave-btn {
-  width: 100%;
   border: 1px solid var(--agent-red-border, #fca5a5);
   background: transparent;
   color: var(--agent-red-text, #dc2626);
-  border-radius: 10px;
-  padding: 8px 12px;
-  font-size: 13px;
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 12.5px;
   cursor: pointer;
+}
+
+.rc-sheet-enter-active,
+.rc-sheet-leave-active {
+  transition: opacity 0.22s ease;
+}
+
+.rc-sheet-enter-active .rc-sheet-panel,
+.rc-sheet-leave-active .rc-sheet-panel {
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.rc-sheet-enter-from,
+.rc-sheet-leave-to {
+  opacity: 0;
+}
+
+.rc-sheet-enter-from .rc-sheet-panel,
+.rc-sheet-leave-to .rc-sheet-panel {
+  transform: translateY(100%);
+}
+
+@media (max-width: 600px) {
+  .rc-form-grid,
+  .rc-form-grid.is-three {
+    grid-template-columns: 1fr;
+  }
+  .rc-owner-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .rc-card-model-select {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
 }
 
 .rc-center-msg {

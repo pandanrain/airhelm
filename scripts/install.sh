@@ -3,6 +3,67 @@ set -eu
 
 REPO="${AIRHELM_REPO:-pandanrain/Airhelm}"
 INSTALL_DIR="${AIRHELM_INSTALL_DIR:-}"
+DEFAULT_SERVER="${AIRHELM_SERVER:-}"
+SERVER_URL=""
+ENROLL_TOKEN="${AIRHELM_ENROLL_TOKEN:-}"
+WORKSPACE_DIR=""
+ISOLATED_DIR="${AIRHELM_DIR:-}"
+DAEMON_MODE=0
+AUTO_START=0
+
+if [ -n "$ENROLL_TOKEN" ]; then
+  AUTO_START=1
+fi
+
+usage() {
+  cat <<'EOF'
+Install airhelm from GitHub Releases and optionally connect to a relay server.
+
+Options:
+  --server <url>          Relay server URL (e.g. https://relay.example.com)
+  --enroll-token <token>  One-time device enrollment token for invite-only servers
+  --workspace <dir>       Root workspace directory containing git repos
+  --dir <path>            Isolated AIRHELM_DIR (e.g. ~/.airhelm-public)
+  -d, --daemon            Run airhelm in background as a user service
+  --up                    Start airhelm up immediately after install
+  -h, --help              Show this help message
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --server)
+      [ "$#" -ge 2 ] || { echo "Missing value for --server" >&2; exit 1; }
+      SERVER_URL="$2"; AUTO_START=1; shift 2 ;;
+    --server=*)
+      SERVER_URL="${1#--server=}"; AUTO_START=1; shift ;;
+    --enroll-token)
+      [ "$#" -ge 2 ] || { echo "Missing value for --enroll-token" >&2; exit 1; }
+      ENROLL_TOKEN="$2"; AUTO_START=1; shift 2 ;;
+    --enroll-token=*)
+      ENROLL_TOKEN="${1#--enroll-token=}"; AUTO_START=1; shift ;;
+    --workspace)
+      [ "$#" -ge 2 ] || { echo "Missing value for --workspace" >&2; exit 1; }
+      WORKSPACE_DIR="$2"; shift 2 ;;
+    --workspace=*)
+      WORKSPACE_DIR="${1#--workspace=}"; shift ;;
+    --dir)
+      [ "$#" -ge 2 ] || { echo "Missing value for --dir" >&2; exit 1; }
+      ISOLATED_DIR="$2"; shift 2 ;;
+    --dir=*)
+      ISOLATED_DIR="${1#--dir=}"; shift ;;
+    -d|--daemon)
+      DAEMON_MODE=1; shift ;;
+    --up)
+      AUTO_START=1; shift ;;
+    -h|--help)
+      usage; exit 0 ;;
+    *)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 1 ;;
+  esac
+done
 
 uname_s="$(uname -s)"
 case "$uname_s" in
@@ -71,6 +132,39 @@ fi
 
 echo "✓ Installed airhelm to $INSTALL_DIR/airhelm"
 "$INSTALL_DIR/airhelm" version || true
+
+if [ "$AUTO_START" = "1" ]; then
+  TARGET_SERVER="${SERVER_URL:-$DEFAULT_SERVER}"
+  if [ -z "$TARGET_SERVER" ]; then
+    echo "Error: --server is required when starting remotely" >&2
+    exit 1
+  fi
+  if [ -n "$ISOLATED_DIR" ]; then
+    export AIRHELM_DIR="$ISOLATED_DIR"
+  fi
+  set -- up --server "$TARGET_SERVER"
+  if [ -n "$ENROLL_TOKEN" ]; then
+    set -- "$@" --enroll-token "$ENROLL_TOKEN"
+  fi
+  if [ -n "$WORKSPACE_DIR" ]; then
+    set -- "$@" --workspace "$WORKSPACE_DIR"
+  fi
+  if [ "$DAEMON_MODE" = "1" ]; then
+    set -- "$@" -d
+  fi
+  echo ""
+  echo "🚀 Starting airhelm and connecting to ${TARGET_SERVER}..."
+  if [ ! -t 0 ] && [ -r /dev/tty ]; then
+    exec "$INSTALL_DIR/airhelm" "$@" </dev/tty
+  fi
+  exec "$INSTALL_DIR/airhelm" "$@"
+fi
+
 echo ""
-echo "Next: start everything in one command:"
-echo "  airhelm up"
+if [ -n "$DEFAULT_SERVER" ]; then
+  echo "Next: connect to ${DEFAULT_SERVER} with:"
+  echo "  $INSTALL_DIR/airhelm up --server ${DEFAULT_SERVER} --enroll-token <token>"
+else
+  echo "Next: start everything in one command:"
+  echo "  airhelm up"
+fi

@@ -2,7 +2,6 @@ package server
 
 import (
 	"compress/gzip"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -18,7 +17,6 @@ import (
 
 	qrcode "github.com/skip2/go-qrcode"
 
-	"github.com/pandanrain/airhelm/local/safego"
 	"github.com/pandanrain/airhelm/proto"
 )
 
@@ -107,8 +105,24 @@ func (s *Server) HandleGetSession(w http.ResponseWriter, r *http.Request) {
 	writeSuccess(w, proto.SessionStatusResponse{
 		Authenticated: len(devices) > 0,
 		SessionID:     sess.SessionID,
+		IsAdmin:       s.pairing.IsAdminSession(sess.SessionID),
 		Devices:       devices,
 	})
+}
+
+func (s *Server) cleanupRemovedSession(sessionID string) {
+	if s == nil || sessionID == "" {
+		return
+	}
+	if s.broker != nil {
+		s.broker.InvalidateSessionCache(sessionID)
+		s.broker.RevokeSubscriptions(sessionID, "")
+		s.broker.CleanupSessionState(sessionID)
+	}
+	if s.webpush != nil {
+		_ = s.webpush.DeleteSubscription(sessionID, "")
+	}
+	s.leaveAllRoomsForSession(sessionID)
 }
 
 func (s *Server) HandleLogoutSession(w http.ResponseWriter, r *http.Request) {
@@ -117,11 +131,12 @@ func (s *Server) HandleLogoutSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if sess, ok := s.pairing.AuthenticateSession(r); ok && sess != nil {
-		_ = s.pairing.RevokeFromSession(sess.SessionID, "", true)
-		s.broker.InvalidateSessionCache(sess.SessionID)
-		s.broker.RevokeSubscriptions(sess.SessionID, "")
-		if s.webpush != nil {
-			_ = s.webpush.DeleteSubscription(sess.SessionID, "")
+		deletedSID, _ := s.pairing.RevokeFromSession(sess.SessionID, "", true)
+		if deletedSID != "" {
+			s.cleanupRemovedSession(deletedSID)
+		} else {
+			s.broker.InvalidateSessionCache(sess.SessionID)
+			s.broker.RevokeSubscriptions(sess.SessionID, "")
 		}
 	}
 	s.pairing.ClearSessionCookie(w, r)
@@ -319,7 +334,7 @@ func (s *Server) HandlePairRevoke(w http.ResponseWriter, r *http.Request) {
 
 	if deviceID, ok := s.pairing.AuthenticateDevice(r, req.DeviceID, ""); ok {
 		revokeAll := req.All || req.SessionID == ""
-		removed, err := s.pairing.RevokeFromDevice(deviceID, req.SessionID, revokeAll)
+		removed, deletedSessions, err := s.pairing.RevokeFromDevice(deviceID, req.SessionID, revokeAll)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -331,6 +346,9 @@ func (s *Server) HandlePairRevoke(w http.ResponseWriter, r *http.Request) {
 			s.broker.RevokeSubscriptions("", deviceID)
 		} else {
 			s.broker.RevokeSubscriptions(req.SessionID, deviceID)
+		}
+		for _, sid := range deletedSessions {
+			s.cleanupRemovedSession(sid)
 		}
 		s.broker.NotifyHomeEvent(deviceID, "devices")
 		writeSuccess(w, map[string]any{"revoked": removed, "deviceId": deviceID})
@@ -349,17 +367,22 @@ func (s *Server) HandlePairRevoke(w http.ResponseWriter, r *http.Request) {
 				targetDevices = []string{req.DeviceID}
 			}
 			removed := 0
+			var deletedSessions []string
 			for _, devID := range targetDevices {
-				n, err := s.pairing.RevokeFromDevice(devID, req.SessionID, false)
+				n, delSids, err := s.pairing.RevokeFromDevice(devID, req.SessionID, false)
 				if err != nil {
 					writeError(w, http.StatusInternalServerError, err.Error())
 					return
 				}
 				removed += n
+				deletedSessions = append(deletedSessions, delSids...)
 			}
 			s.broker.InvalidateSessionCache(req.SessionID)
 			for _, devID := range targetDevices {
 				s.broker.RevokeSubscriptions(req.SessionID, devID)
+			}
+			for _, sid := range deletedSessions {
+				s.cleanupRemovedSession(sid)
 			}
 			writeSuccess(w, map[string]any{
 				"revoked":  removed > 0,
@@ -368,15 +391,20 @@ func (s *Server) HandlePairRevoke(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		if err := s.pairing.RevokeFromSession(sess.SessionID, req.DeviceID, req.All); err != nil {
+		deletedSID, err := s.pairing.RevokeFromSession(sess.SessionID, req.DeviceID, req.All)
+		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		s.broker.InvalidateSessionCache(sess.SessionID)
-		if req.All || req.DeviceID == "" {
-			s.broker.RevokeSubscriptions(sess.SessionID, "")
+		if deletedSID != "" {
+			s.cleanupRemovedSession(deletedSID)
 		} else {
-			s.broker.RevokeSubscriptions(sess.SessionID, req.DeviceID)
+			s.broker.InvalidateSessionCache(sess.SessionID)
+			if req.DeviceID == "" {
+				s.broker.RevokeSubscriptions(sess.SessionID, "")
+			} else {
+				s.broker.RevokeSubscriptions(sess.SessionID, req.DeviceID)
+			}
 		}
 		devices := s.enrichSessionDevices(s.pairing.SessionDevicesByID(sess.SessionID, s.broker.DeviceStatus))
 		if len(devices) == 0 || req.All {
@@ -2293,19 +2321,16 @@ func (s *Server) HandleDeleteTask(w http.ResponseWriter, r *http.Request) {
 	b.clientTasks[targetDevice] = remaining
 	b.InvalidateDeviceCachesLocked(targetDevice)
 	b.persistDeviceLocked(targetDevice, true)
+	b.DeleteTaskAssetsMemory(matchedTask)
+	if b.sqlite != nil {
+		b.sqlite.clearRoomAgentLocalTaskID(targetDevice, matchedTask.ID)
+	}
 	b.NotifyHomeEvent(targetDevice, "tasks")
 	if newDelete != nil {
 		b.NotifyDeviceAction(targetDevice)
 	}
 
-	tid := matchedTask.ID
-	if s.cfg.AssetStore != nil && s.cfg.AssetStore.IsAvailable() {
-		safego.Go(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			_ = s.cfg.AssetStore.DeleteTaskAssets(ctx, tid)
-		})
-	}
+	s.deleteAssetTargetsAsync([]string{matchedTask.ID}, nil)
 
 	writeSuccess(w, map[string]any{"id": taskID, "deleted": true, "message": "任务及本地隔离工作区已进入销毁流程"})
 }
@@ -2491,4 +2516,131 @@ func (s *Server) requireTaskSession(w http.ResponseWriter, r *http.Request) (*Se
 	}
 	sess.DeviceIDs = deviceIDs
 	return sess, true
+}
+
+func (s *Server) requireAdminSession(w http.ResponseWriter, r *http.Request) (*SessionRecord, bool) {
+	sess, ok := s.requireSession(w, r)
+	if !ok {
+		return nil, false
+	}
+	if !s.pairing.IsAdminSession(sess.SessionID) {
+		writeError(w, http.StatusForbidden, "仅服务器管理员可执行此操作")
+		return nil, false
+	}
+	return sess, true
+}
+
+func (s *Server) HandleAdminEnrollTokens(w http.ResponseWriter, r *http.Request) {
+	_, ok := s.requireAdminSession(w, r)
+	if !ok {
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		writeSuccess(w, map[string]any{
+			"enrollMode": func() string {
+				if s.pairing.IsInviteOnlyLocked() {
+					return "invite"
+				}
+				return "open"
+			}(),
+			"tokens": s.pairing.ListEnrollTokens(),
+		})
+	case http.MethodPost:
+		var req proto.CreateEnrollTokenRequest
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
+		ttlMin := req.TTLMinutes
+		if ttlMin <= 0 {
+			ttlMin = 10
+		}
+		ttl := time.Duration(ttlMin) * time.Minute
+		raw, info, err := s.pairing.CreateEnrollToken(req.Label, ttl)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeSuccess(w, proto.CreateEnrollTokenResponse{
+			Token:     raw,
+			Info:      info,
+			ExpiresIn: int(ttl.Seconds()),
+		})
+	case http.MethodDelete:
+		id := strings.TrimSpace(r.URL.Query().Get("id"))
+		if id == "" {
+			writeError(w, http.StatusBadRequest, "缺少准入码 ID")
+			return
+		}
+		deleted, err := s.pairing.DeleteEnrollToken(id)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeSuccess(w, map[string]any{"deleted": deleted})
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func (s *Server) HandleAdminDevices(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.requireAdminSession(w, r)
+	if !ok {
+		return
+	}
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	writeSuccess(w, map[string]any{
+		"devices": s.pairing.AdminListDevices(sess, s.broker.DeviceStatus),
+	})
+}
+
+func (s *Server) HandleAdminRevokeDevice(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	_, ok := s.requireAdminSession(w, r)
+	if !ok {
+		return
+	}
+	var req proto.AdminRevokeDeviceRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	devID := strings.TrimSpace(req.DeviceID)
+	if devID == "" {
+		writeError(w, http.StatusBadRequest, "缺少 deviceId")
+		return
+	}
+	revoked, deletedSessions, err := s.pairing.AdminRevokeDevice(devID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !revoked {
+		writeError(w, http.StatusNotFound, "未找到该设备")
+		return
+	}
+	b := s.broker
+	b.mu.Lock()
+	taskIDs, assetKeys := b.CleanupDeviceDataLocked(devID)
+	b.mu.Unlock()
+	b.RevokeSubscriptions("", devID)
+	b.NotifyHomeEvent(devID, "devices")
+	s.deleteAssetTargetsAsync(taskIDs, assetKeys)
+
+	for _, sid := range deletedSessions {
+		s.cleanupRemovedSession(sid)
+	}
+
+	if b.sqlite != nil {
+		if roomIDs, rErr := b.sqlite.deleteRoomAgentsByDevice(devID); rErr == nil {
+			for _, rid := range roomIDs {
+				b.NotifyRoomEvent(rid, "agent_revoked")
+			}
+		}
+	}
+	writeSuccess(w, map[string]any{"revoked": true, "deviceId": devID})
 }

@@ -46,9 +46,11 @@ type pendingToolApproval struct {
 // the coarse pre-turn prompt gate).
 func SupportsRuntimeToolApproval(engine string) bool {
 	switch model.NormalizeEngine(engine) {
-	case "claude", "codex", "antigravity":
+	case "claude", "codex":
 		return true
 	default:
+		// antigravity CLI (`agy`) does not support `--settings` "hooks" keys;
+		// fall back to the pre-turn NeedsApprovalGate until hooks.json is integrated.
 		return false
 	}
 }
@@ -344,7 +346,7 @@ func buildToolApprovalCopy(task *model.Task, input ToolApprovalInput) (kind, tit
 }
 
 // PrepareHookSettingsFile writes a temporary per-session PreToolUse hook
-// settings file consumed by Claude Code and Antigravity (--settings <path>).
+// settings file consumed by Claude Code (--settings <path>).
 func PrepareHookSettingsFile(taskID, engine string) (string, func(), error) {
 	binPath, err := os.Executable()
 	if err != nil || strings.TrimSpace(binPath) == "" {

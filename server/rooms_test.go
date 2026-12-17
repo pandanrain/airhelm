@@ -2,10 +2,19 @@ package server
 
 import (
 	"bytes"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/pandanrain/airhelm/proto"
 )
@@ -114,7 +123,7 @@ func TestRoomsMultiUserCollabAndIsolation(t *testing.T) {
 		t.Fatalf("join room failed: %d %s", joinRec.Code, joinRec.Body.String())
 	}
 
-	// 4. User A binds @devA (with ask mode & repo), User B binds @qaB (default read-only)
+	// 4. User A binds @devA (even if ApprovalMode "ask"/"auto" is passed, server enforces read-only)
 	bindA, _ := json.Marshal(proto.BindRoomAgentRequest{
 		DeviceID:     devA,
 		MentionName:  "devA",
@@ -136,19 +145,22 @@ func TestRoomsMultiUserCollabAndIsolation(t *testing.T) {
 	if len(bindAResp.Data.Agents) != 1 {
 		t.Fatalf("expected 1 agent, got %d", len(bindAResp.Data.Agents))
 	}
+	if bindAResp.Data.Agents[0].ApprovalMode != "read-only" {
+		t.Fatalf("expected room agent forced to read-only, got %q", bindAResp.Data.Agents[0].ApprovalMode)
+	}
 	agentAID := bindAResp.Data.Agents[0].ID
 
-	// 5. User B must NOT be able to alter User A's agent permissions
-	tamperBody, _ := json.Marshal(proto.UpdateRoomAgentRequest{AgentID: agentAID, ApprovalMode: "auto"})
+	// 5. User B must NOT be able to alter User A's agent config
+	tamperBody, _ := json.Marshal(proto.UpdateRoomAgentRequest{AgentID: agentAID, MentionName: "hacked"})
 	tamperReq := httptest.NewRequest(http.MethodPatch, "/api/agent/rooms/agents?roomId="+roomID, bytes.NewReader(tamperBody))
 	tamperReq.Header.Set("Authorization", "Bearer "+tokenB)
 	tamperRec := httptest.NewRecorder()
 	mux.ServeHTTP(tamperRec, tamperReq)
 	if tamperRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 when non-owner tries to update agent permission, got %d", tamperRec.Code)
+		t.Fatalf("expected 403 when non-owner tries to update agent config, got %d", tamperRec.Code)
 	}
 
-	// 6. User B mentions @devA -> dispatches room_prompt action to devA with A's ask mode
+	// 6. User B mentions @devA -> dispatches room_prompt action to devA with enforced read-only mode
 	msgBody, _ := json.Marshal(proto.SendRoomMessageRequest{Content: "@devA 帮我看下下单接口为什么偶发 500"})
 	msgReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/messages?roomId="+roomID, bytes.NewReader(msgBody))
 	msgReq.Header.Set("Authorization", "Bearer "+tokenB)
@@ -188,8 +200,8 @@ func TestRoomsMultiUserCollabAndIsolation(t *testing.T) {
 	if len(hbRespA.Actions) != 1 || hbRespA.Actions[0].Action != "room_prompt" {
 		t.Fatalf("expected 1 room_prompt action for devA, got %+v", hbRespA.Actions)
 	}
-	if mode, _ := hbRespA.Actions[0].Payload["approvalMode"].(string); mode != "ask" {
-		t.Fatalf("expected room approvalMode 'ask', got %q", mode)
+	if mode, _ := hbRespA.Actions[0].Payload["approvalMode"].(string); mode != "read-only" {
+		t.Fatalf("expected room approvalMode 'read-only', got %q", mode)
 	}
 	if repo, _ := hbRespA.Actions[0].Payload["repo"].(string); repo != "repo-mac-dev-a" {
 		t.Fatalf("expected repo 'repo-mac-dev-a', got %q", repo)
@@ -262,5 +274,494 @@ func TestRoomsMultiUserCollabAndIsolation(t *testing.T) {
 	mux.ServeHTTP(tasksRecB, tasksReqB)
 	if tasksRecB.Code != http.StatusNotFound && tasksRecB.Code != http.StatusForbidden {
 		t.Fatalf("expected 403/404 when user B queries devA single-user tasks, got %d", tasksRecB.Code)
+	}
+}
+
+func TestRoomImageAttachmentSharingAndIsolation(t *testing.T) {
+	srv := New(Config{
+		DataDir: t.TempDir(),
+		BinDir:  t.TempDir(),
+	})
+	defer srv.Close()
+
+	mux := http.NewServeMux()
+	srv.RegisterRoutes(mux)
+
+	const devA = "room-img-dev-a"
+	const secretA = "secret-img-a-0123456789abcdef01"
+	const devB = "room-img-dev-b"
+	const secretB = "secret-img-b-0123456789abcdef01"
+	const devOut = "room-img-dev-out"
+	const secretOut = "secret-img-out-0123456789abcdef"
+
+	tokenA := pairTestDeviceAndSession(t, mux, devA, "Mac-A", secretA, "研发A")
+	tokenB := pairTestDeviceAndSession(t, mux, devB, "Mac-B", secretB, "测试B")
+	tokenOutsider := pairTestDeviceAndSession(t, mux, devOut, "Mac-Out", secretOut, "外人C")
+
+	// A creates room, B joins and binds devB
+	createBody, _ := json.Marshal(proto.CreateRoomRequest{Name: "img-room", DisplayName: "研发A"})
+	createReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms", bytes.NewReader(createBody))
+	createReq.Header.Set("Authorization", "Bearer "+tokenA)
+	createRec := httptest.NewRecorder()
+	mux.ServeHTTP(createRec, createReq)
+	var createResp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(createRec.Body.Bytes(), &createResp)
+	roomID := createResp.Data.Room.ID
+	inviteCode := createResp.Data.Room.InviteCode
+
+	joinBody, _ := json.Marshal(proto.JoinRoomRequest{InviteCode: inviteCode, DisplayName: "测试B"})
+	joinReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/join", bytes.NewReader(joinBody))
+	joinReq.Header.Set("Authorization", "Bearer "+tokenB)
+	joinRec := httptest.NewRecorder()
+	mux.ServeHTTP(joinRec, joinReq)
+	if joinRec.Code != http.StatusOK {
+		t.Fatalf("join failed: %d", joinRec.Code)
+	}
+
+	bindBBody, _ := json.Marshal(proto.BindRoomAgentRequest{
+		DeviceID:    devB,
+		MentionName: "qaB",
+		Engine:      "codex",
+	})
+	bindBReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/agents?roomId="+roomID, bytes.NewReader(bindBBody))
+	bindBReq.Header.Set("Authorization", "Bearer "+tokenB)
+	bindBRec := httptest.NewRecorder()
+	mux.ServeHTTP(bindBRec, bindBReq)
+	if bindBRec.Code != http.StatusOK {
+		t.Fatalf("bind devB failed: %d %s", bindBRec.Code, bindBRec.Body.String())
+	}
+
+	// A uploads an image
+	var mp bytes.Buffer
+	mw := multipart.NewWriter(&mp)
+	_ = mw.WriteField("taskId", "room_"+roomID)
+	fw, _ := mw.CreateFormFile("file", "bug.png")
+	_, _ = fw.Write([]byte("fake-png-bytes"))
+	_ = mw.Close()
+
+	upReq := httptest.NewRequest(http.MethodPost, "/api/agent/assets/upload", &mp)
+	upReq.Header.Set("Authorization", "Bearer "+tokenA)
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upRec := httptest.NewRecorder()
+	mux.ServeHTTP(upRec, upReq)
+	if upRec.Code != http.StatusOK {
+		t.Fatalf("upload failed: %d %s", upRec.Code, upRec.Body.String())
+	}
+	var upResp struct {
+		Data proto.TaskAttachment `json:"data"`
+	}
+	_ = json.Unmarshal(upRec.Body.Bytes(), &upResp)
+	if upResp.Data.Key == "" {
+		t.Fatalf("expected non-empty uploaded asset key")
+	}
+
+	// A sends room message with image mentioning @qaB (no text needed)
+	msgBody, _ := json.Marshal(proto.SendRoomMessageRequest{
+		Content:     "@qaB",
+		Attachments: []proto.TaskAttachment{upResp.Data},
+	})
+	msgReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/messages?roomId="+roomID, bytes.NewReader(msgBody))
+	msgReq.Header.Set("Authorization", "Bearer "+tokenA)
+	msgRec := httptest.NewRecorder()
+	mux.ServeHTTP(msgRec, msgReq)
+	if msgRec.Code != http.StatusOK {
+		t.Fatalf("send room message with image failed: %d %s", msgRec.Code, msgRec.Body.String())
+	}
+	var msgResp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(msgRec.Body.Bytes(), &msgResp)
+	foundUserAtt := false
+	for _, m := range msgResp.Data.Messages {
+		if m.Kind == "user" && len(m.Attachments) == 1 && m.Attachments[0].Key == upResp.Data.Key {
+			foundUserAtt = true
+		}
+	}
+	if !foundUserAtt {
+		t.Fatalf("expected room message to preserve uploaded image attachment")
+	}
+
+	// Member B session and room device devB can fetch the image; outsider C is 403
+	viewURL := "/api/agent/assets/view?key=" + url.QueryEscape(upResp.Data.Key)
+
+	viewBReq := httptest.NewRequest(http.MethodGet, viewURL, nil)
+	viewBReq.Header.Set("Authorization", "Bearer "+tokenB)
+	viewBRec := httptest.NewRecorder()
+	mux.ServeHTTP(viewBRec, viewBReq)
+	if viewBRec.Code != http.StatusOK {
+		t.Fatalf("expected member B session to view room image (200), got %d", viewBRec.Code)
+	}
+
+	viewDevBReq := httptest.NewRequest(http.MethodGet, viewURL, nil)
+	viewDevBReq.Header.Set("X-Agent-Device-ID", devB)
+	viewDevBReq.Header.Set("Authorization", "Bearer "+secretB)
+	viewDevBRec := httptest.NewRecorder()
+	mux.ServeHTTP(viewDevBRec, viewDevBReq)
+	if viewDevBRec.Code != http.StatusOK {
+		t.Fatalf("expected room device devB to download room image (200), got %d", viewDevBRec.Code)
+	}
+
+	viewOutReq := httptest.NewRequest(http.MethodGet, viewURL, nil)
+	viewOutReq.Header.Set("Authorization", "Bearer "+tokenOutsider)
+	viewOutRec := httptest.NewRecorder()
+	mux.ServeHTTP(viewOutRec, viewOutReq)
+	if viewOutRec.Code != http.StatusForbidden {
+		t.Fatalf("expected outsider C to get 403 on room image, got %d", viewOutRec.Code)
+	}
+
+	// Dispatched room_prompt command to devB carries the attachment
+	hbBReq := httptest.NewRequest(http.MethodPost, "/api/agent/heartbeat", bytes.NewReader([]byte(`{"deviceId":"`+devB+`"}`)))
+	hbBReq.Header.Set("X-Agent-Device-ID", devB)
+	hbBReq.Header.Set("Authorization", "Bearer "+secretB)
+	hbBRec := httptest.NewRecorder()
+	mux.ServeHTTP(hbBRec, hbBReq)
+	var hbResp struct {
+		Actions []*proto.ActionCommand `json:"actions"`
+	}
+	_ = json.Unmarshal(hbBRec.Body.Bytes(), &hbResp)
+	if len(hbResp.Actions) != 1 || len(proto.ParseTaskAttachments(hbResp.Actions[0].Payload["attachments"])) != 1 {
+		t.Fatalf("expected dispatched room_prompt to include 1 attachment, got %+v", hbResp.Actions)
+	}
+}
+
+func TestRoomAgentMaxRepliesQuota(t *testing.T) {
+	srv := New(Config{
+		DataDir: t.TempDir(),
+		BinDir:  t.TempDir(),
+	})
+	defer srv.Close()
+
+	mux := http.NewServeMux()
+	srv.RegisterRoutes(mux)
+
+	const devA = "room-quota-dev-a"
+	const secretA = "secret-quota-a-0123456789abcdef"
+	const devB = "room-quota-dev-b"
+	const secretB = "secret-quota-b-0123456789abcdef"
+
+	tokenA := pairTestDeviceAndSession(t, mux, devA, "Mac-A", secretA, "研发A")
+	tokenB := pairTestDeviceAndSession(t, mux, devB, "Mac-B", secretB, "测试B")
+
+	createBody, _ := json.Marshal(proto.CreateRoomRequest{Name: "quota-room", DisplayName: "研发A"})
+	createReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms", bytes.NewReader(createBody))
+	createReq.Header.Set("Authorization", "Bearer "+tokenA)
+	createRec := httptest.NewRecorder()
+	mux.ServeHTTP(createRec, createReq)
+	var createResp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(createRec.Body.Bytes(), &createResp)
+	roomID := createResp.Data.Room.ID
+
+	joinBody, _ := json.Marshal(proto.JoinRoomRequest{InviteCode: createResp.Data.Room.InviteCode, DisplayName: "测试B"})
+	joinReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/join", bytes.NewReader(joinBody))
+	joinReq.Header.Set("Authorization", "Bearer "+tokenB)
+	joinRec := httptest.NewRecorder()
+	mux.ServeHTTP(joinRec, joinReq)
+
+	// A binds @devA with MaxReplies = 2
+	bindBody, _ := json.Marshal(proto.BindRoomAgentRequest{
+		DeviceID:    devA,
+		MentionName: "devA",
+		Engine:      "claude",
+		MaxReplies:  2,
+	})
+	bindReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/agents?roomId="+roomID, bytes.NewReader(bindBody))
+	bindReq.Header.Set("Authorization", "Bearer "+tokenA)
+	bindRec := httptest.NewRecorder()
+	mux.ServeHTTP(bindRec, bindReq)
+	var bindResp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(bindRec.Body.Bytes(), &bindResp)
+	agentID := bindResp.Data.Agents[0].ID
+
+	sendMention := func(text string) proto.RoomSnapshot {
+		body, _ := json.Marshal(proto.SendRoomMessageRequest{Content: text})
+		req := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/messages?roomId="+roomID, bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+tokenB)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("send room message failed: %d %s", rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Data proto.RoomSnapshot `json:"data"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out.Data
+	}
+
+	var pendingAcks []proto.ActionACK
+	pullActions := func() []*proto.ActionCommand {
+		hbBody, _ := json.Marshal(proto.HeartbeatRequest{
+			DeviceID:         devA,
+			CompletedActions: pendingAcks,
+		})
+		hbReq := httptest.NewRequest(http.MethodPost, "/api/agent/heartbeat", bytes.NewReader(hbBody))
+		hbReq.Header.Set("X-Agent-Device-ID", devA)
+		hbReq.Header.Set("Authorization", "Bearer "+secretA)
+		hbRec := httptest.NewRecorder()
+		mux.ServeHTTP(hbRec, hbReq)
+		var out struct {
+			Actions []*proto.ActionCommand `json:"actions"`
+		}
+		_ = json.Unmarshal(hbRec.Body.Bytes(), &out)
+		pendingAcks = nil
+		for _, a := range out.Actions {
+			pendingAcks = append(pendingAcks, proto.ActionACK{ID: a.ID, Status: "ACKED"})
+		}
+		return out.Actions
+	}
+
+	snap1 := sendMention("@devA 第1次")
+	if snap1.Agents[0].ReplyCount != 1 {
+		t.Fatalf("expected replyCount=1, got %d", snap1.Agents[0].ReplyCount)
+	}
+	snap2 := sendMention("@devA 第2次")
+	if snap2.Agents[0].ReplyCount != 2 {
+		t.Fatalf("expected replyCount=2, got %d", snap2.Agents[0].ReplyCount)
+	}
+	if got := pullActions(); len(got) != 2 {
+		t.Fatalf("expected 2 dispatched actions, got %d", len(got))
+	}
+
+	// 3rd request exceeds MaxReplies=2 -> must NOT dispatch to devA
+	snap3 := sendMention("@devA 第3次")
+	if snap3.Agents[0].ReplyCount != 2 {
+		t.Fatalf("expected replyCount to remain capped at 2, got %d", snap3.Agents[0].ReplyCount)
+	}
+	lastMsg := snap3.Messages[len(snap3.Messages)-1]
+	if lastMsg.Status != "failed" || lastMsg.Error == "" {
+		t.Fatalf("expected failed quota message on 3rd mention, got %+v", lastMsg)
+	}
+	if got := pullActions(); len(got) != 0 {
+		t.Fatalf("expected 0 dispatched actions after quota exhausted, got %d", len(got))
+	}
+
+	// Non-owner B cannot reset or raise quota (403)
+	spoofPatch, _ := json.Marshal(proto.UpdateRoomAgentRequest{AgentID: agentID, ResetReplyCount: true})
+	spoofReq := httptest.NewRequest(http.MethodPatch, "/api/agent/rooms/agents?roomId="+roomID, bytes.NewReader(spoofPatch))
+	spoofReq.Header.Set("Authorization", "Bearer "+tokenB)
+	spoofRec := httptest.NewRecorder()
+	mux.ServeHTTP(spoofRec, spoofReq)
+	if spoofRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when non-owner tries to reset reply count, got %d", spoofRec.Code)
+	}
+
+	// Owner A resets reply count -> 4th mention dispatches cleanly
+	resetPatch, _ := json.Marshal(proto.UpdateRoomAgentRequest{AgentID: agentID, ResetReplyCount: true})
+	resetReq := httptest.NewRequest(http.MethodPatch, "/api/agent/rooms/agents?roomId="+roomID, bytes.NewReader(resetPatch))
+	resetReq.Header.Set("Authorization", "Bearer "+tokenA)
+	resetRec := httptest.NewRecorder()
+	mux.ServeHTTP(resetRec, resetReq)
+	if resetRec.Code != http.StatusOK {
+		t.Fatalf("owner reset failed: %d %s", resetRec.Code, resetRec.Body.String())
+	}
+	snap4 := sendMention("@devA 第4次")
+	if snap4.Agents[0].ReplyCount != 1 {
+		t.Fatalf("expected replyCount=1 after reset + 1st new reply, got %d", snap4.Agents[0].ReplyCount)
+	}
+	if got := pullActions(); len(got) != 1 {
+		t.Fatalf("expected 1 dispatched action after reset, got %d", len(got))
+	}
+}
+
+func TestCascadingCleanupOnRoomDissolveSessionLogoutAndDeviceRevoke(t *testing.T) {
+	dataDir := t.TempDir()
+	const devAdmin = "cleanup-dev-admin"
+	const secretAdmin = "secret-cleanup-admin-0123456789"
+	const devB = "cleanup-dev-b"
+	const secretB = "secret-cleanup-b-0123456789ab"
+
+	srv := New(Config{
+		DataDir:        dataDir,
+		BinDir:         t.TempDir(),
+		AdminDeviceIDs: []string{devAdmin},
+	})
+	defer srv.Close()
+
+	mux := http.NewServeMux()
+	srv.RegisterRoutes(mux)
+
+	tokenAdmin := pairTestDeviceAndSession(t, mux, devAdmin, "Admin-Mac", secretAdmin, "管理员")
+	tokenB := pairTestDeviceAndSession(t, mux, devB, "Mac-B", secretB, "研发B")
+	sessBID, _, _ := strings.Cut(tokenB, ".")
+
+	// Helper to wait briefly for async asset deletion goroutines
+	waitUntilRemoved := func(path string) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(path); os.IsNotExist(err) {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be deleted, still exists (err=%v)", path, err)
+		}
+	}
+
+	// 1. User B populates prefs, watched project, and webpush subscription
+	if _, err := srv.broker.MergeSessionPrefs(sessBID, map[string]any{"theme": "dark"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.broker.updateSessionProject(sessBID, "repo-b", true); err != nil {
+		t.Fatal(err)
+	}
+	uaPriv, _ := ecdh.P256().GenerateKey(rand.Reader)
+	authSecret := make([]byte, 16)
+	_, _ = rand.Read(authSecret)
+	if err := srv.webpush.UpsertSubscription(webPushSubscription{
+		Endpoint:  "https://push.example.com/sub-b",
+		SessionID: sessBID,
+		P256dh:    base64.RawURLEncoding.EncodeToString(uaPriv.PublicKey().Bytes()),
+		Auth:      base64.RawURLEncoding.EncodeToString(authSecret),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. User B creates a room, uploads a room image, sends a room message, and binds @devB
+	createBody, _ := json.Marshal(proto.CreateRoomRequest{Name: "solo-room", DisplayName: "研发B"})
+	createReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms", bytes.NewReader(createBody))
+	createReq.Header.Set("Authorization", "Bearer "+tokenB)
+	createRec := httptest.NewRecorder()
+	mux.ServeHTTP(createRec, createReq)
+	var createResp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(createRec.Body.Bytes(), &createResp)
+	roomID := createResp.Data.Room.ID
+
+	var mp bytes.Buffer
+	mw := multipart.NewWriter(&mp)
+	_ = mw.WriteField("taskId", "room_"+roomID)
+	fw, _ := mw.CreateFormFile("file", "room-shot.png")
+	_, _ = fw.Write([]byte("png-data"))
+	_ = mw.Close()
+
+	upReq := httptest.NewRequest(http.MethodPost, "/api/agent/assets/upload", &mp)
+	upReq.Header.Set("Authorization", "Bearer "+tokenB)
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upRec := httptest.NewRecorder()
+	mux.ServeHTTP(upRec, upReq)
+	var upResp struct {
+		Data proto.TaskAttachment `json:"data"`
+	}
+	_ = json.Unmarshal(upRec.Body.Bytes(), &upResp)
+	roomAssetDiskPath := filepath.Join(dataDir, "agent_assets", filepath.FromSlash(upResp.Data.Key))
+	if _, err := os.Stat(roomAssetDiskPath); err != nil {
+		t.Fatalf("expected room asset file at %s: %v", roomAssetDiskPath, err)
+	}
+
+	msgBody, _ := json.Marshal(proto.SendRoomMessageRequest{
+		Content:     "截图如下",
+		Attachments: []proto.TaskAttachment{upResp.Data},
+	})
+	msgReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/messages?roomId="+roomID, bytes.NewReader(msgBody))
+	msgReq.Header.Set("Authorization", "Bearer "+tokenB)
+	msgRec := httptest.NewRecorder()
+	mux.ServeHTTP(msgRec, msgReq)
+	if msgRec.Code != http.StatusOK {
+		t.Fatalf("send room message failed: %d %s", msgRec.Code, msgRec.Body.String())
+	}
+
+	// 3. User B logs out -> must dissolve solo-room, delete room asset on disk, prefs, projects, and push sub
+	logoutReq := httptest.NewRequest(http.MethodPost, "/api/agent/session/logout", nil)
+	logoutReq.Header.Set("Authorization", "Bearer "+tokenB)
+	logoutRec := httptest.NewRecorder()
+	mux.ServeHTTP(logoutRec, logoutReq)
+	if logoutRec.Code != http.StatusOK {
+		t.Fatalf("logout failed: %d", logoutRec.Code)
+	}
+
+	waitUntilRemoved(roomAssetDiskPath)
+	if prefs := srv.broker.GetSessionPrefs(sessBID); len(prefs) != 0 {
+		t.Fatalf("expected prefs cleared after logout, got %+v", prefs)
+	}
+	if projs := srv.broker.GetSessionProjects(sessBID); len(projs) != 0 {
+		t.Fatalf("expected session projects cleared after logout, got %+v", projs)
+	}
+	if subs := srv.webpush.ListSubscriptions(sessBID); len(subs) != 0 {
+		t.Fatalf("expected webpush subscriptions cleared after logout, got %+v", subs)
+	}
+	if _, err := srv.broker.sqlite.getRoomByID(roomID); err == nil {
+		t.Fatalf("expected single-member room %s to be dissolved on session logout", roomID)
+	}
+
+	// 4. Re-pair User B, upload a single-user task asset, join Admin's room, then Admin revokes devB
+	tokenB2 := pairTestDeviceAndSession(t, mux, devB, "Mac-B", secretB, "研发B-2")
+	sessB2ID, _, _ := strings.Cut(tokenB2, ".")
+
+	var mp2 bytes.Buffer
+	mw2 := multipart.NewWriter(&mp2)
+	_ = mw2.WriteField("taskId", "TASK-DEVB-1")
+	fw2, _ := mw2.CreateFormFile("file", "task-shot.png")
+	_, _ = fw2.Write([]byte("task-png"))
+	_ = mw2.Close()
+
+	upTaskReq := httptest.NewRequest(http.MethodPost, "/api/agent/assets/upload", &mp2)
+	upTaskReq.Header.Set("Authorization", "Bearer "+tokenB2)
+	upTaskReq.Header.Set("Content-Type", mw2.FormDataContentType())
+	upTaskRec := httptest.NewRecorder()
+	mux.ServeHTTP(upTaskRec, upTaskReq)
+	var upTaskResp struct {
+		Data proto.TaskAttachment `json:"data"`
+	}
+	_ = json.Unmarshal(upTaskRec.Body.Bytes(), &upTaskResp)
+	taskAssetDiskPath := filepath.Join(dataDir, "agent_assets", filepath.FromSlash(upTaskResp.Data.Key))
+
+	// Register task on devB and bind devB in Admin's room
+	hbBody, _ := json.Marshal(proto.HeartbeatRequest{
+		DeviceID: devB,
+		Hostname: "Mac-B",
+		Tasks:    []*proto.Task{{ID: "TASK-DEVB-1", Title: "Test"}},
+	})
+	hbReq := httptest.NewRequest(http.MethodPost, "/api/agent/heartbeat", bytes.NewReader(hbBody))
+	hbReq.Header.Set("X-Agent-Device-ID", devB)
+	hbReq.Header.Set("Authorization", "Bearer "+secretB)
+	hbRec := httptest.NewRecorder()
+	mux.ServeHTTP(hbRec, hbReq)
+
+	createAdminRoomBody, _ := json.Marshal(proto.CreateRoomRequest{Name: "team-room", DisplayName: "管理员"})
+	carReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms", bytes.NewReader(createAdminRoomBody))
+	carReq.Header.Set("Authorization", "Bearer "+tokenAdmin)
+	carRec := httptest.NewRecorder()
+	mux.ServeHTTP(carRec, carReq)
+	var carResp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(carRec.Body.Bytes(), &carResp)
+	teamRoomID := carResp.Data.Room.ID
+
+	joinBody, _ := json.Marshal(proto.JoinRoomRequest{InviteCode: carResp.Data.Room.InviteCode, DisplayName: "研发B"})
+	joinReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/join", bytes.NewReader(joinBody))
+	joinReq.Header.Set("Authorization", "Bearer "+tokenB2)
+	mux.ServeHTTP(httptest.NewRecorder(), joinReq)
+
+	bindBBody, _ := json.Marshal(proto.BindRoomAgentRequest{DeviceID: devB, MentionName: "devB", Engine: "claude"})
+	bindBReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/agents?roomId="+teamRoomID, bytes.NewReader(bindBBody))
+	bindBReq.Header.Set("Authorization", "Bearer "+tokenB2)
+	mux.ServeHTTP(httptest.NewRecorder(), bindBReq)
+
+	// Admin revokes devB -> must wipe devB's task assets, orphaned sessionB2, its room membership & agent
+	kickBody, _ := json.Marshal(proto.AdminRevokeDeviceRequest{DeviceID: devB})
+	kickReq := httptest.NewRequest(http.MethodPost, "/api/agent/admin/devices/revoke", bytes.NewReader(kickBody))
+	kickReq.Header.Set("Authorization", "Bearer "+tokenAdmin)
+	kickRec := httptest.NewRecorder()
+	mux.ServeHTTP(kickRec, kickReq)
+	if kickRec.Code != http.StatusOK {
+		t.Fatalf("admin revoke failed: %d %s", kickRec.Code, kickRec.Body.String())
+	}
+
+	waitUntilRemoved(taskAssetDiskPath)
+	if m, _ := srv.broker.sqlite.getRoomMember(teamRoomID, sessB2ID); m != nil {
+		t.Fatalf("expected orphaned session %s removed from team room", sessB2ID)
+	}
+	if ags, _ := srv.broker.sqlite.listRoomAgents(teamRoomID); len(ags) != 0 {
+		t.Fatalf("expected devB room agents deleted, got %+v", ags)
 	}
 }

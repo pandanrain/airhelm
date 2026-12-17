@@ -164,6 +164,9 @@ func doDeviceRequestWithTrustedOrigins(method, rawURL string, trustedOrigins []s
 			req.Header.Set("X-Agent-Bootstrap-Token", bootstrap)
 		}
 	}
+	if enrollTok := strings.TrimSpace(os.Getenv("AIRHELM_ENROLL_TOKEN")); enrollTok != "" {
+		req.Header.Set("X-Agent-Enroll-Token", enrollTok)
+	}
 
 	client := &http.Client{
 		Timeout: 15 * time.Second,
@@ -175,6 +178,7 @@ func doDeviceRequestWithTrustedOrigins(method, rawURL string, trustedOrigins []s
 				nextReq.Header.Del("Authorization")
 				nextReq.Header.Del("X-Airhelm-Session")
 				nextReq.Header.Del("X-Agent-Bootstrap-Token")
+				nextReq.Header.Del("X-Agent-Enroll-Token")
 			}
 			return nil
 		},
@@ -192,18 +196,20 @@ func printPairUsage() {
 	fmt.Print(`📱 airhelm pair - 手机端扫码关联绑定
 
 用法:
-  airhelm pair [--server <url>]  生成二维码与短配对码，供手机扫码直接绑定本机
+  airhelm pair [--server <url>] [--enroll-token <tok>]  生成二维码与短配对码，供手机扫码直接绑定本机
   airhelm pair list              查看当前已绑定的手机控制端会话
   airhelm pair revoke [id]       解除全部或指定的手机控制端会话绑定
 
 选项:
   --server, --url <url>            指定并保存独立 agent-server 中继地址到设备凭据
+  --enroll-token <token>           首次向开启准入限制的公共 Server 注册时使用的一次性准入码
 `)
 }
 
 func handleAgentPair(args []string) error {
 	hostname, _ := os.Hostname()
 	serverOverride := ""
+	enrollTokenOverride := ""
 	rest := make([]string, 0, len(args))
 
 	for i := 0; i < len(args); i++ {
@@ -219,9 +225,20 @@ func handleAgentPair(args []string) error {
 			serverOverride = strings.TrimSpace(strings.TrimPrefix(arg, "--server="))
 		case strings.HasPrefix(arg, "--url="):
 			serverOverride = strings.TrimSpace(strings.TrimPrefix(arg, "--url="))
+		case arg == "--enroll-token":
+			if i+1 >= len(args) {
+				return fmt.Errorf("%s 缺少准入码参数", arg)
+			}
+			enrollTokenOverride = strings.TrimSpace(args[i+1])
+			i++
+		case strings.HasPrefix(arg, "--enroll-token="):
+			enrollTokenOverride = strings.TrimSpace(strings.TrimPrefix(arg, "--enroll-token="))
 		default:
 			rest = append(rest, args[i])
 		}
+	}
+	if enrollTokenOverride != "" {
+		_ = os.Setenv("AIRHELM_ENROLL_TOKEN", enrollTokenOverride)
 	}
 
 	serverURL := resolveAgentServerURL()

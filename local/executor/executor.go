@@ -129,12 +129,21 @@ func appendCodexModelFlags(args []string, modelName, effort string) []string {
 	return args
 }
 
-func buildCodexExecArgs(task *model.Task, modelName, promptMsg string, interactive, readOnly bool) []string {
-	if task.NativeSessionID != "" {
-		args := appendCodexModelFlags([]string{"exec", "resume", task.NativeSessionID, "--json"}, modelName, task.ReasoningEffort)
-		if readOnly {
-			return append(args, "--sandbox", "read-only", "--skip-git-repo-check", promptMsg)
+func buildCodexExecArgs(task *model.Task, modelName, promptMsg string, interactive, readOnly bool, imagePaths ...string) []string {
+	var imgFlags []string
+	for _, p := range imagePaths {
+		if clean := strings.TrimSpace(p); clean != "" {
+			imgFlags = append(imgFlags, "-i", clean)
 		}
+	}
+	if task.NativeSessionID != "" {
+		if readOnly {
+			args := appendCodexModelFlags([]string{"exec", "--sandbox", "read-only", "resume", task.NativeSessionID, "--json"}, modelName, task.ReasoningEffort)
+			args = append(args, imgFlags...)
+			return append(args, "--skip-git-repo-check", promptMsg)
+		}
+		args := appendCodexModelFlags([]string{"exec", "resume", task.NativeSessionID, "--json"}, modelName, task.ReasoningEffort)
+		args = append(args, imgFlags...)
 		return append(args, "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", promptMsg)
 	}
 	if interactive {
@@ -152,7 +161,17 @@ func buildCodexExecArgs(task *model.Task, modelName, promptMsg string, interacti
 	} else {
 		args = append(args, "--sandbox", "workspace-write")
 	}
+	args = append(args, imgFlags...)
 	return append(args, promptMsg)
+}
+
+func isImageAttachmentPath(p string) bool {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(p))) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
+		return true
+	default:
+		return false
+	}
 }
 
 func mapCodexModel(m string) string {
@@ -514,8 +533,24 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 	task.WorktreePath = ""
 	task.RepoPath = workspacePath
 
+	var savedTurnPaths []string
 	if len(task.Attachments) > 0 {
-		_ = worktree.SaveAttachmentsToWorktree(workspacePath, task.Attachments)
+		turnAtts := task.Attachments
+		if len(task.ChatHistory) > 0 {
+			last := task.ChatHistory[len(task.ChatHistory)-1]
+			if last.Role == "user" {
+				turnAtts = last.Attachments
+			}
+		}
+		if len(turnAtts) > 0 && len(turnAtts) != len(task.Attachments) {
+			_ = worktree.SaveAttachmentsToWorktree(workspacePath, task.Attachments)
+			savedTurnPaths = worktree.SaveAttachmentsToWorktree(workspacePath, turnAtts)
+		} else {
+			allSaved := worktree.SaveAttachmentsToWorktree(workspacePath, task.Attachments)
+			if len(turnAtts) > 0 {
+				savedTurnPaths = allSaved
+			}
+		}
 		worktree.ExcludeAgentMaterials(workspacePath)
 	}
 
@@ -535,6 +570,15 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 	var hookCleanup func()
 	disableSessionCapture := false
 	promptMsg := buildExecutionPrompt(task)
+	if len(savedTurnPaths) > 0 && !strings.Contains(promptMsg, ".agent_task_assets/") {
+		promptMsg = fmt.Sprintf("%s\n\n[附件材料]: 成员上传了截图/附件，已保存至工作区: %s，请直接使用文件查看工具读取并结合问题分析。", promptMsg, strings.Join(savedTurnPaths, ", "))
+	}
+	var savedImagePaths []string
+	for _, p := range savedTurnPaths {
+		if isImageAttachmentPath(p) {
+			savedImagePaths = append(savedImagePaths, p)
+		}
+	}
 	approvalMode := ResolveApprovalMode(task, cfg)
 	readOnly := approvalMode == ApprovalModeReadOnly
 
@@ -542,7 +586,7 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 	case "codex":
 		modelName := task.Model
 		if modelName == "" {
-			modelName = cfg.GetEngineModel("codex")
+			modelName = config.ResolveCodexModel(cfg.GetEngineModel("codex"))
 		}
 		modelName = mapCodexModel(modelName)
 		if !interactive && !readOnly {
@@ -569,7 +613,7 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 			m.mu.Unlock()
 			return m.executeCodexViaQueue(task, codexPath, promptMsg)
 		}
-		cmd = exec.Command(codexPath, buildCodexExecArgs(task, modelName, promptMsg, interactive, readOnly)...)
+		cmd = exec.Command(codexPath, buildCodexExecArgs(task, modelName, promptMsg, interactive, readOnly, savedImagePaths...)...)
 
 	case "claude":
 		claudePath, err := claudeclient.LookClaudePath()
@@ -716,17 +760,11 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 		}
 		args = append(args, "-p", promptMsg, "--output-format", "stream-json")
 		if readOnly {
-			args = append(args, "--mode", "plan")
+			// `--mode plan` sets system /plan guidance, while `--dangerously-skip-permissions`
+			// prevents headless agy from auto-denying read-only inspection commands (e.g. git show/diff).
+			args = append(args, "--mode", "plan", "--dangerously-skip-permissions")
 		} else {
 			args = append(args, "--dangerously-skip-permissions")
-			if approvalMode == ApprovalModeAsk {
-				if settingsPath, cleanup, hookErr := PrepareHookSettingsFile(task.ID, "antigravity"); hookErr == nil && settingsPath != "" {
-					args = append(args, "--settings", settingsPath)
-					hookCleanup = cleanup
-				} else if hookErr != nil {
-					log.Printf("⚠️ [Antigravity] 生成工具审批 Hook 配置失败，降级继续执行: %v", hookErr)
-				}
-			}
 		}
 		if modelName != "" {
 			args = append(args, "--model", modelName)

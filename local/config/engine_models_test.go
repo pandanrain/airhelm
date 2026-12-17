@@ -152,3 +152,22 @@ func TestProbeEngineModelsRefreshesAntigravityCLI(t *testing.T) {
 		t.Fatalf("expected default model to align with live models, got model=%q first=%+v", agy.Model, agy.Models[0])
 	}
 }
+
+func TestResolveCodexModelReplacesLegacyDefaultWithLiveCache(t *testing.T) {
+	ResetEngineModelCache()
+	t.Cleanup(ResetEngineModelCache)
+
+	codexHome := t.TempDir()
+	t.Setenv("CODEX_HOME", codexHome)
+	cacheJSON := `{"models":[{"slug":"gpt-reserve","visibility":"hide"},{"slug":"gpt-6-luna","visibility":"list"},{"slug":"gpt-5.6-luna","visibility":"list"}]}`
+	if err := os.WriteFile(filepath.Join(codexHome, "models_cache.json"), []byte(cacheJSON), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := ResolveCodexModel("gpt-6.2-astra"); got != "gpt-6-luna" {
+		t.Fatalf("expected legacy default to resolve to gpt-6-luna, got %q", got)
+	}
+	if got := ResolveCodexModel("gpt-5.6-luna"); got != "gpt-5.6-luna" {
+		t.Fatalf("expected live configured model to be preserved, got %q", got)
+	}
+}

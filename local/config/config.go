@@ -86,6 +86,15 @@ type NotificationsConfig struct {
 	Webhooks []WebhookConfig `yaml:"webhooks,omitempty" json:"webhooks,omitempty"`
 }
 
+// EmbeddedServerConfig configures the embedded relay started by `airhelm up`.
+type EmbeddedServerConfig struct {
+	EnrollMode      string   `yaml:"enroll_mode,omitempty" json:"enroll_mode,omitempty"`
+	AdminDevices    []string `yaml:"admin_devices,omitempty" json:"admin_devices,omitempty"`
+	AdminSessions   []string `yaml:"admin_sessions,omitempty" json:"admin_sessions,omitempty"`
+	BootstrapSecret string   `yaml:"bootstrap_secret,omitempty" json:"bootstrap_secret,omitempty"`
+	VAPIDSubject    string   `yaml:"vapid_subject,omitempty" json:"vapid_subject,omitempty"`
+}
+
 type AgentConfig struct {
 	WorkspaceRoot        string                `yaml:"workspace_root" json:"workspace_root"`
 	DefaultEngine        string                `yaml:"default_engine" json:"default_engine"`
@@ -97,6 +106,7 @@ type AgentConfig struct {
 	ProductRepoMap       map[int]string        `yaml:"product_repo_map" json:"product_repo_map"`
 	KeywordRepoMap       map[string]string     `yaml:"keyword_repo_map" json:"keyword_repo_map"`
 	RemoteControl        RemoteControlConfig   `yaml:"remote_control" json:"remote_control"`
+	Server               EmbeddedServerConfig  `yaml:"server,omitempty" json:"server,omitempty"`
 	Notifications        NotificationsConfig   `yaml:"notifications,omitempty" json:"notifications,omitempty"`
 	MaxConcurrentSlots   int                   `yaml:"max_concurrent_slots" json:"max_concurrent_slots"`       // 设备执行槽上限 (控制并发进程，默认 3)
 	MaxWorktrees         int                   `yaml:"max_worktrees" json:"max_worktrees"`                     // 活跃工作区物理配额上限 (默认 9)

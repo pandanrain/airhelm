@@ -7,11 +7,52 @@
           {{ editor ? editorTitles[editor.action] : 'Devices & Access' }}
         </h2>
         <div v-if="!editor" class="device-manager-header-actions">
+          <button v-if="agentAuth.isAdmin" type="button" class="device-manager-action" @click="openEnroll">+ Invite Device</button>
           <button type="button" class="device-manager-action" @click="openSync">Sync</button>
           <button type="button" class="device-manager-action" @click="emit('pair')">+ Add Device</button>
         </div>
       </header>
-      <div v-if="editor?.action === 'sync'" class="device-editor">
+      <div v-if="editor?.action === 'enroll'" class="device-editor">
+        <p class="device-sync-desc">
+          Generate a single-use enrollment token ({{ enrollMode === 'invite' ? 'invite-only gate active' : 'open mode' }}). Once the new machine completes first registration, this token is burned immediately and never reused.
+        </p>
+        <div class="device-enroll-form">
+          <input v-model="enrollLabel" placeholder="Note / teammate name (optional)" :disabled="enrollLoading" />
+          <button type="button" class="device-manager-action is-primary" :disabled="enrollLoading" @click="generateEnrollToken">
+            {{ enrollLoading ? 'Generating...' : 'Generate Token' }}
+          </button>
+        </div>
+        <div v-if="enrollResult" class="device-sync-panel">
+          <div class="device-sync-code-box">
+            <span class="device-sync-code-label">One-click install &amp; enroll (expires in {{ enrollRemainingText }})</span>
+            <button type="button" class="device-sync-code-btn font-mono" @click="copyText(enrollInstallCommand, 'Install command copied')">
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:340px;">{{ enrollResult.token }}</span>
+              <span class="device-sync-copy-tag">Copy Install</span>
+            </button>
+          </div>
+          <pre class="device-enroll-cmd font-mono">{{ enrollInstallCommand }}</pre>
+          <div class="device-sync-code-box" style="margin-top: 6px;">
+            <span class="device-sync-code-label">Already installed airhelm?</span>
+            <button type="button" class="device-manager-action" @click="copyText(enrollCommand, 'Command copied')">Copy Run Cmd</button>
+          </div>
+          <pre class="device-enroll-cmd font-mono">{{ enrollCommand }}</pre>
+        </div>
+        <div v-if="enrollTokens.length > 0" class="device-enroll-list">
+          <div class="device-sync-code-label">Pending unused tokens ({{ enrollTokens.length }})</div>
+          <div v-for="tok in enrollTokens" :key="tok.id" class="session-peer-row">
+            <div class="session-peer-info">
+              <div class="session-peer-title">{{ tok.label || tok.id }}</div>
+              <div class="session-peer-meta font-mono">Expires in {{ Math.max(0, tok.expiresAt - nowSec) }}s</div>
+            </div>
+            <button type="button" class="device-manager-action danger" @click="revokePendingEnrollToken(tok.id)">Revoke</button>
+          </div>
+        </div>
+        <p v-if="error" role="alert" class="device-manager-error">{{ error }}</p>
+        <div class="device-editor-actions">
+          <button type="button" class="device-manager-action" @click="close">Back</button>
+        </div>
+      </div>
+      <div v-else-if="editor?.action === 'sync'" class="device-editor">
         <p class="device-sync-desc">
           Scan the QR code, enter the code below, or open the sync link in another browser or Dock web app to sync all {{ syncInfo?.deviceCount || agentAuth.devices.length }} bound device(s) without re-pairing in terminal.
         </p>
@@ -178,6 +219,33 @@
             >Revoke</button>
           </div>
         </div>
+
+        <div v-if="agentAuth.isAdmin" class="authorized-sessions-section">
+          <div class="authorized-sessions-head">
+            <span class="authorized-sessions-title">Server Enrolled Devices ({{ adminDevices.length }})</span>
+            <button type="button" class="btn-sessions-refresh" :disabled="adminDevicesLoading" @click="loadAdminDevices">
+              {{ adminDevicesLoading ? 'Loading...' : 'Refresh' }}
+            </button>
+          </div>
+          <div v-for="dev in adminDevices" :key="dev.deviceId" class="session-peer-row">
+            <div class="session-peer-info">
+              <div class="session-peer-title">
+                <span>{{ dev.hostname || dev.deviceId }}</span>
+                <span v-if="dev.isSelf" class="session-current-badge">Mine</span>
+              </div>
+              <div class="session-peer-meta font-mono">
+                {{ dev.online ? 'Online' : 'Offline' }} · {{ dev.sessionCount }} session(s) · {{ dev.deviceId }}
+              </div>
+            </div>
+            <button
+              v-if="!dev.isSelf"
+              type="button"
+              class="device-manager-action danger"
+              :disabled="adminDevicesLoading"
+              @click="kickAdminDevice(dev)"
+            >Kick</button>
+          </div>
+        </div>
       </div>
     </section>
   </div>
@@ -186,13 +254,21 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
+  createAdminEnrollToken,
+  deleteAdminEnrollToken,
+  getAdminDevices,
+  getAdminEnrollTokens,
   getAgentPairSessions,
   getAgentUpdateStatus,
   postWebPushTest,
   requestAgentUpdate,
+  revokeAdminDevice,
   revokeAgentPair,
   startAgentPairSync,
+  type AdminDeviceInfo,
   type AgentUpdateStatus,
+  type CreateEnrollTokenResponse,
+  type EnrollTokenInfo,
   type PairedDeviceInfo,
   type PairedSessionSummary,
   type PairSyncStartResponse
@@ -219,12 +295,12 @@ const emit = defineEmits<{
 const agentAuth = useAgentAuthStore()
 const heading = ref<HTMLHeadingElement>()
 const nameInput = ref<HTMLInputElement>()
-const editorTitles = { rename: 'Rename Device', unbind: 'Unbind Device', update: 'Update Agent', sync: 'Sync to New Browser', revokeBrowser: 'Revoke Browser Access' }
+const editorTitles = { rename: 'Rename Device', unbind: 'Unbind Device', update: 'Update Agent', sync: 'Sync to New Browser', revokeBrowser: 'Revoke Browser Access', enroll: 'Invite New Device' }
 const editorSubmitLabels = { rename: 'Save', unbind: 'Unbind', update: 'Update & Restart', revokeBrowser: 'Revoke' }
 type DeviceEditor =
   | { action: 'rename' | 'unbind' | 'update'; device: PairedDeviceInfo }
   | { action: 'revokeBrowser'; session: PairedSessionSummary }
-const editor = ref<DeviceEditor | { action: 'sync' }>()
+const editor = ref<DeviceEditor | { action: 'sync' } | { action: 'enroll' }>()
 const name = ref('')
 const saving = ref(false)
 const error = ref('')
@@ -234,6 +310,13 @@ const syncInfo = ref<PairSyncStartResponse | null>(null)
 const syncLoading = ref(false)
 const peerSessions = ref<PairedSessionSummary[]>([])
 const sessionsLoading = ref(false)
+const enrollMode = ref<'invite' | 'open'>('open')
+const enrollTokens = ref<EnrollTokenInfo[]>([])
+const enrollLabel = ref('')
+const enrollLoading = ref(false)
+const enrollResult = ref<CreateEnrollTokenResponse | null>(null)
+const adminDevices = ref<AdminDeviceInfo[]>([])
+const adminDevicesLoading = ref(false)
 const nowSec = ref(Math.floor(Date.now() / 1000))
 let syncClock: number | null = null
 const alertsSupported = canUseBrowserNotifications()
@@ -302,6 +385,21 @@ const syncRemainingText = computed(() => {
   const left = Math.max(0, syncInfo.value.expiresAt - nowSec.value)
   return left > 0 ? `expires in ${left}s` : 'expired'
 })
+const enrollRemainingText = computed(() => {
+  if (!enrollResult.value?.info?.expiresAt) return ''
+  const left = Math.max(0, enrollResult.value.info.expiresAt - nowSec.value)
+  return left > 0 ? `${left}s` : 'expired'
+})
+const enrollCommand = computed(() => {
+  if (!enrollResult.value?.token) return ''
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://your-server'
+  return `airhelm up --server ${origin} --enroll-token ${enrollResult.value.token}`
+})
+const enrollInstallCommand = computed(() => {
+  if (!enrollResult.value?.token) return ''
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://your-server'
+  return `curl -fsSL ${origin}/install.sh | sh -s -- --enroll-token ${enrollResult.value.token}`
+})
 const updateInProgress = computed(() => ['queued', 'updating', 'restarting'].includes(updateStatus.value?.status || ''))
 const canUpdate = computed(() => Boolean(
   updateStatus.value?.online && updateStatus.value.supported && !updateInProgress.value &&
@@ -330,7 +428,84 @@ onMounted(() => {
     void ensureWebPushSubscription()
   }
   void loadPeerSessions()
+  if (agentAuth.isAdmin) {
+    void loadAdminDevices()
+  }
 })
+
+async function loadAdminDevices() {
+  if (!agentAuth.isAdmin) return
+  adminDevicesLoading.value = true
+  try {
+    const res = await getAdminDevices()
+    adminDevices.value = Array.isArray(res?.devices) ? res.devices : []
+  } catch {
+  } finally {
+    adminDevicesLoading.value = false
+  }
+}
+
+async function kickAdminDevice(dev: AdminDeviceInfo) {
+  adminDevicesLoading.value = true
+  try {
+    await revokeAdminDevice(dev.deviceId)
+    adminDevices.value = adminDevices.value.filter((d) => d.deviceId !== dev.deviceId)
+    toast.success(`Kicked device "${dev.hostname || dev.deviceId}"`)
+  } catch (err: any) {
+    toast.error(err?.message || 'Failed to kick device')
+  } finally {
+    adminDevicesLoading.value = false
+  }
+}
+
+async function loadEnrollTokens() {
+  try {
+    const res = await getAdminEnrollTokens()
+    enrollMode.value = res.enrollMode
+    enrollTokens.value = Array.isArray(res.tokens) ? res.tokens : []
+  } catch {}
+}
+
+async function openEnroll() {
+  editTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  editor.value = { action: 'enroll' }
+  enrollResult.value = null
+  error.value = ''
+  nowSec.value = Math.floor(Date.now() / 1000)
+  if (syncClock === null) {
+    syncClock = window.setInterval(() => {
+      nowSec.value = Math.floor(Date.now() / 1000)
+    }, 1000)
+  }
+  await nextTick()
+  heading.value?.focus()
+  await loadEnrollTokens()
+}
+
+async function generateEnrollToken() {
+  enrollLoading.value = true
+  error.value = ''
+  try {
+    enrollResult.value = await createAdminEnrollToken(enrollLabel.value.trim() || undefined, 10)
+    enrollLabel.value = ''
+    nowSec.value = Math.floor(Date.now() / 1000)
+    await loadEnrollTokens()
+  } catch (err: any) {
+    error.value = err?.message || 'Failed to generate enrollment token'
+  } finally {
+    enrollLoading.value = false
+  }
+}
+
+async function revokePendingEnrollToken(id: string) {
+  try {
+    await deleteAdminEnrollToken(id)
+    enrollTokens.value = enrollTokens.value.filter((t) => t.id !== id)
+    toast.success('Enrollment token revoked')
+  } catch (err: any) {
+    toast.error(err?.message || 'Failed to revoke token')
+  }
+}
 
 async function loadPeerSessions() {
   sessionsLoading.value = true
@@ -467,7 +642,7 @@ async function close() {
 
 async function submit() {
   const item = editor.value
-  if (!item || item.action === 'sync' || saving.value) return
+  if (!item || item.action === 'sync' || item.action === 'enroll' || saving.value) return
   const { action } = item
   if (action === 'update' && !canUpdate.value) return
   const cleanName = name.value.trim()

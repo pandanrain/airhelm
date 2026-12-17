@@ -7,12 +7,10 @@ services:
     restart: unless-stopped
     ports:
       - "6790:6790"
-    environment:
-      AGENT_SERVER_ADDR: "0.0.0.0:6790"
-      AGENT_SERVER_DATA_DIR: "/data/airhelm-server"
-      AGENT_SERVER_BIN_DIR: "/app/bin"
     volumes:
       - airhelm-data:/data/airhelm-server
+      # Mount a custom config.yaml to override the image default:
+      # - ./config.yaml:/app/config.yaml:ro
 
 volumes:
   airhelm-data:

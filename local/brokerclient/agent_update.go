@@ -109,6 +109,12 @@ func (c *BrokerClient) postHeartbeat(body proto.HeartbeatRequest) (*http.Respons
 		if token := c.GetToken(); token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
+		if enrollTok := c.GetEnrollToken(); enrollTok != "" {
+			req.Header.Set("X-Agent-Enroll-Token", enrollTok)
+		}
+		if bootstrap := strings.TrimSpace(os.Getenv("AGENT_BOOTSTRAP_SECRET")); bootstrap != "" {
+			req.Header.Set("X-Agent-Bootstrap-Token", bootstrap)
+		}
 		return client.Do(req)
 	}
 	if c.updateClient != nil {

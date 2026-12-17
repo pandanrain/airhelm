@@ -4,6 +4,22 @@ All notable changes to **Airhelm** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-17
+
+### Added
+- **Multi-User & Multi-Agent Group Rooms (`Rooms`)**: Added cross-device group chat rooms where teammates can join by invite code, bind local agents from their own machines (`@name`, engine, optional model, optional repo, or pure Q&A), mention `@agent` or `@all` to dispatch turns in parallel, and broadcast final replies cleanly without noisy intermediate logs (`proto/rooms.go`, `server/rooms.go`, `server/rooms_store.go`, `local/brokerclient/rooms.go`, `web/src/views/RoomChatView.vue`).
+- **Room Image Attachments & Reply Quotas**: Added image upload/rendering in group rooms (with room-scoped asset cleanup on dissolve) and per-agent `maxReplies` / `replyCount` quotas with owner reset controls to prevent unintended token drain.
+- **Invite-Only Enrollment & One-Click Onboarding**: Added `enroll_mode: "invite"` TOFU (Trust On First Use) onboarding with one-time `enroll-token` generation/revocation for admins (`admin_devices` / `admin_sessions`), `/install.sh` embedded serving on `airhelm-server` (`scripts/embed.go`), and shareable one-line install commands in `DeviceManagerSheet` (`server/pairing.go`, `server/enroll_test.go`, `scripts/install.sh`).
+- **Remote Server Deployment & Isolated Client Targets**: Added `scripts/deploy-server.sh` (`make deploy DEPLOY_HOST=...`) to cross-compile and deploy `airhelm-server` with `systemd`, plus `make up-remote` (background `nohup`) and `airhelm-pub` wrapper installed via `make install` for running an isolated `AIRHELM_DIR` client against a shared relay.
+
+### Changed
+- **Unified YAML Server Configuration**: Consolidated `airhelm-server` flags and environment variables into `-config config.yaml` (`addr`, `data_dir`, `bin_dir`, `web_dir`, `vapid_subject`, `bootstrap_secret`, `enroll_mode`, `admin_devices`, `admin_sessions`) with matching `server:` block support in `~/.airhelm/config.yaml` and updated `Dockerfile` / `docker-compose.yml` (`cmd/airhelm-server/main.go`, `local/config/config.go`).
+- **Unified Read-Only Room Safety Policy**: Standardized bound room agents on safe `read-only` execution (allowing read-only inspection and read-only git/file queries while blocking writes), and streamlined the room member/agent management drawer layout.
+- **Cascading Cleanup on Delete/Logout/Revoke**: Deleting a session, revoking a device, deleting a task, or dissolving a room now cascades cleanup across room memberships, `room_assets` / `agent_assets` files on disk, SSE `roomSubscribers`, `sessionPrefs`, `sessionProjects`, Web Push subscriptions, `device_snapshots`, `agent_updates.json`, and `agent_deletions.json` (`server/handlers.go`, `server/broker.go`, `server/types.go`, `server/rooms.go`).
+
+### Fixed
+- **Antigravity Headless & Read-Only Compatibility**: Disabled `--settings hooks` injection for `antigravity` (`agy` CLI) which rejected unknown `"hooks"` settings (`local/executor/tool_approval.go`), surfaced `denied_actions` errors cleanly in headless stream parsing (`local/executor/stream.go`), and expanded read-only allowance for safe git/inspection commands (`local/executor/executor.go`).
+
 ## [1.1.8] - 2026-12-17
 
 ### Fixed

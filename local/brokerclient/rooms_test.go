@@ -36,6 +36,28 @@ func TestExtractFinalRoomReplyOmitsParts(t *testing.T) {
 	}
 }
 
+func TestExtractFinalRoomErrorSurfacesModelLog(t *testing.T) {
+	task := &model.Task{
+		ID:           "TASK-ERR",
+		Status:       model.StatusFailed,
+		ErrorMessage: "exit status 1",
+		ChatHistory: []model.ChatMessage{
+			{Role: "user", Content: "review"},
+			{
+				Role: "assistant",
+				Parts: []model.ChatPart{
+					{Kind: "log", Text: "Reading additional input from stdin...\nThe 'gpt-6.2-astra' model is not supported."},
+				},
+			},
+		},
+	}
+
+	got := extractFinalRoomError(task)
+	if got != "exit status 1: The 'gpt-6.2-astra' model is not supported." {
+		t.Fatalf("unexpected room error: %q", got)
+	}
+}
+
 func TestSyncRoomTaskStatusesDeduplicates(t *testing.T) {
 	var calls atomic.Int32
 	gotCh := make(chan proto.RoomAgentCallbackRequest, 4)

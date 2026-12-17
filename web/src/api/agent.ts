@@ -91,7 +91,31 @@ export interface PairedSessionSummary {
 export interface AgentSessionStatusResponse {
   authenticated: boolean
   sessionId?: string
+  isAdmin?: boolean
   devices: PairedDeviceInfo[]
+}
+
+export interface EnrollTokenInfo {
+  id: string
+  label?: string
+  createdAt: number
+  expiresAt: number
+}
+
+export interface CreateEnrollTokenResponse {
+  token: string
+  info: EnrollTokenInfo
+  expiresIn: number
+}
+
+export interface AdminDeviceInfo {
+  deviceId: string
+  hostname: string
+  online: boolean
+  lastSeen?: number
+  createdAt: number
+  sessionCount: number
+  isSelf?: boolean
 }
 
 export interface PairInfoResponse {
@@ -615,3 +639,18 @@ export const postWebPushUnsubscribe = (endpoint?: string): Promise<{ unsubscribe
 
 export const postWebPushTest = (): Promise<{ sent: number; total: number }> =>
   agentApi.post('/agent/push/test')
+
+export const getAdminEnrollTokens = (): Promise<{ enrollMode: 'invite' | 'open'; tokens: EnrollTokenInfo[] }> =>
+  agentApi.get('/agent/admin/enroll-tokens')
+
+export const createAdminEnrollToken = (label?: string, ttlMinutes = 10): Promise<CreateEnrollTokenResponse> =>
+  agentApi.post('/agent/admin/enroll-tokens', { label, ttlMinutes })
+
+export const deleteAdminEnrollToken = (id: string): Promise<{ deleted: boolean }> =>
+  agentApi.delete('/agent/admin/enroll-tokens', { params: { id } })
+
+export const getAdminDevices = (): Promise<{ devices: AdminDeviceInfo[] }> =>
+  agentApi.get('/agent/admin/devices')
+
+export const revokeAdminDevice = (deviceId: string): Promise<{ revoked: boolean; deviceId: string }> =>
+  agentApi.post('/agent/admin/devices/revoke', { deviceId })

@@ -33,7 +33,9 @@ type RoomAgent struct {
 	Engine            string    `json:"engine"`
 	Model             string    `json:"model,omitempty"`
 	RepoName          string    `json:"repoName,omitempty"`
-	ApprovalMode      string    `json:"approvalMode"` // "read-only" | "ask" | "auto"
+	ApprovalMode      string    `json:"approvalMode"`         // 统一为 "read-only"（安全只读）
+	MaxReplies        int       `json:"maxReplies,omitempty"` // 0 表示不限制回复次数
+	ReplyCount        int       `json:"replyCount,omitempty"` // 已消耗的群聊回复次数
 	Online            bool      `json:"online"`
 	LastSeenMessageID string    `json:"lastSeenMessageId,omitempty"`
 	LocalTaskID       string    `json:"localTaskId,omitempty"`
@@ -54,9 +56,10 @@ type RoomMessage struct {
 	MentionAgentIDs  []string  `json:"mentionAgentIds,omitempty"`
 	ReplyToMessageID string    `json:"replyToMessageId,omitempty"`
 	TargetAgentID    string    `json:"targetAgentId,omitempty"`
-	Status           string    `json:"status,omitempty"` // "" | "pending" | "running" | "waiting_approval" | "completed" | "failed"
-	Content          string    `json:"content"`
-	Error            string    `json:"error,omitempty"`
+	Status           string           `json:"status,omitempty"` // "" | "pending" | "running" | "waiting_approval" | "completed" | "failed"
+	Content          string           `json:"content"`
+	Attachments      []TaskAttachment `json:"attachments,omitempty"`
+	Error            string           `json:"error,omitempty"`
 	CreatedAt        time.Time `json:"createdAt"`
 	UpdatedAt        time.Time `json:"updatedAt"`
 }
@@ -100,21 +103,25 @@ type BindRoomAgentRequest struct {
 	Engine       string `json:"engine"`
 	Model        string `json:"model,omitempty"`
 	RepoName     string `json:"repoName,omitempty"`
-	ApprovalMode string `json:"approvalMode,omitempty"` // 默认 read-only
+	ApprovalMode string `json:"approvalMode,omitempty"` // 服务端统一收口为 read-only
+	MaxReplies   int    `json:"maxReplies,omitempty"`   // 0 表示不限
 }
 
 type UpdateRoomAgentRequest struct {
-	AgentID      string `json:"agentId"`
-	MentionName  string `json:"mentionName,omitempty"`
-	Engine       string `json:"engine,omitempty"`
-	Model        string `json:"model,omitempty"`
-	RepoName     *string `json:"repoName,omitempty"`
-	ApprovalMode string `json:"approvalMode,omitempty"`
+	AgentID         string  `json:"agentId"`
+	MentionName     string  `json:"mentionName,omitempty"`
+	Engine          string  `json:"engine,omitempty"`
+	Model           *string `json:"model,omitempty"`
+	RepoName        *string `json:"repoName,omitempty"`
+	ApprovalMode    string  `json:"approvalMode,omitempty"`
+	MaxReplies      *int    `json:"maxReplies,omitempty"`
+	ResetReplyCount bool    `json:"resetReplyCount,omitempty"`
 }
 
 type SendRoomMessageRequest struct {
-	Content        string   `json:"content"`
-	TargetAgentIDs []string `json:"targetAgentIds,omitempty"`
+	Content        string           `json:"content"`
+	TargetAgentIDs []string         `json:"targetAgentIds,omitempty"`
+	Attachments    []TaskAttachment `json:"attachments,omitempty"`
 }
 
 // RoomAgentCallbackRequest 由设备端守护进程在执行状态变化或完成后上报最终结果给群聊

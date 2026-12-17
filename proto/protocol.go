@@ -2,7 +2,7 @@ package proto
 
 import "time"
 
-const Version = "1.1.8"
+const Version = "1.2.0"
 
 // RepoSummary 描述仓库名称、本地物理路径与线上正式主干分支
 type RepoSummary struct {
@@ -195,7 +195,40 @@ type PairedSessionSummary struct {
 type SessionStatusResponse struct {
 	Authenticated bool               `json:"authenticated"`
 	SessionID     string             `json:"sessionId,omitempty"`
+	IsAdmin       bool               `json:"isAdmin,omitempty"`
 	Devices       []PairedDeviceInfo `json:"devices"`
+}
+
+type CreateEnrollTokenRequest struct {
+	Label      string `json:"label,omitempty"`
+	TTLMinutes int    `json:"ttlMinutes,omitempty"`
+}
+
+type EnrollTokenInfo struct {
+	ID        string `json:"id"`
+	Label     string `json:"label,omitempty"`
+	CreatedAt int64  `json:"createdAt"`
+	ExpiresAt int64  `json:"expiresAt"`
+}
+
+type CreateEnrollTokenResponse struct {
+	Token     string          `json:"token"`
+	Info      EnrollTokenInfo `json:"info"`
+	ExpiresIn int             `json:"expiresIn"`
+}
+
+type AdminDeviceInfo struct {
+	DeviceID     string `json:"deviceId"`
+	Hostname     string `json:"hostname"`
+	Online       bool   `json:"online"`
+	LastSeen     int64  `json:"lastSeen,omitempty"`
+	CreatedAt    int64  `json:"createdAt"`
+	SessionCount int    `json:"sessionCount"`
+	IsSelf       bool   `json:"isSelf,omitempty"`
+}
+
+type AdminRevokeDeviceRequest struct {
+	DeviceID string `json:"deviceId"`
 }
 
 type RevokePairRequest struct {

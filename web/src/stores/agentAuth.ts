@@ -47,6 +47,7 @@ export const useAgentAuthStore = defineStore('agentAuth', () => {
   const loading = ref(false)
   const authenticated = ref(false)
   const sessionId = ref('')
+  const isAdmin = ref(false)
   const cachedSessionId = ref(readLastSessionId())
   const hasSessionHint = computed(() =>
     authenticated.value || (!initialized.value && Boolean(cachedSessionId.value || getStoredAgentSessionToken()))
@@ -57,7 +58,7 @@ export const useAgentAuthStore = defineStore('agentAuth', () => {
   let inFlightSessionPromise: Promise<boolean> | null = null
   let sessionRevision = 0
 
-  function updateSession(id: string, boundDevices: PairedDeviceInfo[]) {
+  function updateSession(id: string, boundDevices: PairedDeviceInfo[], adminFlag = false) {
     let preferred = selectedDeviceId.value
     if (id !== sessionId.value && id) {
       preferred = ''
@@ -65,6 +66,7 @@ export const useAgentAuthStore = defineStore('agentAuth', () => {
     }
     authenticated.value = boundDevices.length > 0
     sessionId.value = authenticated.value ? id : ''
+    isAdmin.value = authenticated.value && Boolean(adminFlag)
     cachedSessionId.value = authenticated.value ? id : ''
     writeLastSessionId(authenticated.value ? id : '')
     devices.value = boundDevices
@@ -115,7 +117,7 @@ export const useAgentAuthStore = defineStore('agentAuth', () => {
       try {
         const res = await getAgentSession()
         if (revision === sessionRevision) {
-          updateSession(res?.sessionId || '', res?.authenticated && Array.isArray(res.devices) ? res.devices : [])
+          updateSession(res?.sessionId || '', res?.authenticated && Array.isArray(res.devices) ? res.devices : [], Boolean(res?.isAdmin))
         }
       } catch {
         if (revision === sessionRevision) initialized.value = true
@@ -161,7 +163,8 @@ export const useAgentAuthStore = defineStore('agentAuth', () => {
       setStoredAgentSessionToken(res.sessionToken)
     }
     invalidateSessionRequest()
-    updateSession(res.sessionId || '', Array.isArray(res.devices) ? res.devices : (res.device ? [res.device] : []))
+    updateSession(res.sessionId || '', Array.isArray(res.devices) ? res.devices : (res.device ? [res.device] : []), isAdmin.value)
+    void ensureSession(true)
     pairPreview.value = null
     pairError.value = ''
     return res
@@ -203,6 +206,7 @@ export const useAgentAuthStore = defineStore('agentAuth', () => {
     loading,
     authenticated,
     sessionId,
+    isAdmin,
     cachedSessionId,
     hasSessionHint,
     devices,

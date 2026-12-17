@@ -462,6 +462,20 @@ func TestBuildCodexExecArgsIncludesModelAndEffortOnResume(t *testing.T) {
 		t.Fatalf("resume args = %q, want %q", resumeArgs, wantResume)
 	}
 
+	roResumeArgs := buildCodexExecArgs(&model.Task{
+		NativeSessionID: "01a21877-a218-7be0-99f8-eaeac0057a99",
+		ReasoningEffort: "high",
+	}, "gpt-6.2-sol", "只读续聊", false, true)
+	wantROResume := []string{
+		"exec", "--sandbox", "read-only", "resume", "01a21877-a218-7be0-99f8-eaeac0057a99", "--json",
+		"-m", "gpt-6.2-sol",
+		"-c", `model_reasoning_effort="high"`,
+		"--skip-git-repo-check", "只读续聊",
+	}
+	if !slices.Equal(roResumeArgs, wantROResume) {
+		t.Fatalf("read-only resume args = %q, want %q", roResumeArgs, wantROResume)
+	}
+
 	newArgs := buildCodexExecArgs(&model.Task{
 		RepoName:        "backend-api",
 		ReasoningEffort: "xhigh",

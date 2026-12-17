@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/pandanrain/airhelm/proto"
+	"github.com/pandanrain/airhelm/scripts"
 )
 
 func (s *Server) resolveSourceTargetDevice(sess *SessionRecord, requestedDeviceID string) (string, bool) {
@@ -339,8 +340,56 @@ func (s *Server) HandleAirhelmBinary(w http.ResponseWriter, r *http.Request) {
 	writeError(w, http.StatusNotFound, fmt.Sprintf("预编译产物 %s 尚未发布，请先构建对应二进制", targetFile))
 }
 
+func sanitizeInstallOrigin(r *http.Request) string {
+	host := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	if host == "" {
+		host = strings.TrimSpace(r.Host)
+	}
+	if idx := strings.IndexByte(host, ','); idx >= 0 {
+		host = strings.TrimSpace(host[:idx])
+	}
+	if host == "" || len(host) > 253 {
+		return ""
+	}
+	for _, c := range host {
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == ':' || c == '[' || c == ']') {
+			return ""
+		}
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	switch strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))) {
+	case "https":
+		scheme = "https"
+	case "http":
+		scheme = "http"
+	}
+	return scheme + "://" + host
+}
+
+// HandleInstallScript 输出一键安装脚本，下载源仍直连 GitHub Releases，并预填当前中继服务地址
+func (s *Server) HandleInstallScript(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	body := scripts.InstallScript
+	if origin := sanitizeInstallOrigin(r); origin != "" {
+		body = strings.Replace(body, `DEFAULT_SERVER="${AIRHELM_SERVER:-}"`, fmt.Sprintf(`DEFAULT_SERVER="${AIRHELM_SERVER:-%s}"`, origin), 1)
+	}
+	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write([]byte(body))
+	}
+}
+
 // RegisterRoutes 在指定的 ServeMux 上挂载全部 Agent 控制台与配对路由
 func (s *Server) RegisterRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("/install.sh", s.HandleInstallScript)
 	mux.HandleFunc("/downloads/airhelm", s.HandleAirhelmBinary)
 	for _, platform := range []string{"darwin-arm64", "darwin-amd64", "linux-arm64", "linux-amd64"} {
 		mux.HandleFunc("/downloads/airhelm-"+platform, s.HandleAirhelmBinary)
@@ -395,4 +444,8 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/agent/rooms/messages", s.HandleRoomMessages)
 	mux.HandleFunc("/api/agent/rooms/leave", s.HandleRoomLeave)
 	mux.HandleFunc("/api/agent/rooms/callback", s.HandleRoomCallback)
+
+	mux.HandleFunc("/api/agent/admin/enroll-tokens", s.HandleAdminEnrollTokens)
+	mux.HandleFunc("/api/agent/admin/devices", s.HandleAdminDevices)
+	mux.HandleFunc("/api/agent/admin/devices/revoke", s.HandleAdminRevokeDevice)
 }

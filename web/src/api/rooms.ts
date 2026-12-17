@@ -17,7 +17,7 @@ export interface RoomMember {
   joinedAt: string
 }
 
-export type RoomApprovalMode = 'read-only' | 'ask' | 'auto'
+export type RoomApprovalMode = 'read-only'
 
 export interface RoomAgent {
   id: string
@@ -31,11 +31,22 @@ export interface RoomAgent {
   model?: string
   repoName?: string
   approvalMode: RoomApprovalMode
+  maxReplies?: number
+  replyCount?: number
   online: boolean
   lastSeenMessageId?: string
   localTaskId?: string
   createdAt: string
   updatedAt: string
+}
+
+export interface RoomAttachment {
+  name: string
+  key?: string
+  url?: string
+  previewUrl?: string
+  size?: number
+  type?: string
 }
 
 export interface RoomMessage {
@@ -52,6 +63,7 @@ export interface RoomMessage {
   targetAgentId?: string
   status?: '' | 'pending' | 'running' | 'waiting_approval' | 'completed' | 'failed'
   content: string
+  attachments?: RoomAttachment[]
   error?: string
   createdAt: string
   updatedAt: string
@@ -99,6 +111,7 @@ export const bindRoomAgent = (
     model?: string
     repoName?: string
     approvalMode?: RoomApprovalMode
+    maxReplies?: number
   }
 ): Promise<RoomSnapshot> =>
   agentApi.post('/agent/rooms/agents', payload, { params: { roomId } })
@@ -112,6 +125,8 @@ export const updateRoomAgent = (
     model?: string
     repoName?: string
     approvalMode?: RoomApprovalMode
+    maxReplies?: number
+    resetReplyCount?: boolean
   }
 ): Promise<RoomSnapshot> =>
   agentApi.patch('/agent/rooms/agents', payload, { params: { roomId } })
@@ -122,9 +137,10 @@ export const removeRoomAgent = (roomId: string, agentId: string): Promise<RoomSn
 export const sendRoomMessage = (
   roomId: string,
   content: string,
-  targetAgentIds?: string[]
+  targetAgentIds?: string[],
+  attachments?: RoomAttachment[]
 ): Promise<RoomSnapshot> =>
-  agentApi.post('/agent/rooms/messages', { content, targetAgentIds }, { params: { roomId } })
+  agentApi.post('/agent/rooms/messages', { content, targetAgentIds, attachments }, { params: { roomId } })
 
 export const leaveRoom = (roomId: string): Promise<{ left: boolean }> =>
   agentApi.post('/agent/rooms/leave', undefined, { params: { roomId } })

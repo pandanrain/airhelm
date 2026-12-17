@@ -1147,6 +1147,44 @@
   color: var(--agent-blue-text, #1d4ed8);
 }
 
+.device-enroll-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.device-enroll-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--agent-border-strong, #d1d5db);
+  background: var(--agent-canvas, #f8fafc);
+  color: var(--agent-text, #111827);
+  font-size: 13px;
+}
+
+.device-enroll-cmd {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--agent-border, #e5e7eb);
+  background: var(--agent-canvas, #f8fafc);
+  color: var(--agent-text, #111827);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.device-enroll-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 6px;
+}
+
 .device-sync-devices {
   font-size: 12px;
   color: var(--agent-text-muted, #6b7280);

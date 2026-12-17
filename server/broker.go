@@ -216,11 +216,14 @@ func New(cfg Config) *Server {
 	}
 	b.initSQLite(dataDir)
 
+	ps := NewPairingStore(dataDir)
+	ps.ConfigureAccess(cfg.EnrollMode, cfg.BootstrapSecret, cfg.AdminDeviceIDs, cfg.AdminSessionIDs)
+
 	return &Server{
 		cfg:     cfg,
-		pairing: NewPairingStore(dataDir),
+		pairing: ps,
 		broker:  b,
-		webpush: newWebPushManager(b.sqlite),
+		webpush: newWebPushManager(b.sqlite, cfg.VAPIDSubject),
 	}
 }
 
@@ -522,6 +525,10 @@ func (b *Broker) canSessionAccessAssetLocked(key string, sess *SessionRecord) bo
 	targetTaskID := b.assetTasks[key]
 	b.subscribersMu.RUnlock()
 
+	if b.sqlite != nil && b.sqlite.canSessionAccessRoomAsset(key, sess.SessionID) {
+		return true
+	}
+
 	if targetTaskID == "" {
 		parts := strings.Split(strings.Trim(key, "/"), "/")
 		if len(parts) >= 2 {
@@ -577,6 +584,9 @@ func (b *Broker) CanDeviceAccessAsset(key, deviceID string) bool {
 	b.subscribersMu.RUnlock()
 
 	if targetTaskID != "" && b.GetTaskDevice(targetTaskID) == deviceID {
+		return true
+	}
+	if b.sqlite != nil && b.sqlite.canDeviceAccessRoomAsset(key, deviceID) {
 		return true
 	}
 	b.mu.RLock()
@@ -686,7 +696,7 @@ func (b *Broker) SubscribeHomeSession(sessionID string, allowedDevices []string)
 	return ch, revoked, unsubscribe
 }
 
-// RevokeSubscriptions closes active task and home SSE streams matching sessionID and/or deviceID.
+// RevokeSubscriptions closes active task, home, and room SSE streams matching sessionID and/or deviceID.
 func (b *Broker) RevokeSubscriptions(sessionID, deviceID string) {
 	if sessionID == "" && deviceID == "" {
 		return
@@ -720,6 +730,254 @@ func (b *Broker) RevokeSubscriptions(sessionID, deviceID string) {
 		delete(b.homeSubscribers, sub)
 		sub.revoke()
 	}
+
+	if sessionID != "" {
+		for roomID, subs := range b.roomSubscribers {
+			for sub := range subs {
+				if sub.sessionID == sessionID {
+					delete(subs, sub)
+					sub.revoke()
+				}
+			}
+			if len(subs) == 0 {
+				delete(b.roomSubscribers, roomID)
+			}
+		}
+	}
+}
+
+// RevokeRoomSubscriptions closes and removes all SSE subscribers for a dissolved room.
+func (b *Broker) RevokeRoomSubscriptions(roomID string) {
+	if b == nil || roomID == "" {
+		return
+	}
+	b.subscribersMu.Lock()
+	subs := b.roomSubscribers[roomID]
+	delete(b.roomSubscribers, roomID)
+	b.subscribersMu.Unlock()
+	for sub := range subs {
+		sub.revoke()
+	}
+}
+
+// DeleteAssetKeys removes in-memory asset ownership mappings for the provided keys.
+func (b *Broker) DeleteAssetKeys(keys []string) {
+	if b == nil || len(keys) == 0 {
+		return
+	}
+	b.subscribersMu.Lock()
+	defer b.subscribersMu.Unlock()
+	for _, k := range keys {
+		if k != "" {
+			delete(b.assetDevices, k)
+			delete(b.assetSessions, k)
+			delete(b.assetTasks, k)
+		}
+	}
+}
+
+// DeleteTaskAssetsMemory removes in-memory asset and task routing entries for a deleted task.
+func (b *Broker) DeleteTaskAssetsMemory(task *proto.Task) {
+	if b == nil || task == nil {
+		return
+	}
+	b.subscribersMu.Lock()
+	defer b.subscribersMu.Unlock()
+	delete(b.taskDevices, task.ID)
+	for _, att := range task.Attachments {
+		if att.Key != "" {
+			delete(b.assetDevices, att.Key)
+			delete(b.assetSessions, att.Key)
+			delete(b.assetTasks, att.Key)
+		}
+	}
+	for _, m := range task.ChatHistory {
+		for _, att := range m.Attachments {
+			if att.Key != "" {
+				delete(b.assetDevices, att.Key)
+				delete(b.assetSessions, att.Key)
+				delete(b.assetTasks, att.Key)
+			}
+		}
+	}
+	for k, tid := range b.assetTasks {
+		if tid == task.ID {
+			delete(b.assetDevices, k)
+			delete(b.assetSessions, k)
+			delete(b.assetTasks, k)
+		}
+	}
+}
+
+// CleanupSessionState removes persisted prefs, watched projects, and asset links for a removed session.
+func (b *Broker) CleanupSessionState(sessionID string) {
+	if b == nil || sessionID == "" {
+		return
+	}
+	b.mu.Lock()
+	prefsChanged := false
+	if _, ok := b.sessionPrefs[sessionID]; ok {
+		delete(b.sessionPrefs, sessionID)
+		prefsChanged = true
+	}
+	if prefsChanged {
+		_ = b.saveSessionPrefsLocked()
+	}
+
+	projectsChanged := false
+	if _, ok := b.sessionProjects[sessionID]; ok {
+		delete(b.sessionProjects, sessionID)
+		projectsChanged = true
+	}
+	prefix := sessionID + "/"
+	for k := range b.sessionProjects {
+		if strings.HasPrefix(k, prefix) {
+			delete(b.sessionProjects, k)
+			projectsChanged = true
+		}
+	}
+	if projectsChanged {
+		_ = b.saveSessionProjectsLocked()
+	}
+	b.mu.Unlock()
+
+	b.subscribersMu.Lock()
+	for k, sid := range b.assetSessions {
+		if sid == sessionID {
+			delete(b.assetSessions, k)
+		}
+	}
+	b.subscribersMu.Unlock()
+}
+
+// CleanupDeviceDataLocked removes all server-side state for a revoked device under b.mu
+// and returns task IDs / asset keys whose files should be cleaned up.
+func (b *Broker) CleanupDeviceDataLocked(deviceID string) (taskIDs []string, assetKeys []string) {
+	seenTasks := make(map[string]bool)
+	for _, t := range b.clientTasks[deviceID] {
+		if t == nil {
+			continue
+		}
+		if t.ID != "" && !seenTasks[t.ID] {
+			seenTasks[t.ID] = true
+			taskIDs = append(taskIDs, t.ID)
+		}
+		for _, att := range t.Attachments {
+			if att.Key != "" {
+				assetKeys = append(assetKeys, att.Key)
+			}
+		}
+		for _, m := range t.ChatHistory {
+			for _, att := range m.Attachments {
+				if att.Key != "" {
+					assetKeys = append(assetKeys, att.Key)
+				}
+			}
+		}
+	}
+
+	delete(b.clientTasks, deviceID)
+	delete(b.clientHostname, deviceID)
+	delete(b.clientRepos, deviceID)
+	delete(b.clientRepoDetails, deviceID)
+	delete(b.clientEngines, deviceID)
+	delete(b.clientSourcePlugins, deviceID)
+	delete(b.clientSourceItems, deviceID)
+	delete(b.clientDoctor, deviceID)
+	delete(b.agentRuntimes, deviceID)
+	delete(b.lastHeartbeat, deviceID)
+
+	for _, act := range b.pendingActions[deviceID] {
+		if act != nil && act.ID != "" {
+			delete(b.actionHistory, act.ID)
+		}
+	}
+	delete(b.pendingActions, deviceID)
+	delPrefix := deleteActionPrefix(deviceID)
+	for actID := range b.actionHistory {
+		if strings.HasPrefix(actID, delPrefix) {
+			delete(b.actionHistory, actID)
+		}
+	}
+
+	if _, ok := b.agentUpdates[deviceID]; ok {
+		delete(b.agentUpdates, deviceID)
+		_ = b.persistAgentUpdatesLocked()
+	}
+
+	tombPrefix := deviceID + "\x00"
+	tombChanged := false
+	for k := range b.deletedTasks {
+		if strings.HasPrefix(k, tombPrefix) {
+			delete(b.deletedTasks, k)
+			tombChanged = true
+		}
+	}
+	if tombChanged {
+		_ = b.persistDeletionsLocked()
+	}
+
+	projSuffix := "/" + deviceID
+	projChanged := false
+	for k := range b.sessionProjects {
+		if strings.HasSuffix(k, projSuffix) {
+			delete(b.sessionProjects, k)
+			projChanged = true
+		}
+	}
+	if projChanged {
+		_ = b.saveSessionProjectsLocked()
+	}
+
+	b.InvalidateDeviceCachesLocked(deviceID)
+	if b.sqlite != nil {
+		_ = b.sqlite.deleteDevice(deviceID)
+	}
+
+	b.subscribersMu.Lock()
+	for tid, did := range b.taskDevices {
+		if did == deviceID {
+			if !seenTasks[tid] {
+				seenTasks[tid] = true
+				taskIDs = append(taskIDs, tid)
+			}
+			delete(b.taskDevices, tid)
+		}
+	}
+	for k, did := range b.assetDevices {
+		if did == deviceID {
+			assetKeys = append(assetKeys, k)
+			delete(b.assetDevices, k)
+			delete(b.assetSessions, k)
+			delete(b.assetTasks, k)
+		}
+	}
+	b.subscribersMu.Unlock()
+
+	return taskIDs, assetKeys
+}
+
+func (b *Broker) persistAgentUpdatesLocked() error {
+	if b.agentUpdatesPath == "" {
+		return nil
+	}
+	dir := filepath.Dir(b.agentUpdatesPath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".agent-updates-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	writeErr := json.NewEncoder(tmp).Encode(b.agentUpdates)
+	if writeErr == nil {
+		writeErr = tmp.Sync()
+	}
+	if err := errors.Join(writeErr, tmp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), b.agentUpdatesPath)
 }
 
 func (b *Broker) NotifyHomeEvent(deviceID, reason string) {

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/pandanrain/airhelm/local/safego"
 	"github.com/pandanrain/airhelm/proto"
 )
 
@@ -38,17 +40,8 @@ func randomInviteCode() string {
 	return out.String()
 }
 
-func normalizeRoomApprovalMode(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", "read-only", "readonly", "plan":
-		return "read-only"
-	case "ask":
-		return "ask"
-	case "auto":
-		return "auto"
-	default:
-		return ""
-	}
+func normalizeRoomApprovalMode(_ string) string {
+	return "read-only"
 }
 
 func normalizeMentionName(raw string) string {
@@ -172,6 +165,7 @@ func (s *Server) buildRoomSnapshot(roomID string, sess *SessionRecord) (*proto.R
 		return nil, err
 	}
 	for i := range agents {
+		agents[i].ApprovalMode = normalizeRoomApprovalMode(agents[i].ApprovalMode)
 		online, _, hostname := s.broker.DeviceStatus(agents[i].DeviceID)
 		agents[i].Online = online
 		if devName := sessionDeviceDisplayName(s.pairing, agents[i].OwnerSessionID, agents[i].DeviceID); devName != "" {
@@ -545,8 +539,8 @@ func (s *Server) HandleRoomAgents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		approvalMode := normalizeRoomApprovalMode(req.ApprovalMode)
-		if approvalMode == "" {
-			writeError(w, http.StatusBadRequest, "无效的权限模式，仅支持 read-only / ask / auto")
+		if req.MaxReplies < 0 {
+			writeError(w, http.StatusBadRequest, "最多回复次数不能小于 0（0 表示不限）")
 			return
 		}
 		devName := sessionDeviceDisplayName(s.pairing, sess.SessionID, deviceID)
@@ -567,6 +561,7 @@ func (s *Server) HandleRoomAgents(w http.ResponseWriter, r *http.Request) {
 			Model:          strings.TrimSpace(req.Model),
 			RepoName:       strings.TrimSpace(req.RepoName),
 			ApprovalMode:   approvalMode,
+			MaxReplies:     req.MaxReplies,
 			CreatedAt:      now,
 			UpdatedAt:      now,
 		}
@@ -578,13 +573,21 @@ func (s *Server) HandleRoomAgents(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		engineDesc := agent.Engine
+		if agent.Model != "" {
+			engineDesc += " · " + agent.Model
+		}
+		limitNote := ""
+		if agent.MaxReplies > 0 {
+			limitNote = fmt.Sprintf(" · 限回复 %d 次", agent.MaxReplies)
+		}
 		_ = s.broker.sqlite.insertRoomMessage(proto.RoomMessage{
 			ID:         randomRoomToken("rmsg-", 8),
 			RoomID:     roomID,
 			Kind:       "system",
 			SenderType: "system",
 			SenderName: "系统",
-			Content:    fmt.Sprintf("%s 将 @%s（%s · 权限 %s）接入了群聊。", member.DisplayName, agent.MentionName, agent.Engine, agent.ApprovalMode),
+			Content:    fmt.Sprintf("%s 将 @%s（%s · 安全只读%s）接入了群聊。", member.DisplayName, agent.MentionName, engineDesc, limitNote),
 			CreatedAt:  now,
 			UpdatedAt:  now,
 		})
@@ -626,19 +629,22 @@ func (s *Server) HandleRoomAgents(w http.ResponseWriter, r *http.Request) {
 		if req.Engine != "" {
 			existing.Engine = proto.NormalizeEngine(req.Engine)
 		}
-		if req.Model != "" {
-			existing.Model = strings.TrimSpace(req.Model)
+		if req.Model != nil {
+			existing.Model = strings.TrimSpace(*req.Model)
 		}
 		if req.RepoName != nil {
 			existing.RepoName = strings.TrimSpace(*req.RepoName)
 		}
-		if req.ApprovalMode != "" {
-			mode := normalizeRoomApprovalMode(req.ApprovalMode)
-			if mode == "" {
-				writeError(w, http.StatusBadRequest, "无效的权限模式")
+		existing.ApprovalMode = normalizeRoomApprovalMode(req.ApprovalMode)
+		if req.MaxReplies != nil {
+			if *req.MaxReplies < 0 {
+				writeError(w, http.StatusBadRequest, "最多回复次数不能小于 0（0 表示不限）")
 				return
 			}
-			existing.ApprovalMode = mode
+			existing.MaxReplies = *req.MaxReplies
+		}
+		if req.ResetReplyCount {
+			existing.ReplyCount = 0
 		}
 		existing.UpdatedAt = time.Now()
 		if err := s.broker.sqlite.updateRoomAgent(*existing); err != nil {
@@ -782,7 +788,16 @@ func buildRoomAgentPrompt(room proto.Room, target proto.RoomAgent, senderName st
 	var transcript strings.Builder
 	totalRunes := 0
 	for _, m := range recent {
-		line := fmt.Sprintf("[%s]: %s\n", m.SenderName, strings.TrimSpace(m.Content))
+		text := strings.TrimSpace(m.Content)
+		if len(m.Attachments) > 0 {
+			attNote := fmt.Sprintf("（附带 %d 张图片/附件）", len(m.Attachments))
+			if text == "" {
+				text = attNote
+			} else {
+				text += " " + attNote
+			}
+		}
+		line := fmt.Sprintf("[%s]: %s\n", m.SenderName, text)
 		rLen := len([]rune(line))
 		if totalRunes+rLen > 12000 && transcript.Len() > 0 {
 			break
@@ -796,8 +811,13 @@ func buildRoomAgentPrompt(room proto.Room, target proto.RoomAgent, senderName st
 		scopeNote = fmt.Sprintf("关联本地代码仓库 `%s`。", target.RepoName)
 	}
 
+	questionText := strings.TrimSpace(triggerMsg.Content)
+	if questionText == "" && len(triggerMsg.Attachments) > 0 {
+		questionText = fmt.Sprintf("请查看附带的 %d 张图片/附件并给出分析回复。", len(triggerMsg.Attachments))
+	}
+
 	return fmt.Sprintf(`你正在参与 Airhelm 团队群聊「%s」，你作为成员 %s 设备上的协作 Agent（群内点名 ID: @%s）。
-当前你的群聊权限等级为 %s，%s
+当前处于群聊「安全只读模式」（可读代码文件，可执行 git show/diff/log、grep 等只读检查命令；严禁修改/写入任何文件或切换分支），%s
 
 以下是你自上次发言以来群聊中新增的对话记录：
 ---
@@ -810,12 +830,11 @@ func buildRoomAgentPrompt(room proto.Room, target proto.RoomAgent, senderName st
 		room.Name,
 		target.OwnerName,
 		target.MentionName,
-		target.ApprovalMode,
 		scopeNote,
 		transcript.String(),
 		senderName,
 		target.MentionName,
-		strings.TrimSpace(triggerMsg.Content),
+		questionText,
 	)
 }
 
@@ -853,9 +872,21 @@ func (s *Server) HandleRoomMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	content := strings.TrimSpace(req.Content)
-	if content == "" {
-		writeError(w, http.StatusBadRequest, "消息内容不能为空")
+	s.broker.mu.RLock()
+	attachments := s.enrichAttachmentDownloadURLsLocked(r.Context(), sess, req.Attachments)
+	s.broker.mu.RUnlock()
+	if content == "" && len(attachments) == 0 {
+		writeError(w, http.StatusBadRequest, "消息内容或图片不能为空")
 		return
+	}
+	if len(attachments) > 0 {
+		assetKeys := make([]string, 0, len(attachments))
+		for _, att := range attachments {
+			if att.Key != "" {
+				assetKeys = append(assetKeys, att.Key)
+			}
+		}
+		_ = s.broker.sqlite.registerRoomAssets(roomID, assetKeys)
 	}
 
 	agents, err := s.broker.sqlite.listRoomAgents(roomID)
@@ -879,6 +910,7 @@ func (s *Server) HandleRoomMessages(w http.ResponseWriter, r *http.Request) {
 		SenderName:      member.DisplayName,
 		MentionAgentIDs: mentionIDs,
 		Content:         content,
+		Attachments:     attachments,
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
@@ -913,6 +945,27 @@ func (s *Server) HandleRoomMessages(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
+		allowed, curCount, maxLim, reserveErr := s.broker.sqlite.tryReserveRoomAgentReply(roomID, tg.ID, userMsg.ID)
+		if reserveErr == nil && !allowed {
+			_ = s.broker.sqlite.insertRoomMessage(proto.RoomMessage{
+				ID:               randomRoomToken("rmsg-", 8),
+				RoomID:           roomID,
+				Kind:             "agent_reply",
+				SenderType:       "agent",
+				SenderAgentID:    tg.ID,
+				SenderName:       "@" + tg.MentionName,
+				SenderEngine:     tg.Engine,
+				ReplyToMessageID: userMsg.ID,
+				TargetAgentID:    tg.ID,
+				Status:           "failed",
+				Content:          "",
+				Error:            fmt.Sprintf("已达到主人设置的最多回复上限（%d/%d 次），请联系 @%s 主人调高上限或重置次数", curCount, maxLim, tg.MentionName),
+				CreatedAt:        replyTime,
+				UpdatedAt:        replyTime,
+			})
+			continue
+		}
+
 		replyMsg := proto.RoomMessage{
 			ID:               randomRoomToken("rmsg-", 8),
 			RoomID:           roomID,
@@ -938,7 +991,6 @@ func (s *Server) HandleRoomMessages(w http.ResponseWriter, r *http.Request) {
 		if localTaskID != "" && s.broker.isTaskDeletedLocked(tg.DeviceID, &proto.Task{ID: localTaskID}) {
 			localTaskID = ""
 		}
-		_ = s.broker.sqlite.updateRoomAgentDispatchState(roomID, tg.ID, userMsg.ID, "")
 
 		// 注意：repo 与 approvalMode 必须强制取自设备主人在 RoomAgent 中的配置，严禁由提问者覆盖
 		cmd := &proto.ActionCommand{
@@ -960,6 +1012,7 @@ func (s *Server) HandleRoomMessages(w http.ResponseWriter, r *http.Request) {
 				"repo":           tg.RepoName,
 				"approvalMode":   normalizeRoomApprovalMode(tg.ApprovalMode),
 				"localTaskId":    localTaskID,
+				"attachments":    attachments,
 			},
 		}
 		s.broker.pendingActions[tg.DeviceID] = append(s.broker.pendingActions[tg.DeviceID], cmd)
@@ -980,6 +1033,64 @@ func (s *Server) HandleRoomMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeSuccess(w, snap)
+}
+
+type assetKeyDeleter interface {
+	DeleteAssetKey(ctx context.Context, key string) error
+}
+
+func (s *Server) deleteAssetTargetsAsync(taskIDs, assetKeys []string) {
+	if s == nil || s.cfg.AssetStore == nil || !s.cfg.AssetStore.IsAvailable() {
+		return
+	}
+	if len(taskIDs) == 0 && len(assetKeys) == 0 {
+		return
+	}
+	safego.Go(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		for _, tid := range taskIDs {
+			if tid != "" {
+				_ = s.cfg.AssetStore.DeleteTaskAssets(ctx, tid)
+			}
+		}
+		if kd, ok := s.cfg.AssetStore.(assetKeyDeleter); ok {
+			for _, k := range assetKeys {
+				if k != "" {
+					_ = kd.DeleteAssetKey(ctx, k)
+				}
+			}
+		}
+	})
+}
+
+func (s *Server) cleanupRoomLeaveResult(roomID string, dissolved bool, assetKeys []string) {
+	if s == nil || s.broker == nil {
+		return
+	}
+	if dissolved {
+		s.broker.RevokeRoomSubscriptions(roomID)
+		s.broker.DeleteAssetKeys(assetKeys)
+		s.deleteAssetTargetsAsync([]string{"room_" + roomID}, assetKeys)
+		return
+	}
+	s.broker.NotifyRoomEvent(roomID, "member_left")
+}
+
+func (s *Server) leaveAllRoomsForSession(sessionID string) {
+	if s == nil || s.broker == nil || s.broker.sqlite == nil || sessionID == "" {
+		return
+	}
+	roomIDs, err := s.broker.sqlite.listSessionRoomIDs(sessionID)
+	if err != nil {
+		return
+	}
+	for _, rid := range roomIDs {
+		dissolved, assetKeys, lErr := s.broker.sqlite.leaveOrDeleteRoom(rid, sessionID)
+		if lErr == nil {
+			s.cleanupRoomLeaveResult(rid, dissolved, assetKeys)
+		}
+	}
 }
 
 func (s *Server) HandleRoomLeave(w http.ResponseWriter, r *http.Request) {
@@ -1016,12 +1127,13 @@ func (s *Server) HandleRoomLeave(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:  now,
 		UpdatedAt:  now,
 	})
-	if err := s.broker.sqlite.leaveOrDeleteRoom(roomID, sess.SessionID); err != nil {
+	dissolved, assetKeys, err := s.broker.sqlite.leaveOrDeleteRoom(roomID, sess.SessionID)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.broker.NotifyRoomEvent(roomID, "member_left")
-	writeSuccess(w, map[string]any{"left": true})
+	s.cleanupRoomLeaveResult(roomID, dissolved, assetKeys)
+	writeSuccess(w, map[string]any{"left": true, "dissolved": dissolved})
 }
 
 // HandleRoomCallback 接收设备端完成（或等待审批/失败）后的最终结果回调，仅写入群聊最终结论

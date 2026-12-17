@@ -315,7 +315,15 @@ func (s *streamTranscript) consume(line string, now time.Time) {
 		return
 	}
 	if value(e, "event") == "result" {
-		s.result(value(object(e["result"]), "response"), now)
+		res := object(e["result"])
+		resp := value(res, "response")
+		if resp != "" {
+			s.result(resp, now)
+		} else if denied, ok := res["denied_actions"].([]any); ok && len(denied) > 0 && strings.TrimSpace(s.content()) == "" {
+			s.err = "Antigravity headless 模式工具权限被拒绝，未产出分析结果"
+		} else if errText := value(res, "error"); errText != "" && strings.TrimSpace(s.content()) == "" {
+			s.err = bounded(errText)
+		}
 		return
 	}
 	typ := value(e, "type")

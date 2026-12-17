@@ -116,3 +116,18 @@ func TestStreamTranscript_Consume_IgnoresRawProtocolControlJSON(t *testing.T) {
 		t.Fatalf("常规日志应该正常记录进入 parts")
 	}
 }
+
+func TestStreamTranscriptMarksEmptyDeniedResultAsError(t *testing.T) {
+	s := &streamTranscript{
+		message: model.ChatMessage{
+			ID:   "msg-test-denied",
+			Role: "assistant",
+		},
+		indexes: make(map[string]int),
+	}
+	now := time.Now()
+	s.consume(`{"event":"result","result":{"status":"SUCCESS","response":"","denied_actions":[{"action":"command","display_name":"Bash"}]}}`, now)
+	if s.err == "" {
+		t.Fatal("expected stream error when antigravity result has denied_actions and empty response")
+	}
+}

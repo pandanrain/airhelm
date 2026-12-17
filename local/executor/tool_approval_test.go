@@ -124,7 +124,7 @@ func TestRequestAndResolveToolApproval(t *testing.T) {
 
 func TestPrepareHookSettingsFile(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	path, cleanup, err := PrepareHookSettingsFile("TASK-HOOK-1", "antigravity")
+	path, cleanup, err := PrepareHookSettingsFile("TASK-HOOK-1", "claude")
 	if err != nil {
 		t.Fatalf("PrepareHookSettingsFile failed: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestPrepareHookSettingsFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to read generated settings file: %v", err)
 	}
-	if !strings.Contains(string(raw), "PreToolUse") || !strings.Contains(string(raw), "_tool-approve --engine antigravity") {
+	if !strings.Contains(string(raw), "PreToolUse") || !strings.Contains(string(raw), "_tool-approve --engine claude") {
 		t.Fatalf("unexpected hook settings content: %s", string(raw))
 	}
 	cleanup()

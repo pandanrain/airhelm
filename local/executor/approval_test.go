@@ -66,7 +66,7 @@ func TestNeedsApprovalGate_Lifecycle(t *testing.T) {
 
 func TestNeedsApprovalGate_BypassedForRuntimeToolApprovalEngines(t *testing.T) {
 	cfg := &config.AgentConfig{ApprovalMode: "ask"}
-	for _, engine := range []string{"claude", "codex", "antigravity"} {
+	for _, engine := range []string{"claude", "codex"} {
 		task := &model.Task{
 			ID:             "TASK-RT-" + engine,
 			Engine:         engine,
@@ -77,5 +77,16 @@ func TestNeedsApprovalGate_BypassedForRuntimeToolApprovalEngines(t *testing.T) {
 		if gated, req := NeedsApprovalGate(task, cfg, false); gated || req != nil {
 			t.Fatalf("engine %q should bypass pre-turn gate and rely on runtime tool approval, got gated=%v req=%+v", engine, gated, req)
 		}
+	}
+
+	agyTask := &model.Task{
+		ID:             "TASK-PRE-agy",
+		Engine:         "antigravity",
+		RepoName:       "backend-api",
+		CurrentVersion: 1,
+		CurrentPrompt:  "Edit files and run tests",
+	}
+	if gated, req := NeedsApprovalGate(agyTask, cfg, false); !gated || req == nil {
+		t.Fatalf("antigravity ask mode should use pre-turn approval gate, got gated=%v req=%+v", gated, req)
 	}
 }

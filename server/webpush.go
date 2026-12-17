@@ -22,7 +22,6 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -83,27 +82,34 @@ type vapidKeyPair struct {
 }
 
 type webPushManager struct {
-	mu         sync.RWMutex
-	db         *sql.DB
-	privKey    *ecdsa.PrivateKey
-	pubKeyRaw  []byte
-	pubKeyB64  string
-	subject    string
-	httpClient *http.Client
+	mu               sync.RWMutex
+	db               *sql.DB
+	privKey          *ecdsa.PrivateKey
+	pubKeyRaw        []byte
+	pubKeyB64        string
+	subject          string
+	hasCustomSubject bool
+	httpClient       *http.Client
 	// fallback in-memory map if sqlite is unavailable
 	memSubs map[string]webPushSubscription
 }
 
-func newWebPushManager(sqliteStore *brokerSQLiteStore) *webPushManager {
+func newWebPushManager(sqliteStore *brokerSQLiteStore, vapidSubject ...string) *webPushManager {
 	var db *sql.DB
 	if sqliteStore != nil {
 		db = sqliteStore.db
 	}
+	configured := ""
+	if len(vapidSubject) > 0 {
+		configured = vapidSubject[0]
+	}
+	subject, custom := resolveVAPIDSubject(configured)
 	m := &webPushManager{
-		db:         db,
-		subject:    resolveVAPIDSubject(),
-		httpClient: &http.Client{Timeout: webPushHTTPTimeout},
-		memSubs:    make(map[string]webPushSubscription),
+		db:               db,
+		subject:          subject,
+		hasCustomSubject: custom,
+		httpClient:       &http.Client{Timeout: webPushHTTPTimeout},
+		memSubs:          make(map[string]webPushSubscription),
 	}
 	if err := m.loadOrCreateVAPIDKeys(); err != nil {
 		log.Printf("[WebPush] 初始化 VAPID 密钥失败: %v", err)
@@ -111,13 +117,13 @@ func newWebPushManager(sqliteStore *brokerSQLiteStore) *webPushManager {
 	return m
 }
 
-func resolveVAPIDSubject() string {
-	if s := strings.TrimSpace(os.Getenv("AIRHELM_VAPID_SUBJECT")); s != "" {
+func resolveVAPIDSubject(configured string) (string, bool) {
+	if s := strings.TrimSpace(configured); s != "" {
 		if strings.HasPrefix(s, "mailto:") || strings.HasPrefix(s, "https://") {
-			return s
+			return s, true
 		}
 	}
-	return defaultVAPIDSubject
+	return defaultVAPIDSubject, false
 }
 
 func (m *webPushManager) loadOrCreateVAPIDKeys() error {
@@ -132,10 +138,10 @@ func (m *webPushManager) loadOrCreateVAPIDKeys() error {
 					m.pubKeyRaw = pub
 					m.pubKeyB64 = base64.RawURLEncoding.EncodeToString(pub)
 					if isUsableVAPIDSubject(kp.Subject) {
-						if strings.TrimSpace(os.Getenv("AIRHELM_VAPID_SUBJECT")) == "" {
+						if !m.hasCustomSubject {
 							m.subject = kp.Subject
 						}
-					} else if strings.TrimSpace(os.Getenv("AIRHELM_VAPID_SUBJECT")) == "" {
+					} else if !m.hasCustomSubject {
 						kp.Subject = m.subject
 						if encoded, mErr := json.Marshal(kp); mErr == nil {
 							_, _ = m.db.Exec(`UPDATE webpush_meta SET value = ?, updated_at = ? WHERE key = 'vapid_keys'`, string(encoded), time.Now().Unix())
