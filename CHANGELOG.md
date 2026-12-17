@@ -4,6 +4,14 @@ All notable changes to **Airhelm** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.7] - 2026-12-17
+
+### Fixed
+- **Web Push Compatibility & Auto-Subscription**: Replaced `@localhost` default VAPID subject with a valid domain (`mailto:push@airhelm.dev`) with automatic migration for existing SQLite metadata (fixing Apple APNs `403 BadJwtToken` rejections), waited for an active Service Worker before calling `pushManager.subscribe()`, added a navbar alert toggle/status bell and iOS Add-to-Home-Screen guidance, and ensured Web Push sync runs on home/detail entry points.
+- **Native Session Discovery & Continuation Sync**: Preserved `NativeSessionID` mapping and metadata when resuming native Antigravity/Claude/Codex sessions, stabilized Hub `ProjectID` resolution, and avoided redundant per-turn reverse-sync writes.
+- **Detail Hydration, Diff & Status UX**: Reduced detail-load latency and heartbeat SQLite contention via action wakeup streams and disk/memory snapshots, fixed status flicker during continuous follow-up sends (`applyOutgoingStatusGuard` + `DetailHeader` busy state), and wired `Files` menu tab selection in `TaskDiffModal`.
+- **Doctor, Remote Update & Idle Process Hygiene**: Parallelized `airhelm doctor` probes with cached/prefetched drawer rendering, fixed remote device update verification and status polling (`airhelm update`), and avoided spawning ephemeral `codex app-server` processes every 15 minutes when `~/.codex/models_cache.json` is available.
+
 ## [1.1.6] - 2026-12-16
 
 ### Added
