@@ -1136,6 +1136,59 @@ func (s *Server) HandleRoomLeave(w http.ResponseWriter, r *http.Request) {
 	writeSuccess(w, map[string]any{"left": true, "dissolved": dissolved})
 }
 
+// HandleRoomDissolve 解散整个群聊并清理关联消息、Agent、资产文件与订阅（仅群主或系统管理员可调用）
+func (s *Server) HandleRoomDissolve(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost && r.Method != http.MethodDelete {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	sess, ok := s.requireSession(w, r)
+	if !ok {
+		return
+	}
+	if s.broker == nil || s.broker.sqlite == nil {
+		writeError(w, http.StatusServiceUnavailable, "SQLite 存储未就绪")
+		return
+	}
+	roomID := strings.TrimSpace(r.URL.Query().Get("roomId"))
+	if roomID == "" {
+		roomID = strings.TrimSpace(r.URL.Query().Get("id"))
+	}
+	if roomID == "" {
+		writeError(w, http.StatusBadRequest, "缺少 roomId")
+		return
+	}
+	room, err := s.broker.sqlite.getRoomByID(roomID)
+	if err != nil || room == nil {
+		if errors.Is(err, errRoomNotFound) || room == nil {
+			writeError(w, http.StatusNotFound, "群聊不存在")
+		} else {
+			writeError(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+
+	isAdmin := s.pairing != nil && s.pairing.IsAdminSession(sess.SessionID)
+	member, _ := s.broker.sqlite.getRoomMember(roomID, sess.SessionID)
+	isOwner := room.CreatedBySessionID == sess.SessionID || (member != nil && member.Role == "owner")
+	if !isOwner && !isAdmin {
+		writeError(w, http.StatusForbidden, "仅群主或管理员可解散群聊")
+		return
+	}
+
+	assetKeys, err := s.broker.sqlite.deleteRoomByID(roomID)
+	if err != nil {
+		if errors.Is(err, errRoomNotFound) {
+			writeError(w, http.StatusNotFound, "群聊不存在")
+		} else {
+			writeError(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	s.cleanupRoomLeaveResult(roomID, true, assetKeys)
+	writeSuccess(w, map[string]any{"dissolved": true})
+}
+
 // HandleRoomCallback 接收设备端完成（或等待审批/失败）后的最终结果回调，仅写入群聊最终结论
 func (s *Server) HandleRoomCallback(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {

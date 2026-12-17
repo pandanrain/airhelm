@@ -400,7 +400,37 @@
 
             <div class="rc-sheet-footer">
               <span class="rc-collab-foot">共 {{ snapshot.members.length }} 位成员 · {{ snapshot.agents.length }} 个 Agent</span>
-              <button type="button" class="rc-leave-btn" @click="handleLeaveRoom">退出群聊</button>
+              <div class="rc-sheet-footer-actions">
+                <template v-if="canDissolveRoom && confirmDissolve">
+                  <button
+                    type="button"
+                    class="rc-dissolve-confirm-btn"
+                    :disabled="dissolving"
+                    @click="handleDissolveRoom"
+                  >
+                    {{ dissolving ? '解散中...' : '确认解散' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="rc-dissolve-cancel-btn"
+                    :disabled="dissolving"
+                    @click="confirmDissolve = false"
+                  >
+                    取消
+                  </button>
+                </template>
+                <template v-else>
+                  <button
+                    v-if="canDissolveRoom"
+                    type="button"
+                    class="rc-dissolve-btn"
+                    @click="confirmDissolve = true"
+                  >
+                    解散群聊
+                  </button>
+                  <button type="button" class="rc-leave-btn" @click="handleLeaveRoom">退出群聊</button>
+                </template>
+              </div>
             </div>
           </div>
         </section>
@@ -416,6 +446,7 @@ import { useAgentAuthStore } from '@agent/stores/agentAuth'
 import { getAgentEngines, getAgentTasks, uploadAgentAsset, type EngineInfo } from '@agent/api/agent'
 import {
   bindRoomAgent,
+  dissolveRoom,
   getRoomDetail,
   leaveRoom,
   removeRoomAgent,
@@ -456,6 +487,9 @@ const draft = ref('')
 const sending = ref(false)
 const showManageDrawer = ref(false)
 const binding = ref(false)
+const confirmDissolve = ref(false)
+const dissolving = ref(false)
+const canDissolveRoom = computed(() => snapshot.value?.myRole === 'owner' || agentAuth.isAdmin)
 
 const messagesScrollRef = ref<HTMLElement | null>(null)
 const composerRef = ref<HTMLTextAreaElement | null>(null)
@@ -908,12 +942,36 @@ async function handleLeaveRoom() {
   if (!roomId.value) return
   try {
     await leaveRoom(roomId.value)
+    closeSSE()
     toast.success('已退出群聊')
     router.push('/rooms')
   } catch (e: any) {
     toast.error(e?.message || '退出失败')
   }
 }
+
+async function handleDissolveRoom() {
+  if (!roomId.value || !canDissolveRoom.value || dissolving.value) return
+  dissolving.value = true
+  try {
+    await dissolveRoom(roomId.value)
+    closeSSE()
+    confirmDissolve.value = false
+    showManageDrawer.value = false
+    toast.success('群聊已解散')
+    router.push('/rooms')
+  } catch (e: any) {
+    toast.error(e?.message || '解散失败')
+  } finally {
+    dissolving.value = false
+  }
+}
+
+watch(showManageDrawer, (open) => {
+  if (!open) {
+    confirmDissolve.value = false
+  }
+})
 
 async function onPaired() {
   await agentAuth.ensureSession(true)
@@ -1893,14 +1951,54 @@ onUnmounted(() => {
   color: var(--agent-text-muted, #6b7280);
 }
 
-.rc-leave-btn {
-  border: 1px solid var(--agent-red-border, #fca5a5);
-  background: transparent;
-  color: var(--agent-red-text, #dc2626);
+.rc-sheet-footer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rc-leave-btn,
+.rc-dissolve-btn,
+.rc-dissolve-confirm-btn,
+.rc-dissolve-cancel-btn {
   border-radius: 999px;
   padding: 6px 14px;
   font-size: 12.5px;
   cursor: pointer;
+}
+
+.rc-leave-btn {
+  border: 1px solid var(--agent-red-border, #fca5a5);
+  background: transparent;
+  color: var(--agent-red-text, #dc2626);
+}
+
+.rc-dissolve-btn {
+  border: 1px solid var(--agent-red-border, #fca5a5);
+  background: rgba(220, 38, 38, 0.08);
+  color: var(--agent-red-text, #dc2626);
+  font-weight: 500;
+}
+
+.rc-dissolve-confirm-btn {
+  border: 1px solid #dc2626;
+  background: #dc2626;
+  color: #ffffff;
+  font-weight: 500;
+}
+
+.rc-dissolve-cancel-btn {
+  border: 1px solid var(--agent-border, #e5e7eb);
+  background: transparent;
+  color: var(--agent-text-muted, #6b7280);
+}
+
+.rc-dissolve-btn:disabled,
+.rc-dissolve-confirm-btn:disabled,
+.rc-dissolve-cancel-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .rc-sheet-enter-active,

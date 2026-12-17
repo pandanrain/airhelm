@@ -443,6 +443,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/agent/rooms/agents", s.HandleRoomAgents)
 	mux.HandleFunc("/api/agent/rooms/messages", s.HandleRoomMessages)
 	mux.HandleFunc("/api/agent/rooms/leave", s.HandleRoomLeave)
+	mux.HandleFunc("/api/agent/rooms/dissolve", s.HandleRoomDissolve)
 	mux.HandleFunc("/api/agent/rooms/callback", s.HandleRoomCallback)
 
 	mux.HandleFunc("/api/agent/admin/enroll-tokens", s.HandleAdminEnrollTokens)

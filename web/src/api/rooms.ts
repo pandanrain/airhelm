@@ -142,5 +142,8 @@ export const sendRoomMessage = (
 ): Promise<RoomSnapshot> =>
   agentApi.post('/agent/rooms/messages', { content, targetAgentIds, attachments }, { params: { roomId } })
 
-export const leaveRoom = (roomId: string): Promise<{ left: boolean }> =>
+export const leaveRoom = (roomId: string): Promise<{ left: boolean; dissolved?: boolean }> =>
   agentApi.post('/agent/rooms/leave', undefined, { params: { roomId } })
+
+export const dissolveRoom = (roomId: string): Promise<{ dissolved: boolean }> =>
+  agentApi.post('/agent/rooms/dissolve', undefined, { params: { roomId } })

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -763,5 +764,137 @@ func TestCascadingCleanupOnRoomDissolveSessionLogoutAndDeviceRevoke(t *testing.T
 	}
 	if ags, _ := srv.broker.sqlite.listRoomAgents(teamRoomID); len(ags) != 0 {
 		t.Fatalf("expected devB room agents deleted, got %+v", ags)
+	}
+}
+
+func TestDissolveRoomOwnerAndAdminPermissions(t *testing.T) {
+	dataDir := t.TempDir()
+	const devOwner = "dissolve-dev-owner"
+	const secretOwner = "secret-dissolve-owner-0123456789"
+	const devMember = "dissolve-dev-member"
+	const secretMember = "secret-dissolve-member-0123456789"
+	const devAdmin = "dissolve-dev-admin"
+	const secretAdmin = "secret-dissolve-admin-0123456789"
+
+	assetStore := NewLocalAssetStore(filepath.Join(dataDir, "agent_assets"))
+	srv := New(Config{
+		DataDir:        dataDir,
+		BinDir:         t.TempDir(),
+		AssetStore:     assetStore,
+		EnrollMode:     "open",
+		AdminDeviceIDs: []string{devAdmin},
+	})
+	mux := http.NewServeMux()
+	srv.RegisterRoutes(mux)
+
+	tokenOwner := pairTestDeviceAndSession(t, mux, devOwner, "Owner-Mac", secretOwner, "群主")
+	tokenMember := pairTestDeviceAndSession(t, mux, devMember, "Member-Mac", secretMember, "普通成员")
+	tokenAdmin := pairTestDeviceAndSession(t, mux, devAdmin, "Admin-Mac", secretAdmin, "管理员")
+
+	// 1. Create room by Owner and join by Member
+	createBody, _ := json.Marshal(proto.CreateRoomRequest{Name: "dissolve-test-1", DisplayName: "群主"})
+	createReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms", bytes.NewReader(createBody))
+	createReq.Header.Set("Authorization", "Bearer "+tokenOwner)
+	createRec := httptest.NewRecorder()
+	mux.ServeHTTP(createRec, createReq)
+	var snapResp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(createRec.Body.Bytes(), &snapResp)
+	room1ID := snapResp.Data.Room.ID
+
+	joinBody, _ := json.Marshal(proto.JoinRoomRequest{InviteCode: snapResp.Data.Room.InviteCode, DisplayName: "成员B"})
+	joinReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/join", bytes.NewReader(joinBody))
+	joinReq.Header.Set("Authorization", "Bearer "+tokenMember)
+	mux.ServeHTTP(httptest.NewRecorder(), joinReq)
+
+	// Upload asset in room1
+	upBuf := &bytes.Buffer{}
+	mw := multipart.NewWriter(upBuf)
+	mw.WriteField("taskId", "room_"+room1ID)
+	part, _ := mw.CreateFormFile("file", "note.png")
+	_, _ = part.Write([]byte("png-1"))
+	_ = mw.Close()
+	upReq := httptest.NewRequest(http.MethodPost, "/api/agent/assets/upload", upBuf)
+	upReq.Header.Set("Authorization", "Bearer "+tokenOwner)
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upRec := httptest.NewRecorder()
+	mux.ServeHTTP(upRec, upReq)
+	var upResp struct {
+		Data struct {
+			Key string `json:"key"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(upRec.Body.Bytes(), &upResp)
+	room1AssetPath := filepath.Join(assetStore.RootDir, filepath.FromSlash(upResp.Data.Key))
+
+	sendBody, _ := json.Marshal(proto.SendRoomMessageRequest{
+		Content:     "图片",
+		Attachments: []proto.TaskAttachment{{Name: "note.png", Key: upResp.Data.Key}},
+	})
+	sendReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/messages?roomId="+room1ID, bytes.NewReader(sendBody))
+	sendReq.Header.Set("Authorization", "Bearer "+tokenOwner)
+	mux.ServeHTTP(httptest.NewRecorder(), sendReq)
+
+	// 2. Non-owner, non-admin member must receive 403 Forbidden
+	forbidReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/dissolve?roomId="+room1ID, nil)
+	forbidReq.Header.Set("Authorization", "Bearer "+tokenMember)
+	forbidRec := httptest.NewRecorder()
+	mux.ServeHTTP(forbidRec, forbidReq)
+	if forbidRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-owner non-admin member, got %d %s", forbidRec.Code, forbidRec.Body.String())
+	}
+
+	// 3. Owner dissolves room1 -> 200 OK and cascades room + asset cleanup
+	_, revokedCh, unsub := srv.broker.SubscribeRoom(room1ID, "any-sess")
+	defer unsub()
+
+	okReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/dissolve?roomId="+room1ID, nil)
+	okReq.Header.Set("Authorization", "Bearer "+tokenOwner)
+	okRec := httptest.NewRecorder()
+	mux.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for owner dissolve, got %d %s", okRec.Code, okRec.Body.String())
+	}
+	select {
+	case <-revokedCh:
+	case <-time.After(time.Second):
+		t.Fatal("expected room SSE revoked on dissolve")
+	}
+	if _, err := srv.broker.sqlite.getRoomByID(room1ID); !errors.Is(err, errRoomNotFound) {
+		t.Fatalf("expected room1 deleted, got err=%v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(room1AssetPath); os.IsNotExist(err) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := os.Stat(room1AssetPath); !os.IsNotExist(err) {
+		t.Fatalf("expected room1 asset deleted after dissolve: %s", room1AssetPath)
+	}
+
+	// 4. Server admin can dissolve a room created by another user
+	create2Body, _ := json.Marshal(proto.CreateRoomRequest{Name: "dissolve-test-2", DisplayName: "普通成员"})
+	create2Req := httptest.NewRequest(http.MethodPost, "/api/agent/rooms", bytes.NewReader(create2Body))
+	create2Req.Header.Set("Authorization", "Bearer "+tokenMember)
+	create2Rec := httptest.NewRecorder()
+	mux.ServeHTTP(create2Rec, create2Req)
+	var snap2Resp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(create2Rec.Body.Bytes(), &snap2Resp)
+	room2ID := snap2Resp.Data.Room.ID
+
+	adminDissolveReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/dissolve?roomId="+room2ID, nil)
+	adminDissolveReq.Header.Set("Authorization", "Bearer "+tokenAdmin)
+	adminDissolveRec := httptest.NewRecorder()
+	mux.ServeHTTP(adminDissolveRec, adminDissolveReq)
+	if adminDissolveRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for server admin dissolve, got %d %s", adminDissolveRec.Code, adminDissolveRec.Body.String())
+	}
+	if _, err := srv.broker.sqlite.getRoomByID(room2ID); !errors.Is(err, errRoomNotFound) {
+		t.Fatalf("expected room2 deleted by admin, got err=%v", err)
 	}
 }

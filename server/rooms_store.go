@@ -576,6 +576,58 @@ func (s *brokerSQLiteStore) listSessionRoomIDs(sessionID string) ([]string, erro
 	return ids, rows.Err()
 }
 
+func deleteRoomRecordsTx(tx *sql.Tx, roomID string) ([]string, error) {
+	var assetKeys []string
+	if rows, qErr := tx.Query(`SELECT asset_key FROM room_assets WHERE room_id = ?`, roomID); qErr == nil {
+		for rows.Next() {
+			var k string
+			if rows.Scan(&k) == nil && k != "" {
+				assetKeys = append(assetKeys, k)
+			}
+		}
+		_ = rows.Close()
+	}
+	for _, q := range []string{
+		`DELETE FROM room_messages WHERE room_id = ?`,
+		`DELETE FROM room_agents WHERE room_id = ?`,
+		`DELETE FROM room_members WHERE room_id = ?`,
+		`DELETE FROM room_assets WHERE room_id = ?`,
+		`DELETE FROM rooms WHERE id = ?`,
+	} {
+		if _, err := tx.Exec(q, roomID); err != nil {
+			return nil, err
+		}
+	}
+	return assetKeys, nil
+}
+
+func (s *brokerSQLiteStore) deleteRoomByID(roomID string) ([]string, error) {
+	if s == nil || s.db == nil {
+		return nil, errors.New("sqlite store unavailable")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var exists int
+	if err := tx.QueryRow(`SELECT 1 FROM rooms WHERE id = ?`, roomID).Scan(&exists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, errRoomNotFound
+		}
+		return nil, err
+	}
+	assetKeys, err := deleteRoomRecordsTx(tx, roomID)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return assetKeys, nil
+}
+
 func (s *brokerSQLiteStore) leaveOrDeleteRoom(roomID, sessionID string) (bool, []string, error) {
 	if s == nil || s.db == nil {
 		return false, nil, errors.New("sqlite store unavailable")
@@ -599,19 +651,9 @@ func (s *brokerSQLiteStore) leaveOrDeleteRoom(roomID, sessionID string) (bool, [
 	dissolved := remaining == 0
 	var assetKeys []string
 	if dissolved {
-		if rows, qErr := tx.Query(`SELECT asset_key FROM room_assets WHERE room_id = ?`, roomID); qErr == nil {
-			for rows.Next() {
-				var k string
-				if rows.Scan(&k) == nil && k != "" {
-					assetKeys = append(assetKeys, k)
-				}
-			}
-			_ = rows.Close()
+		if assetKeys, err = deleteRoomRecordsTx(tx, roomID); err != nil {
+			return false, nil, err
 		}
-		_, _ = tx.Exec(`DELETE FROM room_messages WHERE room_id = ?`, roomID)
-		_, _ = tx.Exec(`DELETE FROM room_agents WHERE room_id = ?`, roomID)
-		_, _ = tx.Exec(`DELETE FROM room_assets WHERE room_id = ?`, roomID)
-		_, _ = tx.Exec(`DELETE FROM rooms WHERE id = ?`, roomID)
 	}
 	if err := tx.Commit(); err != nil {
 		return false, nil, err
