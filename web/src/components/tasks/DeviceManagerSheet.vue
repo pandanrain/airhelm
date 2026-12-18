@@ -129,22 +129,21 @@
             <label>Approval Ceiling</label>
             <div class="grant-ceiling-row">
               <button
+                v-for="opt in approvalCeilingOptions"
+                :key="opt.value"
                 type="button"
-                class="device-manager-action"
-                :class="{ 'is-primary': grantCeiling === 'read-only' }"
+                class="grant-ceiling-pill"
+                :class="[`is-${opt.value}`, { 'is-active': grantCeiling === opt.value }]"
                 :disabled="saving"
-                @click="grantCeiling = 'read-only'"
-              >Read-only</button>
-              <button
-                type="button"
-                class="device-manager-action"
-                :class="{ 'is-primary': grantCeiling === 'ask' }"
-                :disabled="saving"
-                @click="grantCeiling = 'ask'"
-              >Ask (Approve Writes)</button>
+                @click="grantCeiling = opt.value"
+              >
+                <span class="safety-dot" aria-hidden="true"></span>
+                <span class="font-mono">{{ opt.label }}</span>
+              </button>
             </div>
+            <small>{{ approvalCeilingHint }}</small>
             <label for="grant-repos-input">Allowed Repos (comma-separated, empty = all)</label>
-            <input id="grant-repos-input" v-model="grantReposText" placeholder="e.g. gochat, airhelm" :disabled="saving" />
+            <input id="grant-repos-input" v-model="grantReposText" placeholder="e.g. backend, airhelm" :disabled="saving" />
             <div v-if="availableRepos && availableRepos.length > 0" class="grant-chip-row">
               <button
                 v-for="repo in availableRepos"
@@ -222,8 +221,8 @@
             <span class="opt-info">
               <span class="opt-label">
                 {{ deviceDisplayName(device) }}
-                <span v-if="device.grant?.role === 'share'" class="session-share-badge">
-                  {{ device.grant.approvalCeiling === 'ask' ? 'Share · Ask' : 'Share · Read-only' }}
+                <span v-if="device.grant?.role === 'share'" class="session-share-badge" :class="`is-${normalizeCeiling(device.grant.approvalCeiling)}`">
+                  Share · {{ formatCeilingLabel(device.grant.approvalCeiling) }}
                 </span>
               </span>
               <span class="opt-desc">
@@ -308,8 +307,8 @@
               <div class="session-peer-title">
                 <span>{{ sess.label || 'Web Console' }}</span>
                 <span v-if="sess.current" class="session-current-badge">Current</span>
-                <span v-if="firstEditableShareGrant(sess)" class="session-share-badge">
-                  Share · {{ firstEditableShareGrant(sess)?.grant.approvalCeiling === 'ask' ? 'ask' : 'read-only' }}
+                <span v-if="firstEditableShareGrant(sess)" class="session-share-badge" :class="`is-${normalizeCeiling(firstEditableShareGrant(sess)?.grant.approvalCeiling)}`">
+                  Share · {{ formatCeilingLabel(firstEditableShareGrant(sess)?.grant.approvalCeiling) }}
                 </span>
               </div>
               <div class="session-peer-meta font-mono">
@@ -429,7 +428,24 @@ type DeviceEditor =
   | { action: 'editGrant'; session: PairedSessionSummary; deviceId: string }
 const editor = ref<DeviceEditor | { action: 'sync' } | { action: 'enroll' }>()
 const name = ref('')
-const grantCeiling = ref<'read-only' | 'ask'>('read-only')
+const grantCeiling = ref<'read-only' | 'ask' | 'auto'>('read-only')
+const approvalCeilingOptions: Array<{ value: 'read-only' | 'ask' | 'auto'; label: string; hint: string }> = [
+  { value: 'read-only', label: 'Read-only', hint: '仅只读查看与分析，禁止批准执行或写入修改' },
+  { value: 'ask', label: 'Ask', hint: '支持在授权项目内发起修改，写入前需在控制台审批放行' },
+  { value: 'auto', label: 'Auto', hint: '支持在授权项目内自动写入（不弹窗确认；部分 CLI 引擎无 OS 强隔离，请仅授信协作者）' }
+]
+const approvalCeilingHint = computed(() => approvalCeilingOptions.find((o) => o.value === grantCeiling.value)?.hint || '')
+function normalizeCeiling(raw?: string): 'read-only' | 'ask' | 'auto' {
+  if (raw === 'auto') return 'auto'
+  if (raw === 'ask') return 'ask'
+  return 'read-only'
+}
+function formatCeilingLabel(raw?: string): string {
+  const c = normalizeCeiling(raw)
+  if (c === 'auto') return 'Auto'
+  if (c === 'ask') return 'Ask'
+  return 'Read-only'
+}
 const grantReposText = ref('')
 const grantEnginesText = ref('')
 const shareTTLSec = ref(0)
@@ -825,7 +841,7 @@ async function edit(item: DeviceEditor) {
   name.value = item.action === 'rename' ? item.device.name || '' : ''
   if (item.action === 'editGrant') {
     const g = item.session.grants?.[item.deviceId]
-    grantCeiling.value = g?.approvalCeiling === 'ask' ? 'ask' : 'read-only'
+    grantCeiling.value = normalizeCeiling(g?.approvalCeiling)
     grantReposText.value = (g?.allowedRepos || []).join(', ')
     grantEnginesText.value = (g?.allowedEngines || []).join(', ')
     currentGrantExpiresAt.value = g?.expiresAt || 0

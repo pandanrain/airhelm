@@ -162,7 +162,6 @@ func (c *IPCClient) CreateCustomTask(description, repo, agent string, interactiv
 	return res.Task, nil
 }
 
-
 func (c *IPCClient) PauseTask(taskID string) error {
 	body, _ := json.Marshal(map[string]any{"taskId": taskID})
 	resp, err := c.client.Post("http://unix/api/ipc/tasks/pause", "application/json", bytes.NewReader(body))

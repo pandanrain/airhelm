@@ -124,6 +124,7 @@ export const useAgentAuthStore = defineStore('agentAuth', () => {
   function deviceApprovalCeiling(deviceId?: string): 'auto' | 'ask' | 'read-only' {
     const g = deviceGrant(deviceId)
     if (!g || g.role !== 'share') return 'auto'
+    if (g.approvalCeiling === 'auto') return 'auto'
     return g.approvalCeiling === 'ask' ? 'ask' : 'read-only'
   }
 

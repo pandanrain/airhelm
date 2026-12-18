@@ -4,15 +4,17 @@
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 1.0.x   | :white_check_mark: |
-| < 1.0   | :x:                |
+| 1.3.x   | :white_check_mark: |
+| 1.2.x   | :white_check_mark: |
+| < 1.2   | :x:                |
 
 ## Security Architecture Overview
 
 Airhelm operates as a self-hosted control plane for local coding agents:
 
-- **Device Pairing & Authentication**: Daemon instances authenticate to the relay using a Trust-On-First-Use (TOFU) device credential (or optional `AGENT_BOOTSTRAP_SECRET`), while browser/mobile clients pair via short-lived QR codes or 8-character pairing codes stored with HTTP-only session cookies.
-- **Approval Gate (`ask` / `read-only` / `auto`)**: When `approval_mode: ask` is active (recommended for mobile steering), prompts detected as file-writing or git-mutating pause in `WAITING_APPROVAL` until explicitly approved or downgraded to `read-only` from the console.
+- **Device Pairing, Invite Enrollment & Scoped Sharing**: Daemon instances authenticate to the relay using a Trust-On-First-Use (TOFU) device credential (optionally gated by `enroll_mode: "invite"` one-time tokens or `bootstrap_secret` / `AGENT_BOOTSTRAP_SECRET`). Browser/mobile clients pair via short-lived QR or 8-character pairing codes (`HttpOnly` session cookies), and owners can issue scoped, revocable share grants (`airhelm pair --share`) restricted by repo, engine, and approval ceiling.
+- **Approval Gate (`ask` / `read-only` / `auto`)**: When `approval_mode: ask` is active (recommended for mobile steering), mutating tool calls and write prompts pause in `WAITING_APPROVAL` until explicitly approved or downgraded to `read-only` from the console; runtime tool approval fails closed on missing task context.
+- **Release Integrity & Sandboxing**: Release installers (`scripts/install.sh` and `airhelm update`) verify SHA-256 archive checksums against `checksums.txt`, and plugin UIs run inside an opaque-origin `sandbox="allow-scripts"` iframe with strict CSP and `/api/agent/assets/view`-scoped asset bridging.
 - **Git Worktree Isolation**: Each task executes inside an isolated Git worktree rather than mutating your primary checkout.
 - **TLS Verification**: Relay connections verify TLS certificates against system roots by default. Use `remote_control.tls_ca_file` (or explicit `insecure_skip_verify: true`) only for self-signed private relays.
 

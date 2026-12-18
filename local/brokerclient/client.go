@@ -30,12 +30,12 @@ import (
 	"github.com/pandanrain/airhelm/local/discovery"
 	"github.com/pandanrain/airhelm/local/doctor"
 	"github.com/pandanrain/airhelm/local/executor"
-	"github.com/pandanrain/airhelm/local/paths"
 	"github.com/pandanrain/airhelm/local/hubclient"
 	"github.com/pandanrain/airhelm/local/ingress"
-	"github.com/pandanrain/airhelm/local/plugins"
 	"github.com/pandanrain/airhelm/local/model"
 	"github.com/pandanrain/airhelm/local/orch"
+	"github.com/pandanrain/airhelm/local/paths"
+	"github.com/pandanrain/airhelm/local/plugins"
 	"github.com/pandanrain/airhelm/local/safego"
 	"github.com/pandanrain/airhelm/local/store"
 	"github.com/pandanrain/airhelm/local/worktree"
@@ -172,10 +172,6 @@ type BrokerClient struct {
 	inFlightActs  map[string]bool
 	completedACKs map[string]model.ActionACK
 
-	// 任务取消通道 (支持暂停打断长时间自测与操作)
-	cancelMu      sync.Mutex
-	activeCancels map[string]context.CancelFunc
-
 	// 单会话严格 FIFO 顺序处理队列与安全关闭防并发崩溃
 	taskQueuesMu   sync.Mutex
 	taskQueues     map[string]chan *model.ActionCommand
@@ -185,7 +181,6 @@ type BrokerClient struct {
 	notifySyncCh chan struct{}
 	urgentSyncCh chan struct{}
 	heartbeatMu  sync.Mutex
-
 
 	// 本地数据源插件 (~/.airhelm/plugins) 轻量级缓存与实时响应
 	sourcesMu            sync.Mutex
@@ -219,8 +214,8 @@ type BrokerClient struct {
 	queueStartMu   sync.Mutex
 
 	// 多 Agent 协作编排管理器（由守护进程启动时注入）
-	orchMu  sync.RWMutex
-	orchMgr *orch.Manager
+	orchMu          sync.RWMutex
+	orchMgr         *orch.Manager
 	queueStartAt    map[string]time.Time
 	codexQueueMu    sync.RWMutex
 	codexQueueWatch map[string]bool
@@ -550,29 +545,6 @@ func (c *BrokerClient) runTaskQueueWorker(taskID string, ch chan *model.ActionCo
 	}
 }
 
-func (c *BrokerClient) registerCancel(taskID string, cancel context.CancelFunc) {
-	c.cancelMu.Lock()
-	defer c.cancelMu.Unlock()
-	c.activeCancels[taskID] = cancel
-}
-
-func (c *BrokerClient) unregisterCancel(taskID string) {
-	c.cancelMu.Lock()
-	defer c.cancelMu.Unlock()
-	delete(c.activeCancels, taskID)
-}
-
-func (c *BrokerClient) cancelTaskOps(taskID string) {
-	c.cancelMu.Lock()
-	cancel, ok := c.activeCancels[taskID]
-	if ok && cancel != nil {
-		cancel()
-		delete(c.activeCancels, taskID)
-		log.Printf("🛑 已触发任务 %s 正在进行中的测试/推送操作旁路中断", taskID)
-	}
-	c.cancelMu.Unlock()
-}
-
 // TriggerFastSync 触发一次带节流的快速增量心跳同步 (用于模型流式输出更新)
 func (c *BrokerClient) TriggerFastSync() {
 	if c == nil || c.notifySyncCh == nil {
@@ -653,14 +625,13 @@ func NewBrokerClient(cfg *config.AgentConfig) *BrokerClient {
 				DisableKeepAlives: false,
 			},
 		},
-		ackQueue:              make([]model.ActionACK, 0),
-		inFlightActs:          make(map[string]bool),
-		completedACKs:         make(map[string]model.ActionACK),
-		activeCancels:         make(map[string]context.CancelFunc),
-		taskQueues:            make(map[string]chan *model.ActionCommand),
-		deletedTaskIDs:        make(map[string]bool),
-		notifySyncCh:          make(chan struct{}, 1),
-		urgentSyncCh:          make(chan struct{}, 1),
+		ackQueue:       make([]model.ActionACK, 0),
+		inFlightActs:   make(map[string]bool),
+		completedACKs:  make(map[string]model.ActionACK),
+		taskQueues:     make(map[string]chan *model.ActionCommand),
+		deletedTaskIDs: make(map[string]bool),
+		notifySyncCh:   make(chan struct{}, 1),
+		urgentSyncCh:   make(chan struct{}, 1),
 
 		queueAdvancing:        make(map[string]bool),
 		queueStartAt:          make(map[string]time.Time),
@@ -858,8 +829,6 @@ func (c *BrokerClient) SendHeartbeatOnce() ([]*model.ActionCommand, error) {
 			continue
 		}
 		tCopy := *t
-
-
 
 		// 仅在详情页被打开、任务正在运行中或刚更新 15s 内时上报完整会话历史与 Diff，
 		// 空闲/历史任务仅同步列表所需的轻量元数据，避免每 3 秒重复上传数十 MB 数据。
@@ -1855,7 +1824,6 @@ func (c *BrokerClient) executeActionAsync(act *model.ActionCommand) {
 		c.cfg.DiscoverRepoSummaries(true)
 		log.Printf("🔄 收到按需刷新仓库元数据指令，已重新发现可用项目")
 		c.TriggerFastSync()
-
 
 	case "archive":
 		actionErr = store.GetStore().UpdateTask(task.ID, func(t *model.Task) {

@@ -45,23 +45,23 @@ type RoomAgent struct {
 
 // RoomMessage 表示群聊时间线中的一条消息或 Agent 最终回调回复
 type RoomMessage struct {
-	ID               string    `json:"id"`
-	RoomID           string    `json:"roomId"`
-	Kind             string    `json:"kind"`       // "user" | "agent_reply" | "system"
-	SenderType       string    `json:"senderType"` // "user" | "agent" | "system"
-	SenderSessionID  string    `json:"senderSessionId,omitempty"`
-	SenderAgentID    string    `json:"senderAgentId,omitempty"`
-	SenderName       string    `json:"senderName"`
-	SenderEngine     string    `json:"senderEngine,omitempty"`
-	MentionAgentIDs  []string  `json:"mentionAgentIds,omitempty"`
-	ReplyToMessageID string    `json:"replyToMessageId,omitempty"`
-	TargetAgentID    string    `json:"targetAgentId,omitempty"`
+	ID               string           `json:"id"`
+	RoomID           string           `json:"roomId"`
+	Kind             string           `json:"kind"`       // "user" | "agent_reply" | "system"
+	SenderType       string           `json:"senderType"` // "user" | "agent" | "system"
+	SenderSessionID  string           `json:"senderSessionId,omitempty"`
+	SenderAgentID    string           `json:"senderAgentId,omitempty"`
+	SenderName       string           `json:"senderName"`
+	SenderEngine     string           `json:"senderEngine,omitempty"`
+	MentionAgentIDs  []string         `json:"mentionAgentIds,omitempty"`
+	ReplyToMessageID string           `json:"replyToMessageId,omitempty"`
+	TargetAgentID    string           `json:"targetAgentId,omitempty"`
 	Status           string           `json:"status,omitempty"` // "" | "pending" | "running" | "waiting_approval" | "completed" | "failed"
 	Content          string           `json:"content"`
 	Attachments      []TaskAttachment `json:"attachments,omitempty"`
 	Error            string           `json:"error,omitempty"`
-	CreatedAt        time.Time `json:"createdAt"`
-	UpdatedAt        time.Time `json:"updatedAt"`
+	CreatedAt        time.Time        `json:"createdAt"`
+	UpdatedAt        time.Time        `json:"updatedAt"`
 }
 
 // RoomSummary 用于房间列表页展示摘要

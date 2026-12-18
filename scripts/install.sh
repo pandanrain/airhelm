@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 set -eu
 
-REPO="${AIRHELM_REPO:-pandanrain/Airhelm}"
+REPO="${AIRHELM_REPO:-pandanrain/airhelm}"
 INSTALL_DIR="${AIRHELM_INSTALL_DIR:-}"
 DEFAULT_SERVER="${AIRHELM_SERVER:-}"
 SERVER_URL=""
@@ -96,6 +96,7 @@ mkdir -p "$INSTALL_DIR"
 
 archive="airhelm-${os}-${arch}.tar.gz"
 url="https://github.com/${REPO}/releases/latest/download/${archive}"
+checksums_url="https://github.com/${REPO}/releases/latest/download/checksums.txt"
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT
 
@@ -103,7 +104,32 @@ echo "Downloading ${archive} from https://github.com/${REPO}..."
 if ! curl -fsSL "$url" -o "$tmpdir/$archive"; then
   echo "Failed to download ${url}." >&2
   echo "If no GitHub release tag has been published yet, build from source instead:" >&2
-  echo "  git clone https://github.com/${REPO}.git && cd Airhelm && make build && ./bin/airhelm up" >&2
+  echo "  git clone https://github.com/${REPO}.git && cd airhelm && make build && ./bin/airhelm up" >&2
+  exit 1
+fi
+
+echo "Verifying SHA-256 checksum..."
+if ! curl -fsSL "$checksums_url" -o "$tmpdir/checksums.txt"; then
+  echo "Failed to download ${checksums_url}; aborting install for safety." >&2
+  exit 1
+fi
+expected_sha="$(awk -v f="$archive" '$2 == f || $2 == "*"f { print $1; exit }' "$tmpdir/checksums.txt")"
+if [ -z "$expected_sha" ]; then
+  echo "Checksum entry for ${archive} not found in checksums.txt; aborting." >&2
+  exit 1
+fi
+if command -v sha256sum >/dev/null 2>&1; then
+  actual_sha="$(sha256sum "$tmpdir/$archive" | awk '{print $1}')"
+elif command -v shasum >/dev/null 2>&1; then
+  actual_sha="$(shasum -a 256 "$tmpdir/$archive" | awk '{print $1}')"
+else
+  echo "Neither sha256sum nor shasum found; cannot verify archive integrity." >&2
+  exit 1
+fi
+if [ "$actual_sha" != "$expected_sha" ]; then
+  echo "Checksum verification failed for ${archive}!" >&2
+  echo "  expected: ${expected_sha}" >&2
+  echo "  actual:   ${actual_sha}" >&2
   exit 1
 fi
 

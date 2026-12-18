@@ -248,15 +248,15 @@ func StripEnginePrefix(taskID string) string {
 }
 
 type QueuedPromptItem struct {
-	ID           string           `json:"id"`
-	Prompt       string           `json:"prompt"`
-	Repo         string           `json:"repo,omitempty"`
-	Engine       string           `json:"engine,omitempty"`
-	Model        string           `json:"model,omitempty"`
-	Env          string           `json:"env,omitempty"`
-	Effort       string           `json:"effort,omitempty"`
-	Attachments  []TaskAttachment `json:"attachments,omitempty"`
-	CreatedAt    time.Time        `json:"createdAt"`
+	ID                 string           `json:"id"`
+	Prompt             string           `json:"prompt"`
+	Repo               string           `json:"repo,omitempty"`
+	Engine             string           `json:"engine,omitempty"`
+	Model              string           `json:"model,omitempty"`
+	Env                string           `json:"env,omitempty"`
+	Effort             string           `json:"effort,omitempty"`
+	Attachments        []TaskAttachment `json:"attachments,omitempty"`
+	CreatedAt          time.Time        `json:"createdAt"`
 	MessageKind        string           `json:"messageKind,omitempty"`
 	SenderTaskID       string           `json:"senderTaskId,omitempty"`
 	SenderEngine       string           `json:"senderEngine,omitempty"`

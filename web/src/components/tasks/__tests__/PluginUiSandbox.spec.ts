@@ -166,6 +166,27 @@ describe('PluginUiSandbox', () => {
       [imgBytes]
     )
 
+    // 3b. Asset bridge rejects arbitrary same-origin API paths (e.g. /api/agent/tasks)
+    const fetchSpy = globalThis.fetch as any
+    fetchSpy.mockClear()
+    postSpy.mockClear()
+    window.dispatchEvent(new MessageEvent('message', {
+      source: fakeWin,
+      data: {
+        source: 'airhelm-plugin-ui',
+        token,
+        id: 'req_2b',
+        method: 'asset',
+        params: { attachment: { url: '/api/agent/tasks' } },
+      },
+    }))
+    await flushPromises()
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(postSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'reply', id: 'req_2b', error: expect.stringContaining('/api/agent/assets/view') }),
+      '*'
+    )
+
     // 4. Scoped plugin state persistence
     postSpy.mockClear()
     window.dispatchEvent(new MessageEvent('message', {

@@ -114,27 +114,28 @@ type brokerSQLiteStore struct {
 }
 
 type persistedDeviceSnapshot struct {
-	DeviceID           string
-	Hostname           string
-	LastSeenUnix       int64
-	Tasks              []*proto.Task
-	Repos              []string
-	RepoDetails        map[string]proto.RepoSummary
-	Engines            []proto.EngineInfo
-	Doctor             *proto.DoctorReport
-	Runtime            *proto.AgentRuntimeInfo
-	PendingActions     []*proto.ActionCommand
-	UpdatedAtUnix      int64
+	DeviceID       string
+	Hostname       string
+	LastSeenUnix   int64
+	Tasks          []*proto.Task
+	Repos          []string
+	RepoDetails    map[string]proto.RepoSummary
+	Engines        []proto.EngineInfo
+	Doctor         *proto.DoctorReport
+	Runtime        *proto.AgentRuntimeInfo
+	PendingActions []*proto.ActionCommand
+	UpdatedAtUnix  int64
 }
 
 func openBrokerSQLiteStore(dbPath string) (*brokerSQLiteStore, error) {
-	if err := os.MkdirAll(filepath.Dir(dbPath), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0700); err != nil {
 		return nil, err
 	}
 	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		return nil, err
 	}
+	_ = os.Chmod(dbPath, 0600)
 	db.SetMaxOpenConns(1)
 	pragmas := []string{
 		"PRAGMA journal_mode=WAL;",
@@ -185,10 +186,10 @@ func (s *brokerSQLiteStore) loadSnapshots(maxAge time.Duration) ([]persistedDevi
 	var out []persistedDeviceSnapshot
 	for rows.Next() {
 		var (
-			deviceID, hostname                                          string
-			lastSeenUnix, updatedAtUnix                                 int64
-			tasksRaw, reposRaw, repoDetailsRaw, enginesRaw              string
-			doctorRaw, runtimeRaw, pendingActionsRaw                    string
+			deviceID, hostname                             string
+			lastSeenUnix, updatedAtUnix                    int64
+			tasksRaw, reposRaw, repoDetailsRaw, enginesRaw string
+			doctorRaw, runtimeRaw, pendingActionsRaw       string
 		)
 		if err := rows.Scan(
 			&deviceID, &hostname, &lastSeenUnix,

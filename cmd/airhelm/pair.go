@@ -201,7 +201,7 @@ func printPairUsage() {
 
 用法:
   airhelm pair [--server <url>] [--enroll-token <tok>]                    生成全量控制权(owner)配对二维码与短码
-  airhelm pair --share [--repos r1,r2] [--engines e1,e2] [--mode read-only|ask] [--ttl 2h]
+  airhelm pair --share [--repos r1,r2] [--engines e1,e2] [--mode read-only|ask|auto] [--ttl 2h]
                                                                           生成受限分享(share)配对二维码与短码
   airhelm pair list                                                       查看当前已绑定的控制端会话及权限
   airhelm pair revoke [id]                                                解除全部或指定的控制端会话绑定
@@ -212,7 +212,7 @@ func printPairUsage() {
   --share, -share                  以受限分享身份配对（禁止删任务、远程升级、数据源插件、拉入群聊及服务器管理）
   --repos <r1,r2>                  [配合 --share] 限定允许访问的项目/仓库，留空表示不限
   --engines <e1,e2>                [配合 --share] 限定允许使用的引擎，留空表示不限
-  --mode <read-only|ask>           [配合 --share] 最高执行权限：read-only(默认只读) 或 ask(写入需确认)，禁止 auto
+  --mode <read-only|ask|auto>      [配合 --share] 最高执行权限：read-only(默认只读)、ask(写入需确认) 或 auto(授权项目内自动执行)
   --ttl <duration>                 [配合 --share] 授权有效期（如 30m、4h、7d），留空表示长期有效
 `)
 }
@@ -374,9 +374,9 @@ func parsePairArgs(args []string, now time.Time) (*pairCLIOptions, error) {
 			case "ask":
 				ceiling = "ask"
 			case "auto":
-				return nil, fmt.Errorf("受限分享模式禁止使用 --mode auto，仅支持 read-only 或 ask")
+				ceiling = "auto"
 			default:
-				return nil, fmt.Errorf("不支持的 --mode 值 %q，仅支持 read-only 或 ask", modeRaw)
+				return nil, fmt.Errorf("不支持的 --mode 值 %q，仅支持 read-only、ask 或 auto", modeRaw)
 			}
 		}
 		var expiresAt int64

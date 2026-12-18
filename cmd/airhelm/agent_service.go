@@ -356,10 +356,6 @@ func (s agentService) ensureSystemdUnit() (bool, error) {
 	return true, nil
 }
 
-func (s agentService) writePlist(bin string) error {
-	return s.writeServiceFile(s.plist, s.renderPlist(bin))
-}
-
 func (s agentService) writeServiceFile(targetPath, data string) error {
 	logPath := s.effectiveLogPath()
 	if err := os.MkdirAll(filepath.Dir(logPath), 0700); err != nil {

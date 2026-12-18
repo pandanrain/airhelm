@@ -19,10 +19,9 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"math/big"
+	"net"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -71,6 +70,7 @@ type webPushPayload struct {
 
 type webPushEvent struct {
 	DeviceID string
+	RepoName string
 	Payload  webPushPayload
 	Urgency  string
 }
@@ -108,7 +108,7 @@ func newWebPushManager(sqliteStore *brokerSQLiteStore, vapidSubject ...string) *
 		db:               db,
 		subject:          subject,
 		hasCustomSubject: custom,
-		httpClient:       &http.Client{Timeout: webPushHTTPTimeout},
+		httpClient:       newSafeWebPushHTTPClient(),
 		memSubs:          make(map[string]webPushSubscription),
 	}
 	if err := m.loadOrCreateVAPIDKeys(); err != nil {
@@ -192,7 +192,11 @@ func parseVAPIDKeyPair(kp vapidKeyPair) (*ecdsa.PrivateKey, []byte, error) {
 	if err != nil || len(privBytes) != 32 {
 		return nil, nil, errors.New("invalid VAPID private key")
 	}
-	ecdhPriv, err := ecdh.P256().NewPrivateKey(privBytes)
+	priv, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), privBytes)
+	if err != nil {
+		return nil, nil, err
+	}
+	ecdhPriv, err := priv.ECDH()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -200,15 +204,126 @@ func parseVAPIDKeyPair(kp vapidKeyPair) (*ecdsa.PrivateKey, []byte, error) {
 	if len(pubRaw) != 65 || pubRaw[0] != 0x04 {
 		return nil, nil, errors.New("invalid VAPID public key")
 	}
-	priv := &ecdsa.PrivateKey{
-		PublicKey: ecdsa.PublicKey{
-			Curve: elliptic.P256(),
-			X:     new(big.Int).SetBytes(pubRaw[1:33]),
-			Y:     new(big.Int).SetBytes(pubRaw[33:65]),
-		},
-		D: new(big.Int).SetBytes(privBytes),
-	}
 	return priv, pubRaw, nil
+}
+
+func isDisallowedPushIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		// Carrier-grade NAT 100.64.0.0/10
+		if ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+			return true
+		}
+		// Benchmark / documentation / broadcast ranges
+		if ip4[0] == 0 || ip4[0] >= 240 {
+			return true
+		}
+	}
+	return false
+}
+
+func isConfiguredEnvProxyAddr(addr string) bool {
+	dummyReq := &http.Request{URL: &url.URL{Scheme: "https", Host: "example.com"}}
+	proxyURL, err := http.ProxyFromEnvironment(dummyReq)
+	if err != nil || proxyURL == nil || proxyURL.Host == "" {
+		return false
+	}
+	proxyHost := proxyURL.Host
+	if _, _, err := net.SplitHostPort(proxyHost); err != nil {
+		port := "80"
+		if strings.EqualFold(proxyURL.Scheme, "https") {
+			port = "443"
+		}
+		proxyHost = net.JoinHostPort(proxyHost, port)
+	}
+	return strings.EqualFold(addr, proxyHost)
+}
+
+func validatePushEndpointHost(ctx context.Context, rawEndpoint string) error {
+	u, err := url.Parse(rawEndpoint)
+	if err != nil || u.Hostname() == "" {
+		return errors.New("invalid push endpoint URL")
+	}
+	host := u.Hostname()
+	if ip := net.ParseIP(host); ip != nil {
+		if isDisallowedPushIP(ip) {
+			return errors.New("push endpoint resolves to disallowed address")
+		}
+		return nil
+	}
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return err
+	}
+	if len(ips) == 0 {
+		return fmt.Errorf("push host %q resolved to no addresses", host)
+	}
+	for _, ipAddr := range ips {
+		if isDisallowedPushIP(ipAddr.IP) {
+			return errors.New("push endpoint resolves to disallowed address")
+		}
+	}
+	return nil
+}
+
+func newSafeWebPushHTTPClient() *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   5 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	transport := &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		MaxIdleConns:        32,
+		IdleConnTimeout:     60 * time.Second,
+		TLSHandshakeTimeout: 5 * time.Second,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if isConfiguredEnvProxyAddr(addr) {
+				return dialer.DialContext(ctx, network, addr)
+			}
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, fmt.Errorf("invalid push host %q: %w", addr, err)
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("push host %q resolved to no addresses", host)
+			}
+			var allowed []net.IP
+			for _, ipAddr := range ips {
+				if isDisallowedPushIP(ipAddr.IP) {
+					return nil, fmt.Errorf("push endpoint resolves to disallowed address")
+				}
+				allowed = append(allowed, ipAddr.IP)
+			}
+			var lastErr error
+			for _, ip := range allowed {
+				conn, dErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				if dErr == nil {
+					return conn, nil
+				}
+				lastErr = dErr
+			}
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, errors.New("failed to connect to push endpoint")
+		},
+	}
+	return &http.Client{
+		Timeout:   webPushHTTPTimeout,
+		Transport: transport,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 func (m *webPushManager) PublicKey() string {
@@ -517,6 +632,11 @@ func (m *webPushManager) Send(ctx context.Context, sub webPushSubscription, payl
 		return false, err
 	}
 
+	if m.httpClient != nil && m.httpClient.CheckRedirect != nil {
+		if err := validatePushEndpointHost(ctx, sub.Endpoint); err != nil {
+			return false, err
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, sub.Endpoint, bytes.NewReader(body))
 	if err != nil {
 		return false, err
@@ -540,9 +660,8 @@ func (m *webPushManager) Send(ctx context.Context, sub webPushSubscription, payl
 		return true, fmt.Errorf("push subscription expired (HTTP %d)", resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		detail := strings.TrimSpace(string(errBodyBytes))
-		if detail != "" {
-			return false, fmt.Errorf("push service returned HTTP %d: %s", resp.StatusCode, detail)
+		if detail := strings.TrimSpace(string(errBodyBytes)); detail != "" {
+			log.Printf("[WebPush] upstream HTTP %d from %s: %s", resp.StatusCode, req.URL.Host, detail)
 		}
 		return false, fmt.Errorf("push service returned HTTP %d", resp.StatusCode)
 	}
@@ -730,6 +849,7 @@ func buildTaskWebPushEvent(deviceID string, prev, next *proto.Task, wasOnline bo
 	case proto.StatusWaitingApproval:
 		return webPushEvent{
 			DeviceID: deviceID,
+			RepoName: next.RepoName,
 			Urgency:  "high",
 			Payload: webPushPayload{
 				Title:              "Approval Required",
@@ -747,6 +867,7 @@ func buildTaskWebPushEvent(deviceID string, prev, next *proto.Task, wasOnline bo
 		}
 		return webPushEvent{
 			DeviceID: deviceID,
+			RepoName: next.RepoName,
 			Urgency:  "normal",
 			Payload: webPushPayload{
 				Title:  "Task Completed",
@@ -763,6 +884,7 @@ func buildTaskWebPushEvent(deviceID string, prev, next *proto.Task, wasOnline bo
 		}
 		return webPushEvent{
 			DeviceID: deviceID,
+			RepoName: next.RepoName,
 			Urgency:  "high",
 			Payload: webPushPayload{
 				Title:  "Task Failed",
@@ -793,7 +915,7 @@ func (s *Server) dispatchWebPushEvents(events []webPushEvent) {
 			matched := 0
 			for _, sub := range subs {
 				sess := s.pairing.GetSessionSnapshot(sub.SessionID)
-				if sess == nil || !slices.Contains(sess.DeviceIDs, ev.DeviceID) {
+				if sess == nil || !sess.OwnsDevice(ev.DeviceID) || !sess.RepoAllowed(ev.DeviceID, ev.RepoName) {
 					continue
 				}
 				if prefs := s.broker.GetSessionPrefs(sub.SessionID); prefs != nil {

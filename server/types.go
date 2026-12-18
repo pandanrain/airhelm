@@ -91,17 +91,24 @@ func LoadFileConfig(path string) (FileConfig, error) {
 	cfg.WebDir = strings.TrimSpace(cfg.WebDir)
 	cfg.VAPIDSubject = strings.TrimSpace(cfg.VAPIDSubject)
 	cfg.BootstrapSecret = strings.TrimSpace(cfg.BootstrapSecret)
+	if cfg.BootstrapSecret == "" {
+		cfg.BootstrapSecret = strings.TrimSpace(os.Getenv("AGENT_BOOTSTRAP_SECRET"))
+	}
 	cfg.EnrollMode = strings.TrimSpace(cfg.EnrollMode)
 	return cfg, nil
 }
 
 // ToServerConfig 将文件配置转换为 agentserver.Config
 func (fc FileConfig) ToServerConfig() Config {
+	bs := strings.TrimSpace(fc.BootstrapSecret)
+	if bs == "" {
+		bs = strings.TrimSpace(os.Getenv("AGENT_BOOTSTRAP_SECRET"))
+	}
 	return Config{
 		DataDir:         fc.DataDir,
 		BinDir:          fc.BinDir,
 		VAPIDSubject:    fc.VAPIDSubject,
-		BootstrapSecret: fc.BootstrapSecret,
+		BootstrapSecret: bs,
 		EnrollMode:      fc.EnrollMode,
 		AdminDeviceIDs:  fc.AdminDevices,
 		AdminSessionIDs: fc.AdminSessions,

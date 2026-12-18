@@ -43,6 +43,9 @@ func TestIsSafeReadOnlyTool(t *testing.T) {
 		{"Bash", "git status && rm -f a.txt"},
 		{"Bash", "cat foo > bar"},
 		{"Bash", "git branch -D feat"},
+		{"Bash", "ls & rm -rf /tmp/foo"},
+		{"Bash", "git diff --output=/tmp/pwn"},
+		{"Bash", "go test -exec=sh ./..."},
 	}
 	for _, tc := range unsafeCases {
 		if isSafeReadOnlyTool(tc.tool, tc.cmd) {
@@ -138,5 +141,24 @@ func TestPrepareHookSettingsFile(t *testing.T) {
 	cleanup()
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("expected cleanup to remove %s", path)
+	}
+}
+
+func TestRequestToolApprovalFailsClosedOnMissingTask(t *testing.T) {
+	mgr := GetManager()
+	dec, _, err := mgr.RequestToolApproval(context.Background(), ToolApprovalInput{
+		TaskID:   "",
+		ToolName: "Bash",
+		Command:  "rm -rf /",
+	})
+	if err != nil || dec != DecisionDeny {
+		t.Fatalf("empty taskID decision = (%q, %v), want deny", dec, err)
+	}
+	dec2, _, err2 := mgr.RequestToolApproval(context.Background(), ToolApprovalInput{
+		TaskID:   "NON-EXISTENT-TASK-ID",
+		ToolName: "Write",
+	})
+	if err2 != nil || dec2 != DecisionDeny {
+		t.Fatalf("unknown taskID decision = (%q, %v), want deny", dec2, err2)
 	}
 }

@@ -228,13 +228,17 @@ func (s *Server) HandlePairInfo(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	code := strings.TrimSpace(r.URL.Query().Get("code"))
+	info, ok := s.pairing.GetPairInfo(code)
+	if ok && len(code) >= 32 {
+		writeSuccess(w, info)
+		return
+	}
 	if allowed, retryAfter := s.pairing.PairAttemptAllowed(r); !allowed {
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 		writeError(w, http.StatusTooManyRequests, "配对码校验失败次数过多，请稍后再试")
 		return
 	}
-	code := strings.TrimSpace(r.URL.Query().Get("code"))
-	info, ok := s.pairing.GetPairInfo(code)
 	if !ok {
 		s.pairing.RecordPairFailure(r)
 		writeError(w, http.StatusNotFound, "配对码不存在或已过期，请在电脑终端重新运行 `airhelm pair`")
@@ -248,16 +252,23 @@ func (s *Server) HandlePairConfirm(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	if allowed, retryAfter := s.pairing.PairAttemptAllowed(r); !allowed {
-		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-		writeError(w, http.StatusTooManyRequests, "配对码验证失败次数过多，请稍后再试")
-		return
-	}
 	var req proto.PairConfirmRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		if allowed, retryAfter := s.pairing.PairAttemptAllowed(r); !allowed {
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			writeError(w, http.StatusTooManyRequests, "配对码验证失败次数过多，请稍后再试")
+			return
+		}
 		s.pairing.RecordPairFailure(r)
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
+	}
+	if !s.pairing.IsActiveFullPairCode(req.Code) {
+		if allowed, retryAfter := s.pairing.PairAttemptAllowed(r); !allowed {
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			writeError(w, http.StatusTooManyRequests, "配对码验证失败次数过多，请稍后再试")
+			return
+		}
 	}
 	sourceSessID := s.pairing.GetSyncSourceSessionID(req.Code)
 	existingSess, _ := s.pairing.AuthenticateSession(r)
@@ -499,9 +510,11 @@ func (s *Server) HandlePairGrant(w http.ResponseWriter, r *http.Request) {
 	req.DeviceID = strings.TrimSpace(req.DeviceID)
 
 	if authDevID, ok := s.pairing.AuthenticateDevice(r, req.DeviceID, ""); ok {
-		if req.DeviceID == "" {
-			req.DeviceID = authDevID
+		if req.DeviceID != "" && req.DeviceID != authDevID {
+			writeError(w, http.StatusForbidden, "无权修改其他设备的分享权限")
+			return
 		}
+		req.DeviceID = authDevID
 		if req.SessionID == "" {
 			writeError(w, http.StatusBadRequest, "缺少目标 sessionId")
 			return
@@ -632,6 +645,21 @@ func (s *Server) HandleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Fast-path credential guard before decompressing potentially large gzip payloads.
+	if len(extractBearer(r)) < 16 {
+		writeError(w, http.StatusUnauthorized, "未授权的设备心跳: 缺少有效设备密钥")
+		return
+	}
+	var preAuthDeviceID string
+	if hdrDevID := strings.TrimSpace(r.Header.Get("X-Agent-Device-ID")); hdrDevID != "" {
+		var ok bool
+		preAuthDeviceID, ok = s.pairing.AuthenticateDevice(r, hdrDevID, "")
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "未授权的设备心跳: 设备密钥无效")
+			return
+		}
+	}
+
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
 
 	var bodyReader io.Reader = r.Body
@@ -651,10 +679,14 @@ func (s *Server) HandleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	deviceID, ok := s.pairing.AuthenticateDevice(r, req.DeviceID, req.Hostname)
-	if !ok {
-		writeError(w, http.StatusUnauthorized, "未授权的设备心跳: 设备密钥无效")
-		return
+	deviceID := preAuthDeviceID
+	if deviceID == "" || (req.Hostname != "" && preAuthDeviceID != "") {
+		var ok bool
+		deviceID, ok = s.pairing.AuthenticateDevice(r, req.DeviceID, req.Hostname)
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "未授权的设备心跳: 设备密钥无效")
+			return
+		}
 	}
 
 	deletePrefix := deleteActionPrefix(deviceID)
@@ -711,81 +743,81 @@ func (s *Server) HandleHeartbeat(w http.ResponseWriter, r *http.Request) {
 				nt.LastAction, nt.ActionPending = ot.LastAction, ot.ActionPending
 			} else {
 				for idx := range nt.Attachments {
-				if nt.Attachments[idx].Key == "" && idx < len(ot.Attachments) {
-					if ot.Attachments[idx].Name == nt.Attachments[idx].Name || nt.Attachments[idx].Name == "" {
-						nt.Attachments[idx].Key = ot.Attachments[idx].Key
-						nt.Attachments[idx].URL = ot.Attachments[idx].URL
-						nt.Attachments[idx].PreviewURL = ot.Attachments[idx].PreviewURL
+					if nt.Attachments[idx].Key == "" && idx < len(ot.Attachments) {
+						if ot.Attachments[idx].Name == nt.Attachments[idx].Name || nt.Attachments[idx].Name == "" {
+							nt.Attachments[idx].Key = ot.Attachments[idx].Key
+							nt.Attachments[idx].URL = ot.Attachments[idx].URL
+							nt.Attachments[idx].PreviewURL = ot.Attachments[idx].PreviewURL
+						}
 					}
 				}
-			}
-			if nt.DetailOmitted {
-				if len(ot.ChatHistory) > 0 {
+				if nt.DetailOmitted {
+					if len(ot.ChatHistory) > 0 {
+						nt.ChatHistory = ot.ChatHistory
+					}
+					if nt.DiffSummary == "" && ot.DiffSummary != "" {
+						nt.DiffSummary = ot.DiffSummary
+					}
+					if len(nt.LogSummary) == 0 && len(ot.LogSummary) > 0 {
+						nt.LogSummary = ot.LogSummary
+					}
+					nt.DetailOmitted = ot.DetailOmitted
+				} else if len(nt.ChatHistory) == 0 && len(ot.ChatHistory) > 0 {
 					nt.ChatHistory = ot.ChatHistory
-				}
-				if nt.DiffSummary == "" && ot.DiffSummary != "" {
-					nt.DiffSummary = ot.DiffSummary
-				}
-				if len(nt.LogSummary) == 0 && len(ot.LogSummary) > 0 {
-					nt.LogSummary = ot.LogSummary
-				}
-				nt.DetailOmitted = ot.DetailOmitted
-			} else if len(nt.ChatHistory) == 0 && len(ot.ChatHistory) > 0 {
-				nt.ChatHistory = ot.ChatHistory
-			} else {
-				for cIdx := range nt.ChatHistory {
-					if cIdx < len(ot.ChatHistory) {
-						for aIdx := range nt.ChatHistory[cIdx].Attachments {
-							if nt.ChatHistory[cIdx].Attachments[aIdx].Key == "" && aIdx < len(ot.ChatHistory[cIdx].Attachments) {
-								nt.ChatHistory[cIdx].Attachments[aIdx].Key = ot.ChatHistory[cIdx].Attachments[aIdx].Key
-								nt.ChatHistory[cIdx].Attachments[aIdx].URL = ot.ChatHistory[cIdx].Attachments[aIdx].URL
-								nt.ChatHistory[cIdx].Attachments[aIdx].PreviewURL = ot.ChatHistory[cIdx].Attachments[aIdx].PreviewURL
-							}
-						}
-					}
-				}
-				if len(ot.ChatHistory) > len(nt.ChatHistory) {
-					for idx := len(nt.ChatHistory); idx < len(ot.ChatHistory); idx++ {
-						candidate := ot.ChatHistory[idx]
-						candNorm := cleanContentForCompare(candidate.Content)
-						if candidate.Role != "user" || candNorm == "" || (!candidate.CreatedAt.IsZero() && time.Since(candidate.CreatedAt) > 30*time.Second) {
-							continue
-						}
-						isDup := false
-						for j := len(nt.ChatHistory) - 1; j >= 0 && j >= len(nt.ChatHistory)-5; j-- {
-							if nt.ChatHistory[j].Role == "user" && cleanContentForCompare(nt.ChatHistory[j].Content) == candNorm {
-								isDup = true
-								break
-							}
-						}
-						if !isDup {
-							nt.ChatHistory = append(nt.ChatHistory, candidate)
-						}
-					}
-				}
-
-				if len(nt.ChatHistory) > 1 {
-					cleaned := make([]proto.ChatMessage, 0, len(nt.ChatHistory))
-					for _, msg := range nt.ChatHistory {
-						if msg.Role == "user" && len(cleaned) > 0 {
-							msgNorm := cleanContentForCompare(msg.Content)
-							last := cleaned[len(cleaned)-1]
-							if last.Role == "user" && cleanContentForCompare(last.Content) == msgNorm {
-								continue
-							}
-							if last.Role == "assistant" && strings.TrimSpace(last.Content) == "" && len(last.Parts) == 0 && len(cleaned) > 1 {
-								prevUser := cleaned[len(cleaned)-2]
-								if prevUser.Role == "user" && cleanContentForCompare(prevUser.Content) == msgNorm {
-									cleaned = cleaned[:len(cleaned)-1]
-									continue
+				} else {
+					for cIdx := range nt.ChatHistory {
+						if cIdx < len(ot.ChatHistory) {
+							for aIdx := range nt.ChatHistory[cIdx].Attachments {
+								if nt.ChatHistory[cIdx].Attachments[aIdx].Key == "" && aIdx < len(ot.ChatHistory[cIdx].Attachments) {
+									nt.ChatHistory[cIdx].Attachments[aIdx].Key = ot.ChatHistory[cIdx].Attachments[aIdx].Key
+									nt.ChatHistory[cIdx].Attachments[aIdx].URL = ot.ChatHistory[cIdx].Attachments[aIdx].URL
+									nt.ChatHistory[cIdx].Attachments[aIdx].PreviewURL = ot.ChatHistory[cIdx].Attachments[aIdx].PreviewURL
 								}
 							}
 						}
-						cleaned = append(cleaned, msg)
 					}
-					nt.ChatHistory = cleaned
+					if len(ot.ChatHistory) > len(nt.ChatHistory) {
+						for idx := len(nt.ChatHistory); idx < len(ot.ChatHistory); idx++ {
+							candidate := ot.ChatHistory[idx]
+							candNorm := cleanContentForCompare(candidate.Content)
+							if candidate.Role != "user" || candNorm == "" || (!candidate.CreatedAt.IsZero() && time.Since(candidate.CreatedAt) > 30*time.Second) {
+								continue
+							}
+							isDup := false
+							for j := len(nt.ChatHistory) - 1; j >= 0 && j >= len(nt.ChatHistory)-5; j-- {
+								if nt.ChatHistory[j].Role == "user" && cleanContentForCompare(nt.ChatHistory[j].Content) == candNorm {
+									isDup = true
+									break
+								}
+							}
+							if !isDup {
+								nt.ChatHistory = append(nt.ChatHistory, candidate)
+							}
+						}
+					}
+
+					if len(nt.ChatHistory) > 1 {
+						cleaned := make([]proto.ChatMessage, 0, len(nt.ChatHistory))
+						for _, msg := range nt.ChatHistory {
+							if msg.Role == "user" && len(cleaned) > 0 {
+								msgNorm := cleanContentForCompare(msg.Content)
+								last := cleaned[len(cleaned)-1]
+								if last.Role == "user" && cleanContentForCompare(last.Content) == msgNorm {
+									continue
+								}
+								if last.Role == "assistant" && strings.TrimSpace(last.Content) == "" && len(last.Parts) == 0 && len(cleaned) > 1 {
+									prevUser := cleaned[len(cleaned)-2]
+									if prevUser.Role == "user" && cleanContentForCompare(prevUser.Content) == msgNorm {
+										cleaned = cleaned[:len(cleaned)-1]
+										continue
+									}
+								}
+							}
+							cleaned = append(cleaned, msg)
+						}
+						nt.ChatHistory = cleaned
+					}
 				}
-			}
 			}
 
 			if len(ot.QueuedPrompts) > 0 {
@@ -1761,6 +1793,8 @@ func (s *Server) HandleGetTaskDetail(w http.ResponseWriter, r *http.Request) {
 			if updated != nil && (!updated.DetailOmitted || len(updated.ChatHistory) > 0) {
 				tCopy = updated
 			}
+		case <-r.Context().Done():
+			return
 		case <-time.After(3500 * time.Millisecond):
 		}
 	}
@@ -2073,17 +2107,27 @@ func (s *Server) HandlePostTaskAction(w http.ResponseWriter, r *http.Request) {
 		default:
 			if req.Action != "approve_readonly" {
 				rawMode, _ := req.Payload["approvalMode"].(string)
-				eff, allowed, errMsg := sess.ClampApprovalForDevice(targetDevice, rawMode)
-				if !allowed {
-					writeError(w, http.StatusForbidden, errMsg)
-					return
+				effectiveMode := rawMode
+				if strings.TrimSpace(effectiveMode) == "" {
+					effectiveMode = targetTask.ApprovalMode
 				}
-				if targetTask.ApprovalMode == "auto" && eff == ApprovalCeilingAsk {
-					targetTask.ApprovalMode = ApprovalCeilingAsk
+				eff, allowed, errMsg := sess.ClampApprovalForDevice(targetDevice, effectiveMode)
+				if !allowed {
+					if strings.TrimSpace(rawMode) != "" {
+						writeError(w, http.StatusForbidden, errMsg)
+						return
+					}
+					// If caller didn't explicitly request an elevated mode, clamp existing task mode down to ceiling.
+					eff = ceiling
 				}
 				if ceiling == ApprovalCeilingReadOnly {
 					eff = ApprovalCeilingReadOnly
 					targetTask.ApprovalMode = ApprovalCeilingReadOnly
+				} else if targetTask.ApprovalMode == ApprovalCeilingAuto && eff != ApprovalCeilingAuto {
+					targetTask.ApprovalMode = eff
+				}
+				if req.Payload == nil {
+					req.Payload = map[string]any{}
 				}
 				req.Payload["approvalMode"] = eff
 			}
@@ -2839,6 +2883,10 @@ func (s *Server) HandleGetDoctor(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) HandlePostDoctorRefresh(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
 	sess, ok := s.requireSession(w, r)
 	if !ok {
 		return
@@ -3054,7 +3102,7 @@ func (s *Server) HandleAdminEnrollTokens(w http.ResponseWriter, r *http.Request)
 	case http.MethodGet:
 		writeSuccess(w, map[string]any{
 			"enrollMode": func() string {
-				if s.pairing.IsInviteOnlyLocked() {
+				if s.pairing.IsInviteOnly() {
 					return "invite"
 				}
 				return "open"

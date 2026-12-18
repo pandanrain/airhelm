@@ -24,10 +24,11 @@ import (
 const (
 	sessionCookieName = "airhelm_session"
 	pairCodeTTL       = 3 * time.Minute
+	sharePairCodeTTL  = 10 * time.Minute
 	sessionTTL        = 30 * 24 * time.Hour
-	pairFailureLimit  = 5
+	pairFailureLimit  = 10
 	pairFailureWindow = 5 * time.Minute
-	pairBlockDuration = 15 * time.Minute
+	pairBlockDuration = 3 * time.Minute
 )
 
 type pairFailureState struct {
@@ -50,6 +51,7 @@ const (
 
 	ApprovalCeilingReadOnly = "read-only"
 	ApprovalCeilingAsk      = "ask"
+	ApprovalCeilingAuto     = "auto"
 )
 
 func cloneDeviceGrant(g *proto.DeviceGrant) *proto.DeviceGrant {
@@ -86,9 +88,11 @@ func normalizeGrantList(items []string) []string {
 	return out
 }
 
-// NormalizeApprovalCeiling 规范化分享会话的最高审批等级，禁止通过分享方式授予 auto。
+// NormalizeApprovalCeiling 规范化分享会话的最高审批等级，默认只读。
 func NormalizeApprovalCeiling(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ApprovalCeilingAuto:
+		return ApprovalCeilingAuto
 	case ApprovalCeilingAsk:
 		return ApprovalCeilingAsk
 	default:
@@ -96,7 +100,7 @@ func NormalizeApprovalCeiling(raw string) string {
 	}
 }
 
-// NormalizeShareGrant 规范化受限分享授权；只要非空就强制 role="share" 且 ceiling 最高为 ask。
+// NormalizeShareGrant 规范化受限分享授权；只要非空就强制 role="share" 且 ceiling 默认 read-only。
 func NormalizeShareGrant(g *proto.DeviceGrant) *proto.DeviceGrant {
 	if g == nil {
 		return nil
@@ -224,7 +228,7 @@ func (s *SessionRecord) EngineAllowed(deviceID, engine string) bool {
 	return false
 }
 
-// ClampApprovalForDevice 校验并按授权上限收敛会话请求的审批等级；share 会话最高不可超过 ceiling，禁止 auto。
+// ClampApprovalForDevice 校验并按授权上限收敛会话请求的审批等级；share 会话最高不可超过 ceiling。
 func (s *SessionRecord) ClampApprovalForDevice(deviceID, requestedMode string) (string, bool, string) {
 	if s.IsDeviceOwner(deviceID) {
 		return requestedMode, true, ""
@@ -238,8 +242,14 @@ func (s *SessionRecord) ClampApprovalForDevice(deviceID, requestedMode string) (
 		return ceiling, true, ""
 	}
 	switch req {
-	case "auto":
-		return ceiling, false, "受限分享会话禁止使用 auto 自动放行模式"
+	case ApprovalCeilingAuto:
+		if ceiling != ApprovalCeilingAuto {
+			if ceiling == ApprovalCeilingReadOnly {
+				return ApprovalCeilingReadOnly, false, "当前分享会话为只读权限，禁止使用 auto 自动放行模式"
+			}
+			return ApprovalCeilingAsk, false, "当前分享会话最高仅支持 ask 审批写入，禁止使用 auto"
+		}
+		return ApprovalCeilingAuto, true, ""
 	case ApprovalCeilingAsk:
 		if ceiling == ApprovalCeilingReadOnly {
 			return ApprovalCeilingReadOnly, false, "当前分享会话为只读权限，禁止切换为写入审批模式"
@@ -387,6 +397,12 @@ func (ps *PairingStore) IsInviteOnlyLocked() bool {
 	return ps.enrollMode == "invite"
 }
 
+func (ps *PairingStore) IsInviteOnly() bool {
+	ps.mu.RLock()
+	defer ps.mu.RUnlock()
+	return ps.IsInviteOnlyLocked()
+}
+
 // SetBootstrapValidator configures an authorization check required when an unknown device registers for the first time.
 func (ps *PairingStore) SetBootstrapValidator(fn func(*http.Request) bool) {
 	ps.mu.Lock()
@@ -394,12 +410,44 @@ func (ps *PairingStore) SetBootstrapValidator(fn func(*http.Request) bool) {
 	ps.bootstrapValidator = fn
 }
 
-func pairClientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err == nil && host != "" {
-		return host
+func parseHeaderIP(raw string) string {
+	clean := strings.Trim(strings.TrimSpace(raw), "[]")
+	if host, _, err := net.SplitHostPort(clean); err == nil && host != "" {
+		clean = host
 	}
-	return strings.Trim(strings.TrimSpace(r.RemoteAddr), "[]")
+	if ip := net.ParseIP(clean); ip != nil {
+		return ip.String()
+	}
+	return ""
+}
+
+func pairClientIP(r *http.Request) string {
+	remoteHost, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil || remoteHost == "" {
+		remoteHost = strings.Trim(strings.TrimSpace(r.RemoteAddr), "[]")
+	}
+	remoteIP := net.ParseIP(remoteHost)
+	// Only trust proxy forwarding headers when the direct peer is loopback or private
+	// (e.g. nginx, stgw, or local cloudflared tunnel), preventing header spoofing on direct exposure.
+	if remoteIP != nil && (remoteIP.IsLoopback() || remoteIP.IsPrivate()) {
+		if cfIP := parseHeaderIP(r.Header.Get("CF-Connecting-IP")); cfIP != "" {
+			return cfIP
+		}
+		if realIP := parseHeaderIP(r.Header.Get("X-Real-IP")); realIP != "" {
+			return realIP
+		}
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			for _, part := range strings.Split(xff, ",") {
+				if parsed := parseHeaderIP(part); parsed != "" {
+					return parsed
+				}
+			}
+		}
+	}
+	if remoteIP != nil {
+		return remoteIP.String()
+	}
+	return remoteHost
 }
 
 func (ps *PairingStore) PairAttemptAllowed(r *http.Request) (bool, int) {
@@ -486,7 +534,7 @@ func (ps *PairingStore) load() {
 
 func (ps *PairingStore) saveLocked() error {
 	dir := filepath.Dir(ps.filePath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
 	st := persistedPairingState{
@@ -775,7 +823,11 @@ func (ps *PairingStore) StartPairWithGrant(deviceID, hostname string, shareGrant
 	for _, exists := ps.shortIdx[normalizeShortCode(shortCode)]; exists; _, exists = ps.shortIdx[normalizeShortCode(shortCode)] {
 		shortCode = randomShortCode()
 	}
-	expiresAt := now.Add(pairCodeTTL)
+	ttl := pairCodeTTL
+	if normShare != nil {
+		ttl = sharePairCodeTTL
+	}
+	expiresAt := now.Add(ttl)
 	ps.pairCodes[code] = &pairCodeRecord{
 		Code:       code,
 		ShortCode:  shortCode,
@@ -790,7 +842,7 @@ func (ps *PairingStore) StartPairWithGrant(deviceID, hostname string, shareGrant
 		Code:       code,
 		ShortCode:  shortCode,
 		ExpiresAt:  expiresAt.Unix(),
-		ExpiresSec: int(pairCodeTTL.Seconds()),
+		ExpiresSec: int(ttl.Seconds()),
 	}, nil
 }
 
@@ -930,6 +982,17 @@ func (ps *PairingStore) GetSyncSourceSessionID(codeOrShort string) string {
 		return ""
 	}
 	return rec.SourceSessionID
+}
+
+func (ps *PairingStore) IsActiveFullPairCode(code string) bool {
+	clean := strings.TrimSpace(code)
+	if len(clean) < 32 {
+		return false
+	}
+	ps.mu.RLock()
+	defer ps.mu.RUnlock()
+	rec, ok := ps.pairCodes[clean]
+	return ok && rec != nil && !time.Now().After(rec.ExpiresAt)
 }
 
 func (ps *PairingStore) GetPairInfo(codeOrShort string) (*proto.PairInfoResponse, bool) {

@@ -2,8 +2,11 @@ package binutil
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -166,7 +169,8 @@ func DownloadFromGitHubRelease(client *http.Client, binaryName string) ([]byte, 
 func downloadFromGitHubRelease(client *http.Client, binaryName string) ([]byte, string, error) {
 	repo := resolveGitHubRepo()
 	assetName := fmt.Sprintf("airhelm-%s-%s.tar.gz", runtime.GOOS, runtime.GOARCH)
-	downloadURL := fmt.Sprintf("%s/%s/releases/latest/download/%s", strings.TrimRight(githubReleaseBaseURL, "/"), repo, assetName)
+	base := strings.TrimRight(githubReleaseBaseURL, "/")
+	downloadURL := fmt.Sprintf("%s/%s/releases/latest/download/%s", base, repo, assetName)
 
 	resp, err := client.Get(downloadURL)
 	if err != nil {
@@ -180,6 +184,9 @@ func downloadFromGitHubRelease(client *http.Client, binaryName string) ([]byte, 
 	if err != nil {
 		return nil, "", fmt.Errorf("下载发布包失败: %w", err)
 	}
+	if err := verifyGitHubArchiveChecksum(client, base, repo, assetName, archive); err != nil {
+		return nil, "", err
+	}
 	binData, err := extractBinaryFromTarGz(archive, binaryName)
 	if err != nil {
 		return nil, "", err
@@ -187,8 +194,42 @@ func downloadFromGitHubRelease(client *http.Client, binaryName string) ([]byte, 
 	return binData, "github:" + repo, nil
 }
 
+func verifyGitHubArchiveChecksum(client *http.Client, base, repo, assetName string, archive []byte) error {
+	checksumURL := fmt.Sprintf("%s/%s/releases/latest/download/checksums.txt", base, repo)
+	resp, err := client.Get(checksumURL)
+	if err != nil {
+		return fmt.Errorf("failed to fetch release checksums.txt: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("release checksums.txt unavailable (HTTP %d)", resp.StatusCode)
+	}
+	scanner := bufio.NewScanner(io.LimitReader(resp.Body, 1<<20))
+	var expected string
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) < 2 {
+			continue
+		}
+		name := strings.TrimPrefix(fields[1], "*")
+		if name == assetName {
+			expected = strings.ToLower(fields[0])
+			break
+		}
+	}
+	if expected == "" {
+		return fmt.Errorf("checksum entry for %s not found in checksums.txt", assetName)
+	}
+	sum := sha256.Sum256(archive)
+	actual := hex.EncodeToString(sum[:])
+	if actual != expected {
+		return fmt.Errorf("checksum mismatch for %s: got %s, want %s", assetName, actual, expected)
+	}
+	return nil
+}
+
 // DownloadAndInstall downloads and atomically installs the specified binary.
-// For remote non-loopback relays, it tries the relay mirror first and falls back to GitHub Releases.
+// For remote non-loopback relays, it tries the HTTPS relay mirror first and falls back to GitHub Releases.
 // For local/embedded setups, it pulls directly from GitHub Releases.
 func DownloadAndInstall(binaryName, serverURL, signID string) (string, string, error) {
 	home, err := os.UserHomeDir()
@@ -198,10 +239,13 @@ func DownloadAndInstall(binaryName, serverURL, signID string) (string, string, e
 	targetBin := filepath.Join(ResolveInstallTargetDir(home), binaryName)
 	client := &http.Client{Timeout: 60 * time.Second}
 
-	if strings.TrimSpace(serverURL) != "" && !isLoopbackServerURL(serverURL) {
-		if data, rErr := downloadFromRelay(client, serverURL, binaryName); rErr == nil {
-			if err := installBinaryBytes(data, binaryName, targetBin, signID); err == nil {
-				return targetBin, "relay", nil
+	trimmedURL := strings.TrimSpace(serverURL)
+	if trimmedURL != "" && !isLoopbackServerURL(trimmedURL) {
+		if parsed, pErr := url.Parse(trimmedURL); pErr == nil && strings.EqualFold(parsed.Scheme, "https") {
+			if data, rErr := downloadFromRelay(client, trimmedURL, binaryName); rErr == nil {
+				if err := installBinaryBytes(data, binaryName, targetBin, signID); err == nil {
+					return targetBin, "relay", nil
+				}
 			}
 		}
 	}

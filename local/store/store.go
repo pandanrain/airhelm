@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/pandanrain/airhelm/local/paths"
 	"github.com/pandanrain/airhelm/local/model"
+	"github.com/pandanrain/airhelm/local/paths"
 )
 
 type LocalStore struct {

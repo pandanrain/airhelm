@@ -43,6 +43,7 @@ type SpawnTaskOptions struct {
 	RepoName     string
 	RepoPath     string
 	Env          string
+	ApprovalMode string
 	Prompt       string
 	SenderEngine string
 }
@@ -367,6 +368,11 @@ func (m *Manager) Spawn(req SpawnRequest) (*SpawnResult, error) {
 	}
 	title := FormatOrchChildTitle(label, req.Title, prompt)
 
+	parentApprovalMode := ""
+	if parentTask != nil {
+		parentApprovalMode = strings.TrimSpace(parentTask.ApprovalMode)
+	}
+
 	child, err := m.runtime.SpawnTask(SpawnTaskOptions{
 		ParentTaskID: callerID,
 		Depth:        childDepth,
@@ -380,6 +386,7 @@ func (m *Manager) Spawn(req SpawnRequest) (*SpawnResult, error) {
 		RepoName:     repoName,
 		RepoPath:     repoPath,
 		Env:          resolvedEnv,
+		ApprovalMode: parentApprovalMode,
 		Prompt:       prompt,
 		SenderEngine: parentEngine,
 	})

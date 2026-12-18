@@ -54,6 +54,13 @@ describe('Mobile Approval Gate flow', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
+    if (typeof (globalThis as any).EventSource === 'undefined') {
+      ;(globalThis as any).EventSource = class MockEventSource {
+        close = vi.fn()
+        addEventListener = vi.fn()
+        removeEventListener = vi.fn()
+      }
+    }
     setActivePinia(createPinia())
     localStorage.setItem('airhelm_session_hint', '1')
     mocks.getAgentTasks.mockResolvedValue({ tasks: [] })

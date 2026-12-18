@@ -28,7 +28,9 @@ https://github.com/user-attachments/assets/c6cd5a76-5ef3-4184-b602-6e39d590deae
 - [Architecture](#architecture)
 - [Supported Engines](#supported-engines)
 - [Approval Gate (`auto` / `ask` / `read-only`)](#approval-gate-auto--ask--read-only)
-- [Quick Start](#quick-start)
+- [Local Source Plugins (`~/.airhelm/plugins/`)](#local-source-plugins-airhelmplugins)
+- [Outbound Notifications](#outbound-notifications-feishu--slack--discord--webhook)
+- [Quick Start (One Command)](#quick-start-one-command)
 - [Remote Mobile Access (HTTPS / Reverse Proxy)](#remote-mobile-access-https--reverse-proxy)
 - [CLI Command Reference](#cli-command-reference)
 - [Configuration Reference](#configuration-reference)
@@ -40,11 +42,12 @@ https://github.com/user-attachments/assets/c6cd5a76-5ef3-4184-b602-6e39d590deae
 
 ## Why Airhelm?
 
-- **Multi-Engine Unified Console**: Switch between `Claude Code`, `Codex`, `Antigravity`, `DeepSeek`, and `CodeBuddy` from one mobile-first PWA (`web/`), including live mirroring and resumption of native desktop sessions.
-- **Mobile Approval Gate**: Run in `ask` mode when steering from your phone — write/mutation turns pause in `WAITING_APPROVAL` and show an interactive card (**Approve & Run**, **Read-only**, or **Reject**).
+- **Multi-Engine Unified Console**: Switch between `Claude Code`, `Codex`, `Antigravity`, `DeepSeek`, `CodeBuddy`, and external YAML engine plugins (`airhelm engine`) from one mobile-first PWA (`web/`), including live mirroring and resumption of native desktop sessions.
+- **Mobile Approval Gate & Restricted Share Pairing**: Run in `ask` mode for runtime tool-level approval (**Approve & Run**, **Read-only**, or **Reject**), or share read-only/scoped repo access to teammates via `airhelm pair --share` with instant revocation.
+- **Multi-User & Multi-Agent Group Rooms (`Rooms`)**: Collaborate in shared rooms where teammates bind their local agents (`@name` or `@all`), upload image attachments, and enforce reply quotas.
 - **Zero-Polluting Git Worktrees**: Every task executes inside an isolated worktree instead of mutating your primary checkout.
-- **Durable Pure-Go SQLite Persistence (`CGO_ENABLED=0`)**: Both the relay (`airhelm-server.db`) and local daemon (`tasks.db`) use WAL-mode SQLite so offline machines, history, and queued actions survive restarts.
-- **Cross-Platform Ops**: Interactive onboarding (`airhelm init`), macOS `launchd` & Linux `systemd --user` background services, `Dockerfile` + `docker-compose.yml`, and static binaries for `darwin`/`linux` (`amd64`/`arm64`).
+- **Durable Pure-Go SQLite Persistence (`CGO_ENABLED=0`)**: Both the relay (`airhelm-server.db`) and local daemon (`tasks.db`) use WAL-mode SQLite so offline machines, history, PWA Web Push subscriptions, and queued actions survive restarts.
+- **Cross-Platform Ops**: Interactive onboarding (`airhelm init`), invite-only TOFU enrollment (`enroll_mode: "invite"`), macOS `launchd` & Linux `systemd --user` background services, non-root `Dockerfile` + `docker-compose.yml`, and static binaries for `darwin`/`linux` (`amd64`/`arm64`).
 
 ---
 
@@ -242,7 +245,7 @@ server {
 | `airhelm up [-d]` | **One-command start**: auto-configures workspace/engines, starts built-in relay + daemon, and prints pairing QR/code (`-d` registers OS auto-start service; supports `--tunnel`, `--addr`, `--server`, `--engine`, `--mode`, `--local-only`). |
 | `airhelm down` | Gracefully stop Airhelm and remove background auto-start service. |
 | `airhelm [status]` | Show daemon status, Local/Remote URLs, PID, and active tasks (default). |
-| `airhelm pair` | Show QR/short pairing code (`--server <url>`), `pair list`, or `pair revoke [id]`. |
+| `airhelm pair` | Show QR/short pairing code (`--server <url>`), `--share` scoped/revocable sharing (`--repos`, `--engines`, `--ceiling`), `pair list`, or `pair revoke [id]`. |
 | `airhelm logs` | Tail live daemon logs (`tail -f`). |
 | `airhelm restart` | Restart background service smoothly. |
 | `airhelm update` | Self-update `airhelm` binary and restart cleanly. |
@@ -283,15 +286,32 @@ remote_control:
   # tls_ca_file: /path/to/ca.pem  # optional custom CA for self-signed relays
 ```
 
-### Relay Server Flags & Environment Variables (`airhelm-server`)
+### Relay Server Configuration (`airhelm-server -config config.yaml`)
 
-| Flag | Environment Variable | Default | Description |
-| --- | --- | --- | --- |
-| `-addr` | `AGENT_SERVER_ADDR` | `127.0.0.1:6790` | HTTP listen address (`0.0.0.0:6790` in Docker). |
-| `-data-dir` | `AGENT_SERVER_DATA_DIR` | `data/agent-server` | Directory for pairing records, `airhelm-server.db`, and local assets. |
-| `-bin-dir` | `AGENT_SERVER_BIN_DIR` | `bin` | Directory serving downloadable `airhelm` release binaries. |
-| `-web-dir` | `AGENT_SERVER_WEB_DIR` | `""` | Optional built frontend directory overriding the embedded bundle. |
-| — | `AGENT_BOOTSTRAP_SECRET` | `""` | Optional pre-shared `X-Agent-Bootstrap-Token` required on initial device registration. |
+`airhelm-server` loads its configuration from a YAML file passed via `-config` (default: `config.yaml` in the working directory; falls back to safe local defaults if omitted):
+
+```yaml
+addr: "127.0.0.1:6790"           # HTTP listen address (0.0.0.0:6790 in Docker)
+data_dir: "data/agent-server"    # Pairing records, airhelm-server.db, and local assets
+bin_dir: "bin"                   # Optional directory serving downloadable airhelm binaries
+web_dir: ""                      # Optional built frontend dir overriding the embedded bundle
+vapid_subject: ""                # Optional mailto:/https:// subject for PWA Web Push VAPID
+bootstrap_secret: ""             # Optional shared X-Agent-Bootstrap-Token (or AGENT_BOOTSTRAP_SECRET env)
+enroll_mode: "open"              # "open" (TOFU) | "invite" (requires one-time enroll tokens)
+admin_devices: []                # Device IDs granted server admin capabilities
+admin_sessions: []               # Session IDs granted server admin capabilities
+```
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `addr` | `127.0.0.1:6790` | HTTP listen address (`0.0.0.0:6790` in Docker). |
+| `data_dir` | `data/agent-server` | Directory for `agent_pairing.json`, `airhelm-server.db`, and local assets. |
+| `bin_dir` | `bin` | Directory serving downloadable `airhelm` release binaries. |
+| `web_dir` | `""` | Optional built frontend directory overriding the embedded bundle. |
+| `vapid_subject` | `mailto:push@airhelm.dev` | VAPID contact subject (`mailto:` or `https://`) for Web Push notifications. |
+| `bootstrap_secret` | `""` | Optional pre-shared `X-Agent-Bootstrap-Token` required on initial device registration (falls back to `AGENT_BOOTSTRAP_SECRET` env when empty). |
+| `enroll_mode` | `"open"` | Set to `"invite"` on shared/public relays to require one-time admin-issued enrollment tokens. |
+| `admin_devices` / `admin_sessions` | `[]` | Device IDs / session IDs permitted to manage enrollment tokens and dissolve any room. |
 
 ---
 
@@ -332,7 +352,7 @@ airhelm orch stop --id <childTaskId>
 ```bash
 make build      # Build web/dist + bin/airhelm + bin/airhelm-server
 make build-all  # Build cross-platform binaries in bin/dist/
-make test       # Build web/dist + run full Go test suite (go test -count=1 ./...)
+make test       # Build web/dist + run frontend Vitest + full Go test suite (go test -count=1 ./...)
 ```
 
 - [Contributing Guide](CONTRIBUTING.md)

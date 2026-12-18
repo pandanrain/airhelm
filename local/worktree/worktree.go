@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -92,13 +93,17 @@ func SaveAttachmentsToWorktree(worktreeDir string, rawAttachments any) []string 
 		}
 		targetFile := filepath.Join(assetsDir, safeName)
 
-		// 1. 若本身含有本地绝对路径，优先读取复制
+		// 1. 仅允许读取严格位于当前工作区目录内的本地文件，防止远端传入任意绝对路径读取敏感文件
 		if att.Path != "" && filepath.IsAbs(att.Path) {
-			if data, err := os.ReadFile(att.Path); err == nil && len(data) > 0 {
-				if err := os.WriteFile(targetFile, data, 0644); err == nil {
-					savedPaths = append(savedPaths, filepath.Join(".agent_task_assets", safeName))
-					continue
+			if isPathWithinDir(att.Path, worktreeDir) {
+				if data, err := os.ReadFile(att.Path); err == nil && len(data) > 0 {
+					if err := os.WriteFile(targetFile, data, 0600); err == nil {
+						savedPaths = append(savedPaths, filepath.Join(".agent_task_assets", safeName))
+						continue
+					}
 				}
+			} else {
+				log.Printf("⚠️ [WorktreeSecurity] 拒绝读取工作区外的本地附件路径: %s", att.Path)
 			}
 		}
 
@@ -135,26 +140,21 @@ func SaveAttachmentsToWorktree(worktreeDir string, rawAttachments any) []string 
 					}
 				}
 
-				// 安全客户端：重定向若脱离受控服务 Host，严禁转发凭据
-				client := &http.Client{
-					Timeout: 15 * time.Second,
-					CheckRedirect: func(req *http.Request, via []*http.Request) error {
-						if len(via) >= 10 {
-							return fmt.Errorf("stopped after 10 redirects")
-						}
-						if parsedServer == nil || !strings.EqualFold(req.URL.Host, parsedServer.Host) {
-							req.Header.Del("Authorization")
-							req.Header.Del("X-Agent-Device-ID")
-						}
-						return nil
-					},
+				if !isInternalGovHost {
+					if err := validateAttachmentTargetHost(parsedTarget); err != nil {
+						log.Printf("⚠️ [WorktreeSecurity] 拒绝下载不安全附件地址 %s: %v", downloadURL, err)
+						continue
+					}
 				}
+
+				// 安全客户端：非受控中继主机严禁访问私网/环回/云元数据地址；重定向若脱离受控服务 Host，严禁转发凭据
+				client := newSafeAttachmentHTTPClient(parsedServer, isInternalGovHost)
 				resp, err := client.Do(req)
 				if err == nil && resp.StatusCode == http.StatusOK {
 					data, readErr := io.ReadAll(io.LimitReader(resp.Body, 20*1024*1024))
 					resp.Body.Close()
 					if readErr == nil && len(data) > 0 {
-						if err := os.WriteFile(targetFile, data, 0644); err == nil {
+						if err := os.WriteFile(targetFile, data, 0600); err == nil {
 							savedPaths = append(savedPaths, filepath.Join(".agent_task_assets", safeName))
 						}
 					}
@@ -531,9 +531,13 @@ func RemoveWorktree(repoPath, worktreeDir string) error {
 		return fmt.Errorf("目标路径不是受管 Git Worktree: %s", worktreeDir)
 	}
 
-	// 路径安全约束：必须位于受管隔离工作区目录内 (包含 .worktrees 标记)
-	if !strings.Contains(worktreeDir, ".worktrees") {
-		log.Printf("⚠️ [WorktreeSecurity] 路径 %s 未包含 .worktrees 标记，禁止执行物理删除！", worktreeDir)
+	// 路径安全约束：解析符号链接后必须严格作为受管 .worktrees 目录的直接子目录
+	cleanWT := filepath.Clean(worktreeDir)
+	if resolvedWT, rErr := filepath.EvalSymlinks(cleanWT); rErr == nil {
+		cleanWT = resolvedWT
+	}
+	if filepath.Base(filepath.Dir(cleanWT)) != ".worktrees" {
+		log.Printf("⚠️ [WorktreeSecurity] 路径 %s 不在受管 .worktrees 目录下，禁止执行物理删除！", worktreeDir)
 		return fmt.Errorf("目标路径不在受管 Worktree 目录下: %s", worktreeDir)
 	}
 
@@ -619,3 +623,146 @@ func DetectGitProxy(repoDir string) string {
 	return ""
 }
 
+func isPathWithinDir(targetPath, baseDir string) bool {
+	if strings.TrimSpace(targetPath) == "" || strings.TrimSpace(baseDir) == "" {
+		return false
+	}
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return false
+	}
+	if resolved, rErr := filepath.EvalSymlinks(absBase); rErr == nil {
+		absBase = resolved
+	}
+	absTarget, err := filepath.Abs(targetPath)
+	if err != nil {
+		return false
+	}
+	resolvedTarget, err := filepath.EvalSymlinks(absTarget)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absBase, resolvedTarget)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+func isDisallowedAttachmentIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		if ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+			return true
+		}
+		if ip4[0] == 0 || ip4[0] >= 240 {
+			return true
+		}
+	}
+	return false
+}
+
+func validateAttachmentTargetHost(target *url.URL) error {
+	if target == nil || target.Hostname() == "" {
+		return fmt.Errorf("invalid attachment target URL")
+	}
+	host := target.Hostname()
+	if ip := net.ParseIP(host); ip != nil {
+		if isDisallowedAttachmentIP(ip) {
+			return fmt.Errorf("blocked attachment download to private/loopback address")
+		}
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return err
+	}
+	if len(ips) == 0 {
+		return fmt.Errorf("attachment host resolved to no addresses")
+	}
+	for _, ipAddr := range ips {
+		if isDisallowedAttachmentIP(ipAddr.IP) {
+			return fmt.Errorf("blocked attachment download to private/loopback address")
+		}
+	}
+	return nil
+}
+
+func isConfiguredAttachmentEnvProxy(reqURL *url.URL, addr string) bool {
+	if reqURL == nil {
+		return false
+	}
+	proxyURL, err := http.ProxyFromEnvironment(&http.Request{URL: reqURL})
+	if err != nil || proxyURL == nil || proxyURL.Host == "" {
+		return false
+	}
+	proxyHost := proxyURL.Host
+	if _, _, err := net.SplitHostPort(proxyHost); err != nil {
+		port := "80"
+		if strings.EqualFold(proxyURL.Scheme, "https") {
+			port = "443"
+		}
+		proxyHost = net.JoinHostPort(proxyHost, port)
+	}
+	return strings.EqualFold(addr, proxyHost)
+}
+
+func newSafeAttachmentHTTPClient(parsedServer *url.URL, allowRelayPrivate bool) *http.Client {
+	dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 15 * time.Second}
+	transport := &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		TLSHandshakeTimeout: 5 * time.Second,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			if allowRelayPrivate && parsedServer != nil && strings.EqualFold(host, parsedServer.Hostname()) {
+				return dialer.DialContext(ctx, network, addr)
+			}
+			if isConfiguredAttachmentEnvProxy(&url.URL{Scheme: "https", Host: "example.com"}, addr) ||
+				isConfiguredAttachmentEnvProxy(&url.URL{Scheme: "http", Host: "example.com"}, addr) {
+				return dialer.DialContext(ctx, network, addr)
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("attachment host resolved to no addresses")
+			}
+			for _, ipAddr := range ips {
+				if isDisallowedAttachmentIP(ipAddr.IP) {
+					return nil, fmt.Errorf("blocked attachment download to private/loopback address")
+				}
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+		},
+	}
+	return &http.Client{
+		Timeout:   15 * time.Second,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("stopped after 5 redirects")
+			}
+			if parsedServer == nil || !strings.EqualFold(req.URL.Host, parsedServer.Host) {
+				req.Header.Del("Authorization")
+				req.Header.Del("X-Agent-Device-ID")
+				if host := req.URL.Hostname(); host != "" {
+					if ip := net.ParseIP(host); ip != nil && isDisallowedAttachmentIP(ip) {
+						return fmt.Errorf("blocked redirect to private/loopback address")
+					}
+				}
+			}
+			return nil
+		},
+	}
+}

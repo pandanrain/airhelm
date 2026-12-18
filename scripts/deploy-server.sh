@@ -63,6 +63,7 @@ enroll_mode: ${DEPLOY_ENROLL_MODE}
 admin_devices: []
 admin_sessions: []
 CFG
+  chmod 600 '${DEPLOY_DIR}/config.yaml'
 fi
 
 sudo tee '/etc/systemd/system/${DEPLOY_SERVICE}.service' >/dev/null <<'UNIT'

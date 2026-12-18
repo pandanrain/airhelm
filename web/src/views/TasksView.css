@@ -62,9 +62,10 @@
 }
 
 .nav-rooms-svg {
-  width: 20px;
-  height: 20px;
+  width: 19px;
+  height: 19px;
   flex-shrink: 0;
+  display: block;
 }
 
 /* 顶部中间平台选择器 (Codex ▾ / Antigravity ▾ / DeepSeek ▾ / CodeBuddy ▾) */
@@ -426,16 +427,25 @@
 .btn-section-add-project {
   width: 24px;
   height: 24px;
+  padding: 0;
+  margin-right: 3px;
+  box-sizing: border-box;
+  flex-shrink: 0;
   border-radius: 7px;
   border: 1px solid var(--agent-border, #e5e7eb);
   background: var(--agent-surface, #ffffff);
   color: var(--agent-text-muted, #6b7280);
-  font-size: 16px;
-  line-height: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.add-project-svg {
+  width: 14px;
+  height: 14px;
+  display: block;
 }
 
 .btn-section-add-project:hover {
@@ -1567,11 +1577,75 @@
   vertical-align: middle;
 }
 
+.session-share-badge.is-ask {
+  background: #fffbeb;
+  color: #b45309;
+  border-color: #fcd34d;
+}
+
+.session-share-badge.is-auto {
+  background: #ecfdf5;
+  color: #047857;
+  border-color: #6ee7b7;
+}
+
 .grant-ceiling-row,
 .grant-chip-row {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.grant-ceiling-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 9999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  border: 1px solid var(--agent-border, #e2e8f0);
+  background: var(--agent-canvas, #f8fafc);
+  color: var(--agent-text-secondary, #475569);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.grant-ceiling-pill .safety-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.grant-ceiling-pill.is-read-only .safety-dot {
+  background: #3b82f6;
+}
+
+.grant-ceiling-pill.is-ask .safety-dot {
+  background: #f59e0b;
+}
+
+.grant-ceiling-pill.is-auto .safety-dot {
+  background: #10b981;
+}
+
+.grant-ceiling-pill.is-read-only.is-active {
+  border-color: #93c5fd;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.grant-ceiling-pill.is-ask.is-active {
+  border-color: #fcd34d;
+  background: #fffbeb;
+  color: #b45309;
+}
+
+.grant-ceiling-pill.is-auto.is-active {
+  border-color: #6ee7b7;
+  background: #ecfdf5;
+  color: #047857;
 }
 
 .grant-chip-btn {

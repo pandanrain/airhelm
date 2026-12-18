@@ -8,7 +8,7 @@ Airhelm bridges your phone/browser to coding CLIs running on your workstation. B
 
 | Component | Identity & Credential | Scope |
 | --- | --- | --- |
-| **Local Daemon (`airhelm`)** | `~/.airhelm/creds/agent-device.json` (`0600`) | Trust-On-First-Use (TOFU) device ID + secret (`X-Agent-Device-ID` / Bearer token). Optional `AGENT_BOOTSTRAP_SECRET` (`X-Agent-Bootstrap-Token`) restricts first-time device registration on shared relays. |
+| **Local Daemon (`airhelm`)** | `~/.airhelm/creds/agent-device.json` (`0600`) | Trust-On-First-Use (TOFU) device ID + secret (`X-Agent-Device-ID` / Bearer token). Set `enroll_mode: "invite"` or `bootstrap_secret` (YAML or `AGENT_BOOTSTRAP_SECRET` env) on `airhelm-server` to restrict first-time device registration on shared relays. |
 | **Browser / Mobile PWA** | Short-lived QR / 8-char pair code -> `airhelm_session` (`HttpOnly` cookie) + isolated `airhelm_session_token` | Scoped strictly to paired `deviceId`s. Audit or revoke anytime via `airhelm pair list` and `airhelm pair revoke [id]`. |
 | **Provider & Config Files** | `~/.airhelm/creds/` (`0700` / `0600`) and `~/.airhelm/config.yaml` (`0600`) | Stored with owner-only permissions; never uploaded to the relay server (protects tokens and webhook HMAC secrets). |
 
@@ -41,7 +41,7 @@ Local Source Plugins under `~/.airhelm/plugins/<id>/` execute locally as **trust
    - Blocks arbitrary outbound `fetch` / `XMLHttpRequest` / `WebSocket` / tracking-pixel exfiltration from third-party plugin HTML.
 4. **Safe `window.airhelm` Host Bridge**:
    - All messages are authenticated against a per-mount random `channelToken` and verified `event.source === frameRef.contentWindow`.
-   - **Authenticated Images without Token Leakage**: `airhelm.loadAsset(att)` fetches bytes on the host using the user's session credentials and transfers the `ArrayBuffer` to the iframe to create a local `blob:null/...` URL — session tokens never enter the sandbox.
+   - **Authenticated Images without Token Leakage**: `airhelm.loadAsset(att)` strictly allows same-origin `/api/agent/assets/view?key=...` URLs, fetches bytes on the host using the user's session credentials, and transfers the `ArrayBuffer` to the iframe to create a local `blob:null/...` URL — session tokens never enter the sandbox and arbitrary `/api/agent/*` endpoints cannot be queried.
    - **Safe External Links**: `airhelm.openUrl(url)` strictly allows `http:` and `https:` URLs and opens with `noopener,noreferrer`.
    - **Non-Silent Dispatch**: `airhelm.dispatch()` populates the Airhelm composer instead of executing an agent turn silently.
 

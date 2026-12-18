@@ -150,8 +150,8 @@ func TestGeminiAppBuiltinAdapterWithMockCLI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FindManifest failed: %v", err)
 	}
-	if mf.MaxConcurrency != 1 {
-		t.Fatalf("MaxConcurrency = %d, want 1", mf.MaxConcurrency)
+	if mf.MaxConcurrency != 10 {
+		t.Fatalf("MaxConcurrency = %d, want 10", mf.MaxConcurrency)
 	}
 	if len(mf.Command) != 3 || mf.Command[0] != "airhelm" || mf.Command[1] != "_engine" || mf.Command[2] != "gemini-app" {
 		t.Fatalf("unexpected command: %v", mf.Command)

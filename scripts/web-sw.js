@@ -10,6 +10,7 @@ function ownsPath(path) {
   if (APP_ROOT !== '/') return path.startsWith(APP_ROOT) || path.startsWith(new URL(self.registration.scope).pathname)
   return !path.startsWith('/api/')
     && !path.startsWith('/downloads/')
+    && path !== '/install.sh'
     && path !== '/healthz'
     && path !== '/readyz'
 }
@@ -76,6 +77,8 @@ self.addEventListener('fetch', (event) => {
       const revalidate = fetch(request, { cache: 'no-store' })
         .then(async (response) => {
           if (!response.ok || !ownsPath(new URL(response.url).pathname)) return response
+          const contentType = (response.headers.get('content-type') || '').toLowerCase()
+          if (!contentType.includes('text/html')) return response
           const copy = response.clone()
           let changed = false
           if (cached) {
@@ -167,7 +170,15 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
   const rawUrl = (event.notification && event.notification.data && event.notification.data.url) || APP_ROOT
-  const targetUrl = new URL(rawUrl, self.location.origin).href
+  let resolvedUrl
+  try {
+    resolvedUrl = new URL(rawUrl, self.location.origin)
+  } catch {
+    resolvedUrl = new URL(APP_ROOT, self.location.origin)
+  }
+  const targetUrl = resolvedUrl.origin === self.location.origin
+    ? resolvedUrl.href
+    : new URL(APP_ROOT, self.location.origin).href
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clientList) => {

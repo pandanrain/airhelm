@@ -70,7 +70,7 @@
         <div v-if="agentAuth.pairPreview.shareGrant?.role === 'share'" class="pair-share-grant-box">
           <div class="pair-share-grant-head">
             <span class="pair-share-badge">受限分享 · Share</span>
-            <span class="pair-share-ceiling font-mono">{{ agentAuth.pairPreview.shareGrant.approvalCeiling === 'ask' ? '审批 ask' : '只读 read-only' }}</span>
+            <span class="pair-share-ceiling font-mono">{{ agentAuth.pairPreview.shareGrant.approvalCeiling === 'auto' ? '自动 auto' : agentAuth.pairPreview.shareGrant.approvalCeiling === 'ask' ? '审批 ask' : '只读 read-only' }}</span>
           </div>
           <div class="pair-share-grant-meta">
             <span>项目: {{ agentAuth.pairPreview.shareGrant.allowedRepos?.length ? agentAuth.pairPreview.shareGrant.allowedRepos.join(', ') : '不限' }}</span>

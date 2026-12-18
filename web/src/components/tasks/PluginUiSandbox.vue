@@ -262,7 +262,20 @@ async function handleBridgeCall(method: string, params: any): Promise<{ result: 
       const att = params?.attachment
       const url = resolveAssetUrl(att)
       if (!url) return { result: { buffer: null, mime: '' } }
-      const resp = await fetch(url, { credentials: 'include' })
+      let parsed: URL
+      try {
+        parsed = new URL(url, window.location.origin)
+      } catch {
+        throw new Error('Invalid asset URL')
+      }
+      if (
+        parsed.origin !== window.location.origin ||
+        parsed.pathname !== '/api/agent/assets/view' ||
+        !parsed.searchParams.get('key')
+      ) {
+        throw new Error('Asset bridge only permits same-origin /api/agent/assets/view keys')
+      }
+      const resp = await fetch(parsed.toString(), { credentials: 'include' })
       if (!resp.ok) throw new Error(`Asset HTTP ${resp.status}`)
       const mime = resp.headers.get('content-type') || att?.type || 'image/png'
       const buffer = await resp.arrayBuffer()
@@ -347,6 +360,7 @@ async function handleBridgeCall(method: string, params: any): Promise<{ result: 
 
 function onIframeMessage(ev: MessageEvent) {
   if (!frameRef.value || ev.source !== frameRef.value.contentWindow) return
+  if (ev.origin && ev.origin !== 'null') return
   const data = ev.data
   if (!data || data.source !== 'airhelm-plugin-ui' || data.token !== activeChannelToken || !data.id) return
   void handleBridgeCall(String(data.method || ''), data.params)

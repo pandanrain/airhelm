@@ -2,7 +2,7 @@ package proto
 
 import "time"
 
-const Version = "1.3.0"
+const Version = "1.3.1"
 
 // RepoSummary 描述仓库名称、本地物理路径与线上正式主干分支
 type RepoSummary struct {
@@ -76,19 +76,19 @@ type DoctorReport struct {
 
 // HeartbeatRequest 是端侧 airhelm 向 agentserver 上报的统一心跳协议
 type HeartbeatRequest struct {
-	AgentRuntime     *AgentRuntimeInfo   `json:"agentRuntime,omitempty"`
-	DeviceID         string              `json:"deviceId"`
-	Hostname         string              `json:"hostname"`
-	Timestamp        int64               `json:"timestamp"`
-	Tasks            []*Task             `json:"tasks"`
-	CompletedActions []ActionACK         `json:"completedActions,omitempty"`
-	AvailableRepos   []string                      `json:"availableRepos,omitempty"`
-	RepoDetails      []RepoSummary                 `json:"repoDetails,omitempty"`
-	SourcePlugins    []SourcePluginDescriptor      `json:"sourcePlugins,omitempty"`
-	SourceItems      map[string][]SourceItem       `json:"sourceItems,omitempty"`
-	SourceResults    []SourceQueryResult           `json:"sourceResults,omitempty"`
-	Engines          []EngineInfo                  `json:"engines,omitempty"`
-	DoctorReport     *DoctorReport       `json:"doctorReport,omitempty"`
+	AgentRuntime     *AgentRuntimeInfo        `json:"agentRuntime,omitempty"`
+	DeviceID         string                   `json:"deviceId"`
+	Hostname         string                   `json:"hostname"`
+	Timestamp        int64                    `json:"timestamp"`
+	Tasks            []*Task                  `json:"tasks"`
+	CompletedActions []ActionACK              `json:"completedActions,omitempty"`
+	AvailableRepos   []string                 `json:"availableRepos,omitempty"`
+	RepoDetails      []RepoSummary            `json:"repoDetails,omitempty"`
+	SourcePlugins    []SourcePluginDescriptor `json:"sourcePlugins,omitempty"`
+	SourceItems      map[string][]SourceItem  `json:"sourceItems,omitempty"`
+	SourceResults    []SourceQueryResult      `json:"sourceResults,omitempty"`
+	Engines          []EngineInfo             `json:"engines,omitempty"`
+	DoctorReport     *DoctorReport            `json:"doctorReport,omitempty"`
 }
 
 type HeartbeatResponse struct {
@@ -122,7 +122,7 @@ type DeviceGrant struct {
 	Role            string   `json:"role"`                      // "owner" | "share"
 	AllowedRepos    []string `json:"allowedRepos,omitempty"`    // 允许访问的仓库/项目名；空表示不限
 	AllowedEngines  []string `json:"allowedEngines,omitempty"`  // 允许使用的引擎；空表示不限
-	ApprovalCeiling string   `json:"approvalCeiling,omitempty"` // "read-only" | "ask"（share 默认 read-only，不允许 auto）
+	ApprovalCeiling string   `json:"approvalCeiling,omitempty"` // "read-only" | "ask" | "auto"（share 默认 read-only）
 	ExpiresAt       int64    `json:"expiresAt,omitempty"`       // 可选：过期时间戳（秒，0 表示不过期）
 }
 
@@ -198,9 +198,9 @@ type PairStatusResponse struct {
 }
 
 type PairedSessionSummary struct {
-	SessionID    string   `json:"sessionId"`
-	Label        string   `json:"label,omitempty"`
-	CreatedAt    int64    `json:"createdAt"`
+	SessionID    string                  `json:"sessionId"`
+	Label        string                  `json:"label,omitempty"`
+	CreatedAt    int64                   `json:"createdAt"`
 	LastActiveAt int64                   `json:"lastActiveAt"`
 	Current      bool                    `json:"current,omitempty"`
 	DeviceIDs    []string                `json:"deviceIds,omitempty"`

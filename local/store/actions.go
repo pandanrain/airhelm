@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/pandanrain/airhelm/local/paths"
 	"github.com/pandanrain/airhelm/local/model"
+	"github.com/pandanrain/airhelm/local/paths"
 )
 
 // ActionJournalData 持久化的 Action 执行与 ACK 队列结构
@@ -73,7 +73,7 @@ func (j *ActionJournal) load() error {
 }
 
 func (j *ActionJournal) flushLocked() error {
-	if err := os.MkdirAll(filepath.Dir(j.filePath), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(j.filePath), 0700); err != nil {
 		return err
 	}
 
@@ -98,7 +98,7 @@ func (j *ActionJournal) flushLocked() error {
 	}
 
 	tmpFile := j.filePath + ".tmp"
-	if err := os.WriteFile(tmpFile, bytes, 0644); err != nil {
+	if err := os.WriteFile(tmpFile, bytes, 0600); err != nil {
 		return err
 	}
 	return os.Rename(tmpFile, j.filePath)

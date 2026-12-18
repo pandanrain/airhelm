@@ -6,7 +6,7 @@ command:
   - _engine
   - gemini-app
 default_model: gemini-app-task
-max_concurrency: 1
+max_concurrency: 10
 probe_timeout_sec: 10
 supports_resume: true
 supports_read_only: true

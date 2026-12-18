@@ -350,18 +350,51 @@ func (s *Server) HandleAirhelmBinary(w http.ResponseWriter, r *http.Request) {
 	if archName == "" {
 		archName = "arm64"
 	}
+	osName = strings.ToLower(strings.TrimSpace(osName))
+	archName = strings.ToLower(strings.TrimSpace(archName))
+	switch osName {
+	case "darwin", "linux":
+	default:
+		writeError(w, http.StatusBadRequest, "unsupported os parameter")
+		return
+	}
+	switch archName {
+	case "amd64", "arm64":
+	default:
+		writeError(w, http.StatusBadRequest, "unsupported arch parameter")
+		return
+	}
 
 	targetFile := fmt.Sprintf("airhelm-%s-%s", osName, archName)
-	candidates := []string{
-		filepath.Join(s.cfg.BinDir, "dist", targetFile),
-		filepath.Join(s.cfg.BinDir, targetFile),
-		filepath.Join("bin", "dist", targetFile),
-		filepath.Join("bin", targetFile),
-		filepath.Join("/app/bin/dist", targetFile),
-		filepath.Join(s.cfg.BinDir, "airhelm"),
-		filepath.Join("bin", "airhelm"),
+	type candidateSpec struct {
+		baseDir string
+		relPath string
 	}
-	for _, cand := range candidates {
+	candidates := []candidateSpec{
+		{s.cfg.BinDir, filepath.Join("dist", targetFile)},
+		{s.cfg.BinDir, targetFile},
+		{"bin", filepath.Join("dist", targetFile)},
+		{"bin", targetFile},
+		{"/app/bin/dist", targetFile},
+		{s.cfg.BinDir, "airhelm"},
+		{"bin", "airhelm"},
+	}
+	for _, spec := range candidates {
+		if strings.TrimSpace(spec.baseDir) == "" {
+			continue
+		}
+		absBase, err := filepath.Abs(spec.baseDir)
+		if err != nil {
+			continue
+		}
+		cand, err := filepath.Abs(filepath.Join(absBase, spec.relPath))
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(absBase, cand)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			continue
+		}
 		if data, err := os.ReadFile(cand); err == nil && len(data) > 0 {
 			w.Header().Set("Content-Type", "application/octet-stream")
 			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", targetFile))

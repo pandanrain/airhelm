@@ -299,13 +299,15 @@ func (m *Manager) runPlugin(ctx context.Context, mf Manifest, action string, req
 	cmd.Dir = mf.Dir
 	cmd.Stdin = bytes.NewReader(stdinBytes)
 
+	pluginCredsDir := filepath.Join(paths.CredsDirForDir(m.rootDir), "plugins", mf.ID)
+	_ = os.MkdirAll(pluginCredsDir, 0700)
 	env := append([]string{}, os.Environ()...)
 	env = append(env,
 		"AIRHELM_PLUGIN_ID="+mf.ID,
 		"AIRHELM_PLUGIN_ACTION="+action,
 		"AIRHELM_PLUGIN_DIR="+mf.Dir,
 		"AIRHELM_DIR="+paths.ResolveDir(m.rootDir),
-		"AIRHELM_CREDS_DIR="+paths.CredsDirForDir(m.rootDir),
+		"AIRHELM_CREDS_DIR="+pluginCredsDir,
 	)
 	if m.workspaceRoot != "" {
 		env = append(env, "AIRHELM_WORKSPACE_ROOT="+m.workspaceRoot)

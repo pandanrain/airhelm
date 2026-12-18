@@ -135,7 +135,7 @@ func TestResolveCustomTaskRepoFallback(t *testing.T) {
 		Repos:         map[string]config.RepoConfig{},
 	})
 
-	resolved, err := mgr.resolveCustomTaskRepo("ai_novel", nestedNonGit)
+	resolved, err := mgr.resolveCustomTaskRepo("ai_novel", nestedNonGit, "")
 	if err != nil {
 		t.Fatalf("expected fallback repo_path to resolve, got %v", err)
 	}
@@ -147,7 +147,15 @@ func TestResolveCustomTaskRepoFallback(t *testing.T) {
 	if err := os.MkdirAll(protectedDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mgr.resolveCustomTaskRepo("ai_novel", protectedDir); err == nil {
+	if _, err := mgr.resolveCustomTaskRepo("ai_novel", protectedDir, ""); err == nil {
 		t.Fatal("expected protected fallback path to be rejected")
+	}
+
+	outsideDir := filepath.Join(tmpHome, "outside_workspace_repo")
+	if err := os.MkdirAll(outsideDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.resolveCustomTaskRepo("outside", outsideDir, ""); err == nil {
+		t.Fatal("expected repo_path outside workspace_root to be rejected")
 	}
 }

@@ -4,6 +4,19 @@ All notable changes to **Airhelm** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.1] - 2026-12-18
+
+### Added
+- **Share Mode `auto` Ceiling & UI Polish**: Added optional `--mode auto` support for `airhelm pair --share` and `Scope` editing in `DeviceManagerSheet` / `AgentPairCard` (keeping `read-only` as default), updated `TasksView` icons, and increased `gemini-app` preset `max_concurrency` to `10`.
+- **Server Graceful Shutdown & Security Regression Tests**: Added `SIGINT`/`SIGTERM` graceful shutdown with `srv.Close()` in `cmd/airhelm-server/main.go`, plus security regression test suites (`server/security_audit_test.go`, `web/src/utils/__tests__/agentChatSecurity.spec.ts`, and expanded `ToolApproval` / `Worktree` / `Ingress` / `PluginUiSandbox` / `Install` checks).
+
+### Changed
+- **CI, Supply-Chain & Docs Hardening**: Added `npm --prefix web test`, `gofmt`, `go vet`, and `go test -race` checks to `.github/workflows/ci.yml`; enforced SHA-256 `checksums.txt` verification in `scripts/install.sh` and `local/binutil/install.go`; unified lowercase `pandanrain/airhelm` repo references; tightened directory/file permissions (`0700`/`0600`) and non-root `Dockerfile` execution; and synchronized `README.md`, `README.zh-CN.md`, `SECURITY.md`, `CONTRIBUTING.md`, `docs/security.md`, and `docs/plugins.md`.
+
+### Security & Fixed
+- **Relay Server Security**: Prevented unauthenticated path traversal in `HandleAirhelmBinary`, cross-device `HandlePairGrant` IDOR, Web Push SSRF (blocking private/loopback/link-local/CGNAT IPs, disabling redirects, hiding upstream bodies, and filtering by `OwnsDevice`/`RepoAllowed`), cross-tenant `HandleDeleteTaskAssets` (preserving deletion-tombstone cleanup), `HandleHeartbeat` pre-auth gzip decompression, `HandlePostDoctorRefresh` GET requests, `HandleRoomJoin` missing rate limit, `HandleRoomCallback` missing `target_agent_id` scope, `HandleAdminEnrollTokens` data race, and inline SVG XSS (`CSP: sandbox` + `Content-Disposition: attachment` + `Cache-Control: private`).
+- **Local Daemon & Frontend Isolation**: Blocked out-of-worktree `att.Path` reads and attachment SSRF in `local/worktree`, closed shell/flag approval bypasses (`&`, `\r`, `git --output`, `go test -exec`) and missing-task fail-open in `local/executor/tool_approval.go`, inherited parent `ApprovalMode` in `local/orch`, enforced `workspace_root` / `RepoPath` and `sessionID` traversal guards, isolated per-plugin `AIRHELM_CREDS_DIR`, filtered dangerous `env` keys in `local/engines`, restricted `PluginUiSandbox` `loadAsset` bridge to `/api/agent/assets/view`, stripped `style` and `data:image/svg+xml` in `renderMarkdown`, and hardened `scripts/web-sw.js` against `/install.sh` cache poisoning and cross-origin push navigation.
+
 ## [1.3.0] - 2026-12-18
 
 ### Added

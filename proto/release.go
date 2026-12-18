@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const DefaultGitHubRepo = "pandanrain/Airhelm"
+const DefaultGitHubRepo = "pandanrain/airhelm"
 
 var GitHubReleaseBaseURL = "https://github.com"
 

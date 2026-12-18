@@ -46,13 +46,14 @@ func (s *LocalStore) ensureSQLiteLocked() (*sql.DB, error) {
 	if s.dbPath == "" {
 		s.dbPath = deriveSQLitePath(s.filePath)
 	}
-	if err := os.MkdirAll(filepath.Dir(s.dbPath), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(s.dbPath), 0700); err != nil {
 		return nil, err
 	}
 	db, err := sql.Open("sqlite", s.dbPath)
 	if err != nil {
 		return nil, err
 	}
+	_ = os.Chmod(s.dbPath, 0600)
 	db.SetMaxOpenConns(1)
 	pragmas := []string{
 		"PRAGMA journal_mode=WAL;",

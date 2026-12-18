@@ -295,13 +295,13 @@ func parseAntigravityModels(output string) []EngineModelOption {
 	}
 
 	type groupedModel struct {
-		baseID       string
-		baseLabel    string
-		firstRawID   string
-		firstLabel   string
-		firstEffort  string
-		efforts      map[string]bool
-		standalone   bool
+		baseID      string
+		baseLabel   string
+		firstRawID  string
+		firstLabel  string
+		firstEffort string
+		efforts     map[string]bool
+		standalone  bool
 	}
 	var order []string
 	groups := make(map[string]*groupedModel)

@@ -78,8 +78,8 @@ func isSafeReadOnlyShellCommand(command string) bool {
 	if cmd == "" {
 		return false
 	}
-	// Reject shell chaining, pipes to mutating commands, redirection, or subshells.
-	for _, meta := range []string{">", ">>", ";", "&&", "||", "|", "`", "$(", "\n"} {
+	// Reject shell chaining, backgrounding, pipes to mutating commands, redirection, or subshells.
+	for _, meta := range []string{">", ">>", ";", "&", "&&", "||", "|", "`", "$(", "\n", "\r"} {
 		if strings.Contains(cmd, meta) {
 			return false
 		}
@@ -97,6 +97,11 @@ func isSafeReadOnlyShellCommand(command string) bool {
 		}
 		switch fields[1] {
 		case "status", "diff", "log", "show", "rev-parse", "ls-files":
+			for _, arg := range fields[2:] {
+				if arg == "--output" || strings.HasPrefix(arg, "--output=") || arg == "-o" || strings.HasPrefix(arg, "-o=") {
+					return false
+				}
+			}
 			return true
 		case "branch":
 			// Only read-only branch listing (no -D, -d, -m, -M, or branch creation args)
@@ -108,7 +113,19 @@ func isSafeReadOnlyShellCommand(command string) bool {
 			return true
 		}
 	case "go":
-		return len(fields) >= 2 && (fields[1] == "test" || fields[1] == "vet" || fields[1] == "list" || fields[1] == "version")
+		if len(fields) < 2 {
+			return false
+		}
+		if fields[1] == "test" || fields[1] == "vet" || fields[1] == "list" || fields[1] == "version" {
+			for _, arg := range fields[2:] {
+				if arg == "-exec" || strings.HasPrefix(arg, "-exec=") ||
+					arg == "-toolexec" || strings.HasPrefix(arg, "-toolexec=") ||
+					arg == "-o" || strings.HasPrefix(arg, "-o=") {
+					return false
+				}
+			}
+			return true
+		}
 	case "npm", "pnpm", "yarn":
 		return len(fields) >= 2 && fields[1] == "test"
 	case "vitest", "pytest", "jest":
@@ -124,12 +141,12 @@ func isSafeReadOnlyShellCommand(command string) bool {
 func (m *ExecutorManager) RequestToolApproval(ctx context.Context, input ToolApprovalInput) (ToolApprovalDecision, string, error) {
 	taskID := strings.TrimSpace(input.TaskID)
 	if taskID == "" {
-		return DecisionAllow, "no task context", nil
+		return DecisionDeny, "missing task context", nil
 	}
 
 	task, err := store.GetStore().GetTask(taskID)
 	if err != nil || task == nil {
-		return DecisionAllow, "task not found", nil
+		return DecisionDeny, "task not found", nil
 	}
 	cfg, cfgErr := config.LoadConfig()
 	if cfgErr != nil {

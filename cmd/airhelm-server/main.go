@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -8,7 +9,9 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	agentserver "github.com/pandanrain/airhelm/server"
@@ -58,6 +61,7 @@ func main() {
 	}
 
 	srv := agentserver.New(fileCfg.ToServerConfig())
+	defer func() { _ = srv.Close() }()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -99,6 +103,18 @@ func main() {
 		IdleTimeout:       120 * time.Second,
 	}
 
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		sig := <-sigCh
+		log.Printf("[agent-server] received signal %v, shutting down gracefully...", sig)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := httpServer.Shutdown(ctx); err != nil {
+			log.Printf("[agent-server] graceful shutdown error: %v", err)
+		}
+	}()
+
 	log.Printf("[agent-server] listening on %s (data=%s, bin=%s)", fileCfg.Addr, fileCfg.DataDir, fileCfg.BinDir)
 	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("[agent-server] server failed: %v", err)
@@ -112,7 +128,7 @@ func withRecovery(next http.Handler) http.Handler {
 				log.Printf("[agent-server PANIC] %s %s: %v", r.Method, r.URL.Path, rec)
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
 				w.WriteHeader(http.StatusInternalServerError)
-				_ = json.NewEncoder(w).Encode(map[string]any{"code": 500, "message": "服务内部异常"})
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 500, "message": "internal server error"})
 			}
 		}()
 		next.ServeHTTP(w, r)
@@ -124,7 +140,7 @@ func withSecurityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.myqcloud.com; font-src 'self' data:; connect-src 'self' https://*.myqcloud.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'")
 		next.ServeHTTP(w, r)
 	})
 }

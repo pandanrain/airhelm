@@ -228,12 +228,27 @@ func (m *Manager) resolveCommand(mf Manifest, extraArgs ...string) (string, []st
 	return exe, args, nil
 }
 
+var blockedEngineEnvKeys = map[string]bool{
+	"LD_PRELOAD":            true,
+	"LD_LIBRARY_PATH":       true,
+	"DYLD_INSERT_LIBRARIES": true,
+	"DYLD_LIBRARY_PATH":     true,
+	"DYLD_FRAMEWORK_PATH":   true,
+	"PATH":                  true,
+	"IFS":                   true,
+	"BASH_ENV":              true,
+	"ENV":                   true,
+	"NODE_OPTIONS":          true,
+}
+
 func (m *Manager) buildEnv(mf Manifest, action string, extra ...string) []string {
 	env := append([]string{}, os.Environ()...)
 	for k, v := range mf.Env {
-		if strings.TrimSpace(k) != "" {
-			env = append(env, k+"="+v)
+		key := strings.TrimSpace(k)
+		if key == "" || blockedEngineEnvKeys[strings.ToUpper(key)] {
+			continue
 		}
+		env = append(env, key+"="+v)
 	}
 	env = append(env,
 		"AIRHELM_ENGINE_ID="+mf.ID,
@@ -463,24 +478,31 @@ func InitScaffoldForDir(rootDir, id, name string) (string, error) {
 		return "", err
 	}
 
-	yamlContent := fmt.Sprintf(`id: %s
-name: %s
-description: Custom external engine plugin
-icon: "🤖"
-command:
-  - python3
-  - ./run.py
-default_model: default
-max_concurrency: 1
-probe_timeout_sec: 8
-supports_resume: true
-supports_read_only: false
-models:
-  - label: Default
-    value: default
-    desc: Default model provided by %s
-    effortMode: none
-`, id, name, name)
+	scaffoldManifest := Manifest{
+		ID:               id,
+		Name:             name,
+		Description:      "Custom external engine plugin",
+		Icon:             "🤖",
+		Command:          []string{"python3", "./run.py"},
+		DefaultModel:     "default",
+		MaxConcurrency:   1,
+		ProbeTimeoutSec:  8,
+		SupportsResume:   true,
+		SupportsReadOnly: false,
+		Models: []proto.EngineModelOption{
+			{
+				Label:      "Default",
+				Value:      "default",
+				Desc:       "Default model provided by " + name,
+				EffortMode: "none",
+			},
+		},
+	}
+	yamlBytes, err := yaml.Marshal(scaffoldManifest)
+	if err != nil {
+		return "", err
+	}
+	yamlContent := string(yamlBytes)
 
 	scriptContent := `#!/usr/bin/env python3
 import json

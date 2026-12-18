@@ -22,13 +22,24 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Build web console
+      - name: Build and test web console
         run: |
           npm --prefix web ci
+          npm --prefix web test
           npm --prefix web run build
 
+      - name: Check Go formatting and vet
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "The following Go files are not gofmt-formatted:"
+            echo "$unformatted"
+            exit 1
+          fi
+          go vet ./...
+
       - name: Run Go test suite
-        run: go test -count=1 ./...
+        run: go test -race -count=1 ./...
 
       - name: Build cross-platform binaries
         run: |

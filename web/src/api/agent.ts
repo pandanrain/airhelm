@@ -72,7 +72,7 @@ export interface DeviceGrant {
   role: 'owner' | 'share' | string
   allowedRepos?: string[]
   allowedEngines?: string[]
-  approvalCeiling?: 'read-only' | 'ask' | string
+  approvalCeiling?: 'read-only' | 'ask' | 'auto' | string
   expiresAt?: number
 }
 
@@ -194,7 +194,7 @@ export const updateAgentPairGrant = (params: {
   deviceId: string
   allowedRepos?: string[]
   allowedEngines?: string[]
-  approvalCeiling?: 'read-only' | 'ask' | string
+  approvalCeiling?: 'read-only' | 'ask' | 'auto' | string
   expiresAt?: number
 }): Promise<{ grant: DeviceGrant; sessions?: PairedSessionSummary[] }> =>
   agentApi.post('/agent/pair/grant', params)

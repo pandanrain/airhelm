@@ -688,12 +688,12 @@ func scanCodexSessions(home string, cutoff time.Time) []*model.Task {
 				}
 
 				tasks = append(tasks, &model.Task{
-					ID:               fmt.Sprintf("codex:%s", th.ID),
-					NativeSessionID:  th.ID,
-					SourceType:       "native_session",
-					SourceID:         th.ID,
-					RepoName:         repoName,
-					RepoPath:         repoPath,
+					ID:              fmt.Sprintf("codex:%s", th.ID),
+					NativeSessionID: th.ID,
+					SourceType:      "native_session",
+					SourceID:        th.ID,
+					RepoName:        repoName,
+					RepoPath:        repoPath,
 					WorktreePath: func() string {
 						if isWorktreeDir(th.Cwd) {
 							return th.Cwd
@@ -803,12 +803,12 @@ LIMIT 200;`
 					}
 
 					tasks = append(tasks, &model.Task{
-						ID:               fmt.Sprintf("codex:%s", r.ThreadID),
-						NativeSessionID:  r.ThreadID,
-						SourceType:       "native_session",
-						SourceID:         r.ThreadID,
-						RepoName:         repoName,
-						RepoPath:         repoPath,
+						ID:              fmt.Sprintf("codex:%s", r.ThreadID),
+						NativeSessionID: r.ThreadID,
+						SourceType:      "native_session",
+						SourceID:        r.ThreadID,
+						RepoName:        repoName,
+						RepoPath:        repoPath,
 						WorktreePath: func() string {
 							if isWorktreeDir(r.CWD) {
 								return r.CWD
@@ -905,12 +905,12 @@ LIMIT 200;`
 					}
 
 					tasks = append(tasks, &model.Task{
-						ID:               fmt.Sprintf("codex:%s", r.ID),
-						NativeSessionID:  r.ID,
-						SourceType:       "native_session",
-						SourceID:         r.ID,
-						RepoName:         repoName,
-						RepoPath:         repoPath,
+						ID:              fmt.Sprintf("codex:%s", r.ID),
+						NativeSessionID: r.ID,
+						SourceType:      "native_session",
+						SourceID:        r.ID,
+						RepoName:        repoName,
+						RepoPath:        repoPath,
 						WorktreePath: func() string {
 							if isWorktreeDir(r.CWD) {
 								return r.CWD
@@ -1053,12 +1053,12 @@ func scanCodeBuddySessions(home string, cutoff time.Time) []*model.Task {
 		}
 
 		tasks = append(tasks, &model.Task{
-			ID:               taskID,
-			NativeSessionID:  s.ID,
-			SourceType:       "native_session",
-			SourceID:         s.ID,
-			RepoName:         repoName,
-			RepoPath:         repoPath,
+			ID:              taskID,
+			NativeSessionID: s.ID,
+			SourceType:      "native_session",
+			SourceID:        s.ID,
+			RepoName:        repoName,
+			RepoPath:        repoPath,
 			WorktreePath: func() string {
 				if isWorktreeDir(s.Cwd) {
 					return s.Cwd
@@ -1101,12 +1101,12 @@ func scanClaudeSessions(cutoff time.Time) []*model.Task {
 		}
 
 		tasks = append(tasks, &model.Task{
-			ID:               taskID,
-			NativeSessionID:  s.ID,
-			SourceType:       "native_session",
-			SourceID:         s.ID,
-			RepoName:         repoName,
-			RepoPath:         repoPath,
+			ID:              taskID,
+			NativeSessionID: s.ID,
+			SourceType:      "native_session",
+			SourceID:        s.ID,
+			RepoName:        repoName,
+			RepoPath:        repoPath,
 			WorktreePath: func() string {
 				if isWorktreeDir(s.Cwd) {
 					return s.Cwd
@@ -1155,12 +1155,12 @@ func scanDeepSeekSessions(cutoff time.Time) []*model.Task {
 		}
 
 		tasks = append(tasks, &model.Task{
-			ID:               taskID,
-			NativeSessionID:  s.ID,
-			SourceType:       "native_session",
-			SourceID:         s.ID,
-			RepoName:         repoName,
-			RepoPath:         repoPath,
+			ID:              taskID,
+			NativeSessionID: s.ID,
+			SourceType:      "native_session",
+			SourceID:        s.ID,
+			RepoName:        repoName,
+			RepoPath:        repoPath,
 			WorktreePath: func() string {
 				if isWorktreeDir(s.Cwd) {
 					return s.Cwd
@@ -1341,7 +1341,6 @@ func FindNativeSessionPath(engine, nativeSessionID string) string {
 	}
 	return ""
 }
-
 
 func validNativeSessionID(id string) bool {
 	return id != "" && id != "." && id != ".." && filepath.Base(id) == id && !strings.ContainsAny(id, "*?[]")
@@ -1897,32 +1896,32 @@ func InspectNativeSession(engine, nativeSessionID string) ([]model.ChatMessage, 
 		detail, err := deepseekclient.ReadSessionDetail(nativeSessionID)
 		if err != nil {
 			return nil, status, currentStage, err
-				}
-			for _, turn := range detail.Turns {
-				if turn.Prompt != "" {
-					atts := extractAttachmentsFromPromptText(home, turn.Prompt)
-					cleanedPrompt := cleanPromptTags(turn.Prompt)
-					if cleanedPrompt != "" || len(atts) > 0 {
-						msg := model.ChatMessage{
-							ID:          fmt.Sprintf("ds:%d:user", turn.Turn),
-							Role:        "user",
-							Content:     cleanedPrompt,
-							Attachments: atts,
-							CreatedAt:   detail.CreatedAt,
-							Status:      "completed",
-						}
-						model.EnrichOrchMessage(&msg)
-						chatHistory = append(chatHistory, msg)
+		}
+		for _, turn := range detail.Turns {
+			if turn.Prompt != "" {
+				atts := extractAttachmentsFromPromptText(home, turn.Prompt)
+				cleanedPrompt := cleanPromptTags(turn.Prompt)
+				if cleanedPrompt != "" || len(atts) > 0 {
+					msg := model.ChatMessage{
+						ID:          fmt.Sprintf("ds:%d:user", turn.Turn),
+						Role:        "user",
+						Content:     cleanedPrompt,
+						Attachments: atts,
+						CreatedAt:   detail.CreatedAt,
+						Status:      "completed",
 					}
-				}
-				if turn.Response != "" {
-					chatHistory = append(chatHistory, model.ChatMessage{
-					ID: fmt.Sprintf("ds:%d:assistant", turn.Turn), Role: "assistant",
-					Content: turn.Response, CreatedAt: detail.UpdatedAt, Status: "completed",
-					})
+					model.EnrichOrchMessage(&msg)
+					chatHistory = append(chatHistory, msg)
 				}
 			}
-			if detail.IsLocked {
+			if turn.Response != "" {
+				chatHistory = append(chatHistory, model.ChatMessage{
+					ID: fmt.Sprintf("ds:%d:assistant", turn.Turn), Role: "assistant",
+					Content: turn.Response, CreatedAt: detail.UpdatedAt, Status: "completed",
+				})
+			}
+		}
+		if detail.IsLocked {
 			status, currentStage = model.StatusRunning, "DeepSeek Harness 正在执行"
 		}
 
@@ -2224,7 +2223,6 @@ func inputDescSanitized(s string) string {
 	}
 	return s
 }
-
 
 type uploadedAssetEntry struct {
 	Key        string

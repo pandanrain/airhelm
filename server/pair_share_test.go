@@ -104,15 +104,15 @@ func TestSharePairGrantsAndHardcodedBoundaries(t *testing.T) {
 		t.Fatalf("unexpected owner session: %+v", ownerSession)
 	}
 
-	// 3. Start a --share pair (even if caller passes approvalCeiling:"auto", server clamps to "read-only").
+	// 3. Start a --share pair with default ceiling (empty -> server normalizes to "read-only").
 	var shareStart proto.PairStartResponse
-	shareStartReq := `{"deviceId":"dev-owner","hostname":"mac-owner.local","shareGrant":{"role":"share","allowedRepos":["gochat"],"allowedEngines":["codex"],"approvalCeiling":"auto"}}`
+	shareStartReq := `{"deviceId":"dev-owner","hostname":"mac-owner.local","shareGrant":{"role":"share","allowedRepos":["gochat"],"allowedEngines":["codex"]}}`
 	doJSON(http.MethodPost, "/api/agent/pair/start", devSecret, shareStartReq, http.StatusOK, &shareStart)
 
 	var pairInfo proto.PairInfoResponse
 	doJSON(http.MethodGet, "/api/agent/pair/info?code="+shareStart.Code, "", "", http.StatusOK, &pairInfo)
 	if pairInfo.ShareGrant == nil || pairInfo.ShareGrant.Role != GrantRoleShare || pairInfo.ShareGrant.ApprovalCeiling != ApprovalCeilingReadOnly {
-		t.Fatalf("expected share info clamped to read-only, got %+v", pairInfo.ShareGrant)
+		t.Fatalf("expected default share info normalized to read-only, got %+v", pairInfo.ShareGrant)
 	}
 
 	var shareConfirm proto.PairConfirmResponse
@@ -282,6 +282,28 @@ func TestSharePairGrantsAndHardcodedBoundaries(t *testing.T) {
 	doJSON(http.MethodPost, "/api/agent/tasks/action?id=task-gochat", shareToken, `{"action":"set_approval_mode","payload":{"approvalMode":"auto"}}`, http.StatusForbidden, nil)
 	doJSON(http.MethodPost, "/api/agent/tasks/action?id=task-gochat", shareToken, `{"action":"set_approval_mode","payload":{"approvalMode":"ask"}}`, http.StatusOK, nil)
 
+	// 10b. Owner updates share session ceiling to auto: auto writes are allowed inside allowedRepos/engines,
+	// while forbidden repos/engines and hardcoded owner boundaries remain 403.
+	doJSON(http.MethodPost, "/api/agent/pair/grant", ownerConfirm.SessionToken, `{
+		"sessionId":"`+shareConfirm.SessionID+`",
+		"deviceId":"dev-owner",
+		"allowedRepos":["gochat"],
+		"allowedEngines":["codex"],
+		"approvalCeiling":"auto"
+	}`, http.StatusOK, nil)
+	var autoClaimOK struct {
+		TaskID string `json:"taskId"`
+	}
+	doJSON(http.MethodPost, "/api/agent/claim", shareToken, `{"input":"auto edit order","repo":"gochat","agent":"codex","approvalMode":"auto","deviceId":"dev-owner"}`, http.StatusOK, &autoClaimOK)
+	autoClaimedTask := srv.broker.GetTaskByIDForSession(autoClaimOK.TaskID, &SessionRecord{SessionID: shareConfirm.SessionID, DeviceIDs: []string{devID}})
+	if autoClaimedTask == nil || autoClaimedTask.ApprovalMode != ApprovalCeilingAuto {
+		t.Fatalf("expected auto share claim to keep approvalMode=auto, got %+v", autoClaimedTask)
+	}
+	doJSON(http.MethodPost, "/api/agent/claim", shareToken, `{"input":"auto secret","repo":"secret-repo","agent":"codex","approvalMode":"auto","deviceId":"dev-owner"}`, http.StatusForbidden, nil)
+	doJSON(http.MethodPost, "/api/agent/tasks/action?id=task-gochat", shareToken, `{"action":"set_approval_mode","payload":{"approvalMode":"auto"}}`, http.StatusOK, nil)
+	doJSON(http.MethodPost, "/api/agent/tasks/delete?id=task-gochat", shareToken, `{}`, http.StatusForbidden, nil)
+	doJSON(http.MethodPost, "/api/agent/projects/init", shareToken, `{"name":"forbidden-auto-proj","deviceId":"dev-owner"}`, http.StatusForbidden, nil)
+
 	// 11. Scanning a share code inside an existing owner browser must not downgrade owner -> share,
 	// AND scanning a share code for a NEW device into an existing owner browser must store role=share for that new device.
 	var shareForSelf proto.PairStartResponse
@@ -330,4 +352,92 @@ func TestSharePairGrantsAndHardcodedBoundaries(t *testing.T) {
 	var expConfirm proto.PairConfirmResponse
 	doJSON(http.MethodPost, "/api/agent/pair/confirm", "", `{"code":"`+expStart.Code+`","label":"Expired Phone"}`, http.StatusOK, &expConfirm)
 	doJSON(http.MethodGet, "/api/agent/tasks", expConfirm.SessionToken, "", http.StatusUnauthorized, nil)
+}
+
+func TestPairRateLimitProxyIsolationAndValidFullCodeBypass(t *testing.T) {
+	srv := New(Config{
+		DataDir: t.TempDir(),
+		BinDir:  t.TempDir(),
+	})
+	mux := http.NewServeMux()
+	srv.RegisterRoutes(mux)
+
+	const devID = "dev-rate"
+	const devSecret = "dev-secret-rate-1234567890"
+	hb, _ := json.Marshal(proto.HeartbeatRequest{DeviceID: devID, Hostname: "mac-rate.local"})
+	reqHB := httptest.NewRequest(http.MethodPost, "/api/agent/heartbeat", strings.NewReader(string(hb)))
+	reqHB.Header.Set("Authorization", "Bearer "+devSecret)
+	recHB := httptest.NewRecorder()
+	mux.ServeHTTP(recHB, reqHB)
+	if recHB.Code != http.StatusOK {
+		t.Fatalf("heartbeat failed: %d", recHB.Code)
+	}
+
+	reqStart := httptest.NewRequest(http.MethodPost, "/api/agent/pair/start", strings.NewReader(`{"deviceId":"dev-rate","shareGrant":{"role":"share"}}`))
+	reqStart.Header.Set("Authorization", "Bearer "+devSecret)
+	reqStart.Host = "airhelm.example.com"
+	recStart := httptest.NewRecorder()
+	mux.ServeHTTP(recStart, reqStart)
+	if recStart.Code != http.StatusOK {
+		t.Fatalf("pair/start failed: %d %s", recStart.Code, recStart.Body.String())
+	}
+	var startEnv struct {
+		Data proto.PairStartResponse `json:"data"`
+	}
+	if err := json.Unmarshal(recStart.Body.Bytes(), &startEnv); err != nil {
+		t.Fatal(err)
+	}
+	fullCode := startEnv.Data.Code
+	shortCode := startEnv.Data.ShortCode
+
+	// Trigger pairFailureLimit failures from proxy IP A (behind loopback reverse proxy).
+	for i := 0; i < pairFailureLimit; i++ {
+		r := httptest.NewRequest(http.MethodGet, "/api/agent/pair/info?code=BADCODE1", nil)
+		r.RemoteAddr = "127.0.0.1:45678"
+		r.Header.Set("X-Real-IP", "198.51.100.10")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, r)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 on failure #%d, got %d", i+1, rec.Code)
+		}
+	}
+
+	// Same IP A is now blocked for invalid or short-code lookups (429).
+	rBlocked := httptest.NewRequest(http.MethodGet, "/api/agent/pair/info?code="+shortCode, nil)
+	rBlocked.RemoteAddr = "127.0.0.1:45678"
+	rBlocked.Header.Set("X-Real-IP", "198.51.100.10")
+	recBlocked := httptest.NewRecorder()
+	mux.ServeHTTP(recBlocked, rBlocked)
+	if recBlocked.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 on blocked IP short-code lookup, got %d", recBlocked.Code)
+	}
+
+	// Another client IP B behind the same reverse proxy is NOT affected.
+	rOther := httptest.NewRequest(http.MethodGet, "/api/agent/pair/info?code="+shortCode, nil)
+	rOther.RemoteAddr = "127.0.0.1:45678"
+	rOther.Header.Set("X-Real-IP", "198.51.100.20")
+	recOther := httptest.NewRecorder()
+	mux.ServeHTTP(recOther, rOther)
+	if recOther.Code != http.StatusOK {
+		t.Fatalf("expected 200 for separate proxied client IP, got %d: %s", recOther.Code, recOther.Body.String())
+	}
+
+	// Even blocked IP A opening a brand-new valid 32-char share link succeeds for info & confirm!
+	rValidFull := httptest.NewRequest(http.MethodGet, "/api/agent/pair/info?code="+fullCode, nil)
+	rValidFull.RemoteAddr = "127.0.0.1:45678"
+	rValidFull.Header.Set("X-Real-IP", "198.51.100.10")
+	recValidFull := httptest.NewRecorder()
+	mux.ServeHTTP(recValidFull, rValidFull)
+	if recValidFull.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid 32-char full code even on blocked IP, got %d: %s", recValidFull.Code, recValidFull.Body.String())
+	}
+
+	rConfirmFull := httptest.NewRequest(http.MethodPost, "/api/agent/pair/confirm", strings.NewReader(`{"code":"`+fullCode+`","label":"Colleague"}`))
+	rConfirmFull.RemoteAddr = "127.0.0.1:45678"
+	rConfirmFull.Header.Set("X-Real-IP", "198.51.100.10")
+	recConfirmFull := httptest.NewRecorder()
+	mux.ServeHTTP(recConfirmFull, rConfirmFull)
+	if recConfirmFull.Code != http.StatusOK {
+		t.Fatalf("expected 200 confirming valid 32-char full code, got %d: %s", recConfirmFull.Code, recConfirmFull.Body.String())
+	}
 }

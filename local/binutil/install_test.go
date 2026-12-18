@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -39,15 +41,21 @@ func buildTestTarGz(t *testing.T, entryName string, payload []byte) []byte {
 func TestDownloadFromGitHubReleaseExtractsBinary(t *testing.T) {
 	want := bytes.Repeat([]byte("A"), 2<<20)
 	archive := buildTestTarGz(t, "airhelm-v1.1.1-"+runtime.GOOS+"-"+runtime.GOARCH+"/airhelm", want)
+	sum := sha256.Sum256(archive)
+	assetName := "airhelm-" + runtime.GOOS + "-" + runtime.GOARCH + ".tar.gz"
+	checksumLine := hex.EncodeToString(sum[:]) + "  " + assetName + "\n"
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		expectedPath := "/pandanrain/Airhelm/releases/latest/download/airhelm-" + runtime.GOOS + "-" + runtime.GOARCH + ".tar.gz"
-		if r.URL.Path != expectedPath {
+		switch r.URL.Path {
+		case "/pandanrain/airhelm/releases/latest/download/" + assetName:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(archive)
+		case "/pandanrain/airhelm/releases/latest/download/checksums.txt":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(checksumLine))
+		default:
 			http.NotFound(w, r)
-			return
 		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(archive)
 	}))
 	defer srv.Close()
 
@@ -59,11 +67,39 @@ func TestDownloadFromGitHubReleaseExtractsBinary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("downloadFromGitHubRelease failed: %v", err)
 	}
-	if source != "github:pandanrain/Airhelm" {
-		t.Fatalf("source = %q, want github:pandanrain/Airhelm", source)
+	if source != "github:pandanrain/airhelm" {
+		t.Fatalf("source = %q, want github:pandanrain/airhelm", source)
 	}
 	if !bytes.Equal(got, want) {
 		t.Fatalf("extracted binary length = %d, want %d", len(got), len(want))
+	}
+}
+
+func TestDownloadFromGitHubReleaseRejectsChecksumMismatch(t *testing.T) {
+	want := bytes.Repeat([]byte("B"), 2<<20)
+	archive := buildTestTarGz(t, "airhelm-v1.1.1-"+runtime.GOOS+"-"+runtime.GOARCH+"/airhelm", want)
+	assetName := "airhelm-" + runtime.GOOS + "-" + runtime.GOARCH + ".tar.gz"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/pandanrain/airhelm/releases/latest/download/" + assetName:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(archive)
+		case "/pandanrain/airhelm/releases/latest/download/checksums.txt":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("0000000000000000000000000000000000000000000000000000000000000000  " + assetName + "\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	oldBase := githubReleaseBaseURL
+	githubReleaseBaseURL = srv.URL
+	defer func() { githubReleaseBaseURL = oldBase }()
+
+	if _, _, err := downloadFromGitHubRelease(srv.Client(), "airhelm"); err == nil {
+		t.Fatal("expected checksum mismatch error")
 	}
 }
 
@@ -83,12 +119,17 @@ func TestFetchLatestGitHubReleaseTagAndRedirectDownload(t *testing.T) {
 	archive := buildTestTarGz(t, "airhelm-v1.1.7-"+runtime.GOOS+"-"+runtime.GOARCH+"/airhelm", want)
 
 	assetName := "airhelm-" + runtime.GOOS + "-" + runtime.GOARCH + ".tar.gz"
+	sum := sha256.Sum256(archive)
+	checksumLine := hex.EncodeToString(sum[:]) + "  " + assetName + "\n"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/pandanrain/Airhelm/releases/latest":
-			http.Redirect(w, r, "/pandanrain/Airhelm/releases/tag/v1.1.7", http.StatusFound)
-		case "/pandanrain/Airhelm/releases/latest/download/" + assetName:
+		case "/pandanrain/airhelm/releases/latest":
+			http.Redirect(w, r, "/pandanrain/airhelm/releases/tag/v1.1.7", http.StatusFound)
+		case "/pandanrain/airhelm/releases/latest/download/" + assetName:
 			http.Redirect(w, r, "/cdn/"+assetName, http.StatusFound)
+		case "/pandanrain/airhelm/releases/latest/download/checksums.txt":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(checksumLine))
 		case "/cdn/" + assetName:
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(archive)

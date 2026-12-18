@@ -8,7 +8,7 @@ Airhelm is organized into three strictly layered areas (enforced by [`boundary_t
 
 - `proto/` — Shared wire contracts, task state machine, and engine catalog.
 - `server/` & `cmd/airhelm-server/` — Relay server, device pairing, SQLite snapshot persistence, SSE streaming, and embedded Web/PWA serving (`web/`). **Must never import `local/*` packages** (except `local/safego`).
-- `local/` & `cmd/airhelm/` — Local daemon (`airhelm`), engine adapters (`claudeclient`, `codexclient`, `deepseekclient`, `codebuddyclient`), session discovery, Git worktree manager, and approval gate.
+- `local/` & `cmd/airhelm/` — Local daemon (`airhelm`), engine adapters (`claudeclient`, `codexclient`, `hubclient`/Antigravity, `deepseekclient`, `codebuddyclient`, and external YAML engine plugins under `local/engines/`), session discovery, Git worktree manager, and approval gate.
 - `web/` — Vue 3 + TypeScript + Vite PWA console.
 
 ## Development Setup
@@ -16,7 +16,7 @@ Airhelm is organized into three strictly layered areas (enforced by [`boundary_t
 ### Prerequisites
 
 - Go (version specified in `go.mod`)
-- Node.js 20+ & npm
+- Node.js 22+ & npm
 - Git
 
 ### Build & Run Tests
@@ -35,6 +35,10 @@ make build-all
 > **Note:** Because `web/serve.go` embeds `web/dist`, run `npm --prefix web run build` (or `make test`) after editing files under `web/` so Go tests pick up the updated frontend bundle.
 
 ## Adding a New Coding Engine Adapter
+
+> **Tip:** Before adding a compiled built-in adapter, consider implementing an **External Engine Plugin** (`~/.airhelm/engines/<id>/engine.yaml`) via `airhelm engine init` — see [docs/engines.md](docs/engines.md).
+
+To add a first-party compiled engine adapter:
 
 1. Register the engine ID and model list in `proto/engines.go` (`DefaultEngineCatalog`) and `proto/task.go` (`NormalizeEngine`).
 2. Add a client package under `local/<engine>client/` for binary lookup, headless CLI invocation, and session transcript parsing.

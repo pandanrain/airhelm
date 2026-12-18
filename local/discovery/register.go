@@ -240,6 +240,9 @@ func RegisterAntigravitySession(convID, title, workspacePath string, t time.Time
 		projectID = ResolveAntigravityProjectID(workspacePath)
 	}
 
+	if convID == "" || convID == "." || convID == ".." || strings.ContainsAny(convID, "/\\\x00") {
+		return fmt.Errorf("invalid convID: %q", convID)
+	}
 	// 初始化官方 brain 目录骨架结构
 	brainDir := filepath.Join(home, ".gemini", "antigravity", "brain", convID)
 	_ = os.MkdirAll(filepath.Join(brainDir, ".system_generated", "logs"), 0755)

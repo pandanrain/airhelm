@@ -21,8 +21,8 @@ import (
 	"github.com/pandanrain/airhelm/local/codexclient"
 	"github.com/pandanrain/airhelm/local/deepseekclient"
 	"github.com/pandanrain/airhelm/local/engines"
-	"github.com/pandanrain/airhelm/local/paths"
 	"github.com/pandanrain/airhelm/local/model"
+	"github.com/pandanrain/airhelm/local/paths"
 	"github.com/pandanrain/airhelm/local/worktree"
 	"github.com/pandanrain/airhelm/proto"
 

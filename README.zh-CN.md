@@ -28,7 +28,7 @@ https://github.com/user-attachments/assets/c6cd5a76-5ef3-4184-b602-6e39d590deae
 - [系统架构](#系统架构)
 - [支持引擎](#支持引擎)
 - [安全审批门控（auto / ask / read-only）](#安全审批门控auto--ask--read-only)
-- [快速开始](#快速开始)
+- [快速开始（一条命令启动）](#快速开始一条命令启动)
 - [公网 HTTPS 与手机安全访问](#公网-https-与手机安全访问)
 - [CLI 命令速查](#cli-命令速查)
 - [配置文件与环境变量](#配置文件与环境变量)
@@ -279,15 +279,32 @@ remote_control:
   # tls_ca_file: /path/to/ca.pem  # 可选：内网自签中继的自定义 CA 证书路径
 ```
 
-### 中继服务端参数与环境变量（`airhelm-server`）
+### 中继服务端配置（`airhelm-server -config config.yaml`）
 
-| 启动参数 | 环境变量 | 默认值 | 说明 |
-| --- | --- | --- | --- |
-| `-addr` | `AGENT_SERVER_ADDR` | `127.0.0.1:6790` | HTTP 监听地址（Docker 中默认为 `0.0.0.0:6790`）。 |
-| `-data-dir` | `AGENT_SERVER_DATA_DIR` | `data/agent-server` | 配对记录、`airhelm-server.db` 与附件存储目录。 |
-| `-bin-dir` | `AGENT_SERVER_BIN_DIR` | `bin` | 提供多平台 `airhelm` 二进制下载的目录。 |
-| `-web-dir` | `AGENT_SERVER_WEB_DIR` | `""` | 可选外部前端构建目录（覆盖内置嵌入资源）。 |
-| — | `AGENT_BOOTSTRAP_SECRET` | `""` | 可选设备首次 TOFU 注册校验头 `X-Agent-Bootstrap-Token` 密钥。 |
+`airhelm-server` 通过 `-config` 加载 YAML 配置文件（默认当前目录 `config.yaml`，未指定且文件不存在时使用安全默认值）：
+
+```yaml
+addr: "127.0.0.1:6790"           # HTTP 监听地址（Docker 中默认为 0.0.0.0:6790）
+data_dir: "data/agent-server"    # 配对记录、airhelm-server.db 与附件存储目录
+bin_dir: "bin"                   # 可选：多平台 airhelm 二进制下载目录
+web_dir: ""                      # 可选：外部前端构建目录（覆盖内置嵌入资源）
+vapid_subject: ""                # 可选：PWA Web Push VAPID 联系地址（mailto: 或 https://）
+bootstrap_secret: ""             # 可选：首次 TOFU 注册密钥（为空时自动回退读取 AGENT_BOOTSTRAP_SECRET）
+enroll_mode: "open"              # "open"（开放 TOFU）| "invite"（邀请制，需一次性准入码）
+admin_devices: []                # 具备服务端管理员权限的设备 ID 列表
+admin_sessions: []               # 具备服务端管理员权限的会话 ID 列表
+```
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `addr` | `127.0.0.1:6790` | HTTP 监听地址（Docker 中默认为 `0.0.0.0:6790`）。 |
+| `data_dir` | `data/agent-server` | 配对记录、`airhelm-server.db` 与附件存储目录。 |
+| `bin_dir` | `bin` | 提供多平台 `airhelm` 二进制下载的目录。 |
+| `web_dir` | `""` | 可选外部前端构建目录（覆盖内置嵌入资源）。 |
+| `vapid_subject` | `mailto:push@airhelm.dev` | Web Push VAPID 联系主体（`mailto:` 或 `https://`）。 |
+| `bootstrap_secret` | `""` | 可选设备首次 TOFU 注册校验头 `X-Agent-Bootstrap-Token` 密钥（支持 `AGENT_BOOTSTRAP_SECRET` 环境变量兜底）。 |
+| `enroll_mode` | `"open"` | 公网/共享中继建议设为 `"invite"`，新设备必须凭管理员一次性准入码注册。 |
+| `admin_devices` / `admin_sessions` | `[]` | 允许签发/吊销准入码及管理群聊的管理员设备或会话 ID。 |
 
 ---
 
@@ -324,7 +341,7 @@ airhelm orch stop --id <childTaskId>
 ```bash
 make build      # 构建 web/dist + bin/airhelm + bin/airhelm-server
 make build-all  # 构建四平台静态产物至 bin/dist/
-make test       # 构建前端并运行全量 Go 测试 (go test -count=1 ./...)
+make test       # 构建前端并运行前端 Vitest 与全量 Go 测试 (go test -count=1 ./...)
 ```
 
 - [贡献指南 (Contributing)](CONTRIBUTING.md)

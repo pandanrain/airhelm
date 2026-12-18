@@ -22,7 +22,7 @@ func TestNormalizeAntigravityRuntime(t *testing.T) {
 		t.Fatalf("claude effort suffix should normalize cleanly: model=%q effort=%q", modelName, effort)
 	}
 
-	modelName, effort = NormalizeRuntime("antigravity", "gemini-pro-orchestrator-neon", "high")
+	modelName, _ = NormalizeRuntime("antigravity", "gemini-pro-orchestrator-neon", "high")
 	if modelName != "gemini-pro-orchestrator-neon" {
 		t.Fatalf("orchestrator model should not be stripped: model=%q", modelName)
 	}

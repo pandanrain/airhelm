@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"github.com/pandanrain/airhelm/local/creds"
-	"github.com/pandanrain/airhelm/local/paths"
 	"github.com/pandanrain/airhelm/local/model"
+	"github.com/pandanrain/airhelm/local/paths"
 )
 
 // Policy 描述单次无头模型执行的最小权限作用域

@@ -37,7 +37,16 @@ type Event struct {
 	Timestamp time.Time `json:"timestamp"`
 }
 
-var defaultClient = &http.Client{Timeout: 8 * time.Second}
+var defaultClient = &http.Client{
+	Timeout: 8 * time.Second,
+	CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+func hostMatchesDomain(host, domain string) bool {
+	return host == domain || strings.HasSuffix(host, "."+domain)
+}
 
 func DetectType(rawURL, explicit string) string {
 	t := strings.ToLower(strings.TrimSpace(explicit))
@@ -57,11 +66,11 @@ func DetectType(rawURL, explicit string) string {
 	}
 	host := strings.ToLower(parsed.Hostname())
 	switch {
-	case strings.Contains(host, "feishu.cn") || strings.Contains(host, "larksuite.com"):
+	case hostMatchesDomain(host, "feishu.cn") || hostMatchesDomain(host, "larksuite.com"):
 		return "feishu"
-	case strings.Contains(host, "hooks.slack.com"):
+	case hostMatchesDomain(host, "hooks.slack.com"):
 		return "slack"
-	case strings.Contains(host, "discord.com") || strings.Contains(host, "discordapp.com"):
+	case hostMatchesDomain(host, "discord.com") || hostMatchesDomain(host, "discordapp.com"):
 		return "discord"
 	default:
 		return "webhook"

@@ -267,15 +267,15 @@ type TrajectoryWorkspace struct {
 
 // TrajectorySummary 表示 Hub 原生管理的一条 Cascade 完整摘要
 type TrajectorySummary struct {
-	Summary          string                `json:"summary"`
-	StepCount        int                   `json:"stepCount"`
-	LastModifiedTime string                `json:"lastModifiedTime"`
-	TrajectoryID     string                `json:"trajectoryId"`
-	Status           string                `json:"status"`
-	CreatedTime      string                `json:"createdTime"`
-	Workspaces       []TrajectoryWorkspace `json:"workspaces"`
-	LastUserInputTime string               `json:"lastUserInputTime"`
-	Annotations      struct {
+	Summary           string                `json:"summary"`
+	StepCount         int                   `json:"stepCount"`
+	LastModifiedTime  string                `json:"lastModifiedTime"`
+	TrajectoryID      string                `json:"trajectoryId"`
+	Status            string                `json:"status"`
+	CreatedTime       string                `json:"createdTime"`
+	Workspaces        []TrajectoryWorkspace `json:"workspaces"`
+	LastUserInputTime string                `json:"lastUserInputTime"`
+	Annotations       struct {
 		Title            string `json:"title"`
 		LastUserViewTime string `json:"lastUserViewTime"`
 	} `json:"annotations"`

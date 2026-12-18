@@ -340,6 +340,10 @@ func (s *Server) HandleRoomJoin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	if allowed, retrySec := s.pairing.PairAttemptAllowed(r); !allowed {
+		writeError(w, http.StatusTooManyRequests, fmt.Sprintf("尝试过于频繁，请 %d 秒后再试", retrySec))
+		return
+	}
 	code := strings.TrimSpace(req.InviteCode)
 	if code == "" {
 		writeError(w, http.StatusBadRequest, "请输入邀请码")
@@ -347,9 +351,11 @@ func (s *Server) HandleRoomJoin(w http.ResponseWriter, r *http.Request) {
 	}
 	room, err := s.broker.sqlite.getRoomByInviteCode(code)
 	if err != nil {
+		s.pairing.RecordPairFailure(r)
 		writeError(w, http.StatusNotFound, "邀请码无效或群聊已不存在")
 		return
 	}
+	s.pairing.ClearPairFailures(r)
 
 	existing, _ := s.broker.sqlite.getRoomMember(room.ID, sess.SessionID)
 	displayName := strings.TrimSpace(req.DisplayName)
@@ -1250,7 +1256,7 @@ func (s *Server) HandleRoomCallback(w http.ResponseWriter, r *http.Request) {
 		errMsg = ""
 	}
 
-	if _, err := s.broker.sqlite.updateRoomMessageCallback(req.RoomID, req.MessageID, status, content, errMsg, time.Now()); err != nil {
+	if _, err := s.broker.sqlite.updateRoomMessageCallback(req.RoomID, req.MessageID, req.AgentID, status, content, errMsg, time.Now()); err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}

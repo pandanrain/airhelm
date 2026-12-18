@@ -11,9 +11,9 @@
           aria-label="Agent 群聊"
           @click="router.push('/rooms')"
         >
-          <svg class="nav-rooms-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M17 8h1a4 4 0 0 1 0 8h-1l-3 3v-3H9a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4z"/>
-            <path d="M7 11H6a3 3 0 0 0-3 3v1a3 3 0 0 0 3 3h1v2l2-2h3a3 3 0 0 0 2.8-2"/>
+          <svg class="nav-rooms-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14 10a2 2 0 0 1-2 2H6l-4 4V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z" />
+            <path d="M14 8h6a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-3" />
           </svg>
         </button>
 
@@ -193,7 +193,12 @@
               title="在当前设备工作区初始化空项目"
               aria-label="Initialize empty project"
               @click="openAddProjectModal"
-            >+</button>
+            >
+              <svg class="add-project-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="12" y1="5" x2="12" y2="19" />
+                <line x1="5" y1="12" x2="19" y2="12" />
+              </svg>
+            </button>
           </div>
 
           <div class="projects-folder-list">

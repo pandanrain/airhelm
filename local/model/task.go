@@ -28,16 +28,16 @@ type SourceItem = proto.SourceItem
 type SourceQueryResult = proto.SourceQueryResult
 
 const (
-	StatusCreated     = proto.StatusCreated
-	StatusUnassigned  = proto.StatusUnassigned
-	StatusClaimed     = proto.StatusClaimed
-	StatusRunning     = proto.StatusRunning
-	StatusPaused      = proto.StatusPaused
-	StatusTesting     = proto.StatusTesting
-	StatusMRCreated   = proto.StatusMRCreated
-	StatusResolved    = proto.StatusResolved
-	StatusFinished    = proto.StatusFinished
-	StatusFailed      = proto.StatusFailed
+	StatusCreated         = proto.StatusCreated
+	StatusUnassigned      = proto.StatusUnassigned
+	StatusClaimed         = proto.StatusClaimed
+	StatusRunning         = proto.StatusRunning
+	StatusPaused          = proto.StatusPaused
+	StatusTesting         = proto.StatusTesting
+	StatusMRCreated       = proto.StatusMRCreated
+	StatusResolved        = proto.StatusResolved
+	StatusFinished        = proto.StatusFinished
+	StatusFailed          = proto.StatusFailed
 	StatusQueued          = proto.StatusQueued
 	StatusWaitingDisk     = proto.StatusWaitingDisk
 	StatusWaitingApproval = proto.StatusWaitingApproval

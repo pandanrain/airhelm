@@ -392,6 +392,9 @@ func DeleteSession(sessionID, cwd string) error {
 		return err
 	}
 
+	if sessionID == "" || sessionID == "." || sessionID == ".." || strings.ContainsAny(sessionID, "/\\\x00") {
+		return fmt.Errorf("invalid sessionID: %q", sessionID)
+	}
 	home := GetDSHHome()
 	if home == "" {
 		return nil

@@ -77,7 +77,7 @@ Airhelm invokes your `command` with:
 | `AIRHELM_PLUGIN_ACTION` | `list` or `detail` |
 | `AIRHELM_PLUGIN_DIR` | Absolute path to `~/.airhelm/plugins/<id>` |
 | `AIRHELM_DIR` | `~/.airhelm` |
-| `AIRHELM_CREDS_DIR` | `~/.airhelm/creds` |
+| `AIRHELM_CREDS_DIR` | `~/.airhelm/creds/plugins/<id>` (isolated per-plugin directory; never exposes `agent-device.json`) |
 | `AIRHELM_WORKSPACE_ROOT` | Configured `workspace_root` |
 | `AIRHELM_PLUGIN_QUERY` | Query string entered by the user (if any) |
 | `AIRHELM_PLUGIN_PARAMS` | JSON-encoded object of `fields` values (e.g. `{"chatId":"oc_xxx","user":"alice"}`) |

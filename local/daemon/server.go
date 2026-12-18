@@ -119,7 +119,8 @@ func NewIPCServer(cfg *config.AgentConfig) *IPCServer {
 
 // Start 启动 Unix Domain Socket 监听服务
 func (s *IPCServer) Start() error {
-	_ = os.MkdirAll(filepath.Dir(s.sockPath), 0755)
+	_ = os.MkdirAll(filepath.Dir(s.sockPath), 0700)
+	_ = os.Chmod(filepath.Dir(s.sockPath), 0700)
 	_ = os.Remove(s.sockPath) // 清理旧的遗留 socket 文件
 
 	listener, err := net.Listen("unix", s.sockPath)

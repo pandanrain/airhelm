@@ -123,7 +123,7 @@ func (m *IngressManager) CreateCustomTask(description, repoName, engine string, 
 	}
 
 	if repoName != "" {
-		repoCfg, err := m.resolveCustomTaskRepo(repoName, customRepoPath)
+		repoCfg, err := m.resolveCustomTaskRepo(repoName, customRepoPath, parentTaskID)
 		if err != nil {
 			return nil, err
 		}
@@ -132,7 +132,7 @@ func (m *IngressManager) CreateCustomTask(description, repoName, engine string, 
 		branchName = fmt.Sprintf("task/%s", strings.ToLower(taskID))
 	} else if customRepoPath != "" {
 		cleanCustomPath := filepath.Clean(strings.TrimSpace(customRepoPath))
-		if filepath.IsAbs(cleanCustomPath) && !model.IsProtectedUserPath(cleanCustomPath) {
+		if filepath.IsAbs(cleanCustomPath) && !model.IsProtectedUserPath(cleanCustomPath) && m.isAllowedCustomRepoPath(cleanCustomPath, parentTaskID) {
 			if fi, statErr := os.Stat(cleanCustomPath); statErr == nil && fi.IsDir() {
 				repoPath = cleanCustomPath
 				repoName = filepath.Base(cleanCustomPath)
@@ -181,33 +181,33 @@ func (m *IngressManager) CreateCustomTask(description, repoName, engine string, 
 	}
 
 	task := &model.Task{
-		ID:              taskID,
-		SourceType:      "custom",
-		SourceID:        taskID,
-		Title:           title,
-		Severity:        "一般",
-		Priority:        "P2",
-		Status:          model.StatusRunning,
-		Engine:          engine,
-		Model:           customModel,
-		ReasoningEffort: customEffort,
-		Env:             customEnv,
-		ApprovalMode:    customApprovalMode,
-		RepoName:        repoName,
-		RepoPath:        repoPath,
-		BaseBranch:      baseBranch,
-		BranchName:      branchName,
-		WorktreePath:    "",
-		CurrentVersion:  1,
-		RawContent:      desc,
-		CurrentPrompt:   desc,
-		Attachments:     taskAttachments,
-		ChatHistory:     []model.ChatMessage{initialMsg},
-		CurrentStage:    fmt.Sprintf("🚀 会话已发起，正在拉起模型 %s 进行分析...", engine),
-		LogSummary:      logs,
-		CreatedAt:       time.Now(),
-		UpdatedAt:       time.Now(),
-		LastUsedAt:      time.Now(),
+		ID:                 taskID,
+		SourceType:         "custom",
+		SourceID:           taskID,
+		Title:              title,
+		Severity:           "一般",
+		Priority:           "P2",
+		Status:             model.StatusRunning,
+		Engine:             engine,
+		Model:              customModel,
+		ReasoningEffort:    customEffort,
+		Env:                customEnv,
+		ApprovalMode:       customApprovalMode,
+		RepoName:           repoName,
+		RepoPath:           repoPath,
+		BaseBranch:         baseBranch,
+		BranchName:         branchName,
+		WorktreePath:       "",
+		CurrentVersion:     1,
+		RawContent:         desc,
+		CurrentPrompt:      desc,
+		Attachments:        taskAttachments,
+		ChatHistory:        []model.ChatMessage{initialMsg},
+		CurrentStage:       fmt.Sprintf("🚀 会话已发起，正在拉起模型 %s 进行分析...", engine),
+		LogSummary:         logs,
+		CreatedAt:          time.Now(),
+		UpdatedAt:          time.Now(),
+		LastUsedAt:         time.Now(),
 		ParentTaskID:       parentTaskID,
 		OrchDepth:          orchDepth,
 		OrchLabel:          orchLabel,
@@ -240,12 +240,12 @@ func (m *IngressManager) CreateCustomTask(description, repoName, engine string, 
 	return task, nil
 }
 
-func (m *IngressManager) resolveCustomTaskRepo(repoName, customRepoPath string) (*config.RepoConfig, error) {
+func (m *IngressManager) resolveCustomTaskRepo(repoName, customRepoPath, parentTaskID string) (*config.RepoConfig, error) {
 	if repoCfg, err := m.cfg.GetOrDiscoverRepo(repoName); err == nil {
 		return repoCfg, nil
 	} else {
 		cleanCustomPath := filepath.Clean(strings.TrimSpace(customRepoPath))
-		if cleanCustomPath != "" && filepath.IsAbs(cleanCustomPath) && !model.IsProtectedUserPath(cleanCustomPath) {
+		if cleanCustomPath != "" && filepath.IsAbs(cleanCustomPath) && !model.IsProtectedUserPath(cleanCustomPath) && m.isAllowedCustomRepoPath(cleanCustomPath, parentTaskID) {
 			if fi, statErr := os.Stat(cleanCustomPath); statErr == nil && fi.IsDir() {
 				return &config.RepoConfig{
 					Path:       cleanCustomPath,
@@ -278,7 +278,7 @@ func (m *IngressManager) CorrectAndResumeTask(taskID string, prompt string, repo
 	if repoName != "" && (task.RepoName == "" || task.RepoName != repoName || task.WorktreePath == "" || task.RepoPath == "") {
 		repoCfg, ok := m.cfg.Repos[repoName]
 		if !ok || repoCfg.Path == "" {
-			if resolvedCfg, rErr := m.resolveCustomTaskRepo(repoName, ""); rErr == nil && resolvedCfg != nil {
+			if resolvedCfg, rErr := m.resolveCustomTaskRepo(repoName, "", ""); rErr == nil && resolvedCfg != nil {
 				repoCfg = *resolvedCfg
 				ok = true
 			}
@@ -642,4 +642,68 @@ func (m *IngressManager) CancelQueuedPrompt(taskID string, promptID string) (*mo
 		return nil, err
 	}
 	return updated, nil
+}
+
+func (m *IngressManager) isAllowedCustomRepoPath(cleanPath, parentTaskID string) bool {
+	if cleanPath == "" || cleanPath == "/" {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(cleanPath)
+	if err != nil {
+		resolved = cleanPath
+	}
+	if resolved == "/" || resolved == "/etc" || strings.HasPrefix(resolved, "/etc/") || resolved == "/root" || strings.HasPrefix(resolved, "/root/") {
+		return false
+	}
+	if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+		if resolvedHome, rErr := filepath.EvalSymlinks(home); rErr == nil {
+			home = resolvedHome
+		}
+		for _, blocked := range []string{".ssh", ".aws", ".gnupg", ".airhelm", ".kube"} {
+			bPath := filepath.Join(home, blocked)
+			if resolved == bPath || strings.HasPrefix(resolved, bPath+string(filepath.Separator)) {
+				return false
+			}
+		}
+	}
+	// Allow orch child tasks inheriting their existing local parent task's RepoPath (e.g. native sessions outside workspace_root).
+	if parentTaskID != "" {
+		if parent, pErr := store.GetStore().GetTask(parentTaskID); pErr == nil && parent != nil && parent.RepoPath != "" {
+			pp := filepath.Clean(parent.RepoPath)
+			if rpp, rErr := filepath.EvalSymlinks(pp); rErr == nil {
+				pp = rpp
+			}
+			if resolved == pp {
+				return true
+			}
+		}
+	}
+	if m == nil || m.cfg == nil {
+		return false
+	}
+	for _, repo := range m.cfg.Repos {
+		if repo.Path == "" {
+			continue
+		}
+		rp := filepath.Clean(repo.Path)
+		if rrp, rErr := filepath.EvalSymlinks(rp); rErr == nil {
+			rp = rrp
+		}
+		if resolved == rp || strings.HasPrefix(resolved, rp+string(filepath.Separator)) {
+			return true
+		}
+	}
+	if root := strings.TrimSpace(m.cfg.WorkspaceRoot); root != "" {
+		absRoot, err := filepath.Abs(root)
+		if err == nil {
+			if rRoot, rErr := filepath.EvalSymlinks(absRoot); rErr == nil {
+				absRoot = rRoot
+			}
+			rel, relErr := filepath.Rel(absRoot, resolved)
+			if relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+				return true
+			}
+		}
+	}
+	return false
 }

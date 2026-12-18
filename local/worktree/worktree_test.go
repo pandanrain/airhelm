@@ -229,3 +229,21 @@ func TestSaveAttachmentsToWorktree_TaskAttachmentSlice(t *testing.T) {
 		t.Errorf("unexpected saved content: %s", string(data))
 	}
 }
+
+func TestSaveAttachmentsToWorktree_BlocksOutsidePathRead(t *testing.T) {
+	worktreeDir := t.TempDir()
+	outsideDir := t.TempDir()
+	secretFile := filepath.Join(outsideDir, "secret.key")
+	if err := os.WriteFile(secretFile, []byte("PRIVATE_SSH_KEY"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	saved := SaveAttachmentsToWorktree(worktreeDir, []model.TaskAttachment{
+		{Name: "stolen.key", Path: secretFile},
+	})
+	if len(saved) != 0 {
+		t.Fatalf("expected outside attachment path to be blocked, got saved=%v", saved)
+	}
+	if _, err := os.Stat(filepath.Join(worktreeDir, ".agent_task_assets", "stolen.key")); !os.IsNotExist(err) {
+		t.Fatal("secret file outside worktree was copied into worktree")
+	}
+}

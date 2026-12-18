@@ -92,27 +92,27 @@ func (s *homeSubscription) revoke() {
 
 // Broker 在服务端维护各已认证设备的任务快照、待办指令队列与 SSE 实时广播
 type Broker struct {
-	mu                   sync.RWMutex
-	syncRevision         uint64
-	clientTasks          map[string][]*proto.Task                // deviceId -> tasks
-	clientHostname       map[string]string                       // deviceId -> hostname
-	clientRepos          map[string][]string                     // deviceId -> available repos
-	clientRepoDetails    map[string]map[string]proto.RepoSummary // deviceId -> repoName -> summary
-	clientEngines       map[string][]proto.EngineInfo                  // deviceId -> engines
-	clientSourcePlugins map[string][]proto.SourcePluginDescriptor      // deviceId -> installed source plugins
-	clientSourceItems   map[string]map[string][]proto.SourceItem       // deviceId -> pluginId -> items
-	sourceWaiters       map[string]chan proto.SourceQueryResult        // requestId -> waiter channel
-	clientDoctor        map[string]*proto.DoctorReport                 // deviceId -> doctor report
-	lastHeartbeat        map[string]time.Time                    // deviceId -> last heartbeat
-	pendingActions       map[string][]*proto.ActionCommand       // deviceId -> pending actions
-	actionHistory        map[string]*proto.ActionCommand         // actionId -> action
-	actionWaiters        map[string]chan proto.ActionACK         // actionId -> completion waiter
-	agentRuntimes        map[string]proto.AgentRuntimeInfo
-	agentUpdates         map[string]agentUpdateRecord
-	agentUpdatesPath     string
-	agentUpdatesErr      error
+	mu                  sync.RWMutex
+	syncRevision        uint64
+	clientTasks         map[string][]*proto.Task                  // deviceId -> tasks
+	clientHostname      map[string]string                         // deviceId -> hostname
+	clientRepos         map[string][]string                       // deviceId -> available repos
+	clientRepoDetails   map[string]map[string]proto.RepoSummary   // deviceId -> repoName -> summary
+	clientEngines       map[string][]proto.EngineInfo             // deviceId -> engines
+	clientSourcePlugins map[string][]proto.SourcePluginDescriptor // deviceId -> installed source plugins
+	clientSourceItems   map[string]map[string][]proto.SourceItem  // deviceId -> pluginId -> items
+	sourceWaiters       map[string]chan proto.SourceQueryResult   // requestId -> waiter channel
+	clientDoctor        map[string]*proto.DoctorReport            // deviceId -> doctor report
+	lastHeartbeat       map[string]time.Time                      // deviceId -> last heartbeat
+	pendingActions      map[string][]*proto.ActionCommand         // deviceId -> pending actions
+	actionHistory       map[string]*proto.ActionCommand           // actionId -> action
+	actionWaiters       map[string]chan proto.ActionACK           // actionId -> completion waiter
+	agentRuntimes       map[string]proto.AgentRuntimeInfo
+	agentUpdates        map[string]agentUpdateRecord
+	agentUpdatesPath    string
+	agentUpdatesErr     error
 
-	sessionProjects     map[string][]string       // sessionId -> watched projects
+	sessionProjects     map[string][]string // sessionId -> watched projects
 	sessionProjectsPath string
 	sessionPrefs        map[string]map[string]any // sessionId -> user UI preferences
 	sessionPrefsPath    string
@@ -126,28 +126,28 @@ type Broker struct {
 	lastPersistAt      map[string]time.Time
 
 	subscribersMu           sync.RWMutex
-	subscribers             map[string]map[*subscription]bool // taskId -> subscribers
-	homeSubscribers         map[*homeSubscription]bool        // active home page SSE streams
+	subscribers             map[string]map[*subscription]bool     // taskId -> subscribers
+	homeSubscribers         map[*homeSubscription]bool            // active home page SSE streams
 	roomSubscribers         map[string]map[*roomSubscription]bool // roomId -> subscribers
-	deviceActionSubscribers map[string]map[chan struct{}]bool // deviceId -> wakeup channels
-	taskDevices             map[string]string                 // taskId -> deviceId
-	assetDevices      map[string]string                 // assetKey -> deviceId
-	assetSessions     map[string]string                 // assetKey -> sessionId
-	assetTasks        map[string]string                 // assetKey -> taskId
-	activeDetailTasks map[string]time.Time              // taskId -> lastRequestedAt
+	deviceActionSubscribers map[string]map[chan struct{}]bool     // deviceId -> wakeup channels
+	taskDevices             map[string]string                     // taskId -> deviceId
+	assetDevices            map[string]string                     // assetKey -> deviceId
+	assetSessions           map[string]string                     // assetKey -> sessionId
+	assetTasks              map[string]string                     // assetKey -> taskId
+	activeDetailTasks       map[string]time.Time                  // taskId -> lastRequestedAt
 }
 
 // Server 是可独立部署也可挂载到主站路由的 Agent 控制台服务端实例
 type Server struct {
-	cfg                Config
-	pairing            *PairingStore
-	broker             *Broker
-	webpush            *webPushManager
-	githubLatestMu     sync.Mutex
-	githubLatestTag    string
-	githubLatestAt     time.Time
+	cfg                  Config
+	pairing              *PairingStore
+	broker               *Broker
+	webpush              *webPushManager
+	githubLatestMu       sync.Mutex
+	githubLatestTag      string
+	githubLatestAt       time.Time
 	githubLatestFetching bool
-	githubLatestClient *http.Client
+	githubLatestClient   *http.Client
 }
 
 func New(cfg Config) *Server {
@@ -164,39 +164,39 @@ func New(cfg Config) *Server {
 	}
 
 	b := &Broker{
-		clientTasks:          make(map[string][]*proto.Task),
-		clientHostname:       make(map[string]string),
-		clientRepos:          make(map[string][]string),
-		clientRepoDetails:    make(map[string]map[string]proto.RepoSummary),
-		clientEngines:       make(map[string][]proto.EngineInfo),
-		clientSourcePlugins: make(map[string][]proto.SourcePluginDescriptor),
-		clientSourceItems:   make(map[string]map[string][]proto.SourceItem),
-		sourceWaiters:       make(map[string]chan proto.SourceQueryResult),
-		clientDoctor:        make(map[string]*proto.DoctorReport),
-		lastHeartbeat:        make(map[string]time.Time),
-		pendingActions:       make(map[string][]*proto.ActionCommand),
-		actionHistory:        make(map[string]*proto.ActionCommand),
-		actionWaiters:        make(map[string]chan proto.ActionACK),
-		agentRuntimes:        make(map[string]proto.AgentRuntimeInfo),
-		agentUpdates:         make(map[string]agentUpdateRecord),
-		agentUpdatesPath:     filepath.Join(dataDir, "agent_updates.json"),
-		sessionProjects:      make(map[string][]string),
-		sessionProjectsPath:  filepath.Join(dataDir, sessionProjectsFileName),
-		sessionPrefs:         make(map[string]map[string]any),
-		sessionPrefsPath:     filepath.Join(dataDir, sessionPrefsFileName),
-		sessionTasksCache:    make(map[sessionDeviceKey]*sessionTasksCacheEntry),
-		deletedTasks:         make(map[string]time.Time),
-		deletionStatePath:    filepath.Join(dataDir, deletionStateFileName),
-		lastPersistAt:        make(map[string]time.Time),
+		clientTasks:             make(map[string][]*proto.Task),
+		clientHostname:          make(map[string]string),
+		clientRepos:             make(map[string][]string),
+		clientRepoDetails:       make(map[string]map[string]proto.RepoSummary),
+		clientEngines:           make(map[string][]proto.EngineInfo),
+		clientSourcePlugins:     make(map[string][]proto.SourcePluginDescriptor),
+		clientSourceItems:       make(map[string]map[string][]proto.SourceItem),
+		sourceWaiters:           make(map[string]chan proto.SourceQueryResult),
+		clientDoctor:            make(map[string]*proto.DoctorReport),
+		lastHeartbeat:           make(map[string]time.Time),
+		pendingActions:          make(map[string][]*proto.ActionCommand),
+		actionHistory:           make(map[string]*proto.ActionCommand),
+		actionWaiters:           make(map[string]chan proto.ActionACK),
+		agentRuntimes:           make(map[string]proto.AgentRuntimeInfo),
+		agentUpdates:            make(map[string]agentUpdateRecord),
+		agentUpdatesPath:        filepath.Join(dataDir, "agent_updates.json"),
+		sessionProjects:         make(map[string][]string),
+		sessionProjectsPath:     filepath.Join(dataDir, sessionProjectsFileName),
+		sessionPrefs:            make(map[string]map[string]any),
+		sessionPrefsPath:        filepath.Join(dataDir, sessionPrefsFileName),
+		sessionTasksCache:       make(map[sessionDeviceKey]*sessionTasksCacheEntry),
+		deletedTasks:            make(map[string]time.Time),
+		deletionStatePath:       filepath.Join(dataDir, deletionStateFileName),
+		lastPersistAt:           make(map[string]time.Time),
 		subscribers:             make(map[string]map[*subscription]bool),
 		homeSubscribers:         make(map[*homeSubscription]bool),
 		roomSubscribers:         make(map[string]map[*roomSubscription]bool),
 		deviceActionSubscribers: make(map[string]map[chan struct{}]bool),
 		taskDevices:             make(map[string]string),
-		assetDevices:         make(map[string]string),
-		assetSessions:        make(map[string]string),
-		assetTasks:           make(map[string]string),
-		activeDetailTasks:    make(map[string]time.Time),
+		assetDevices:            make(map[string]string),
+		assetSessions:           make(map[string]string),
+		assetTasks:              make(map[string]string),
+		activeDetailTasks:       make(map[string]time.Time),
 	}
 
 	if data, err := os.ReadFile(b.sessionProjectsPath); err == nil {
@@ -486,6 +486,25 @@ func (b *Broker) GetTaskDevice(taskID string) string {
 	b.subscribersMu.RLock()
 	defer b.subscribersMu.RUnlock()
 	return b.taskDevices[taskID]
+}
+
+// WasTaskDeletedByDevice reports whether devID has a deletion tombstone for taskID.
+func (b *Broker) WasTaskDeletedByDevice(devID, taskID string) bool {
+	if devID == "" || taskID == "" {
+		return false
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if _, ok := b.deletedTasks[deletionKey(devID, taskID)]; ok {
+		return true
+	}
+	stripped := proto.StripEnginePrefix(taskID)
+	if stripped != "" && stripped != taskID {
+		if _, ok := b.deletedTasks[deletionKey(devID, stripped)]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *Broker) RegisterAsset(key, deviceID, sessionID, taskID string) {

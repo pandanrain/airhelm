@@ -1014,7 +1014,7 @@ function sanitizeUrl(rawUrl: string): string {
   if (/^(?:https?:\/\/|mailto:|\/|[a-zA-Z0-9_\-./]+$)/i.test(trimmed)) {
     return escapeHtml(trimmed)
   }
-  if (/^data:image\/(?:png|jpeg|jpg|gif|webp|svg\+xml);base64,[a-zA-Z0-9+/=]+$/i.test(trimmed)) {
+  if (/^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[a-zA-Z0-9+/=]+$/i.test(trimmed)) {
     return trimmed
   }
   return '#'
@@ -1111,10 +1111,10 @@ export function renderMarkdown(md?: string): string {
       'a', 'img', 'button', 'strong', 'em', 'del', 'sub', 'sup', 'details', 'summary'
     ],
     ALLOWED_ATTR: [
-      'class', 'style', 'href', 'src', 'alt', 'title', 'target', 'rel',
+      'class', 'href', 'src', 'alt', 'title', 'target', 'rel',
       'type', 'start', 'loading', 'data-action', 'data-src', 'data-title', 'open'
     ],
-    ALLOWED_URI_REGEXP: /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|cid|xmpp):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$)|data:image\/)/i
+    ALLOWED_URI_REGEXP: /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|cid|xmpp):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$)|data:image\/(?:png|jpe?g|gif|webp);)/i
   })
   if (mdCache.size >= MAX_MD_CACHE) {
     const firstKey = mdCache.keys().next().value

@@ -671,7 +671,7 @@ func TestBrokerClient_ActionWakeupStreamTriggersImmediateSync(t *testing.T) {
 	client := NewBrokerClient(&config.AgentConfig{
 		WorkspaceRoot: t.TempDir(),
 		RemoteControl: config.RemoteControlConfig{
-			ServerURL:    srv.URL,
+			ServerURL:       srv.URL,
 			SyncIntervalSec: 60,
 		},
 	})

@@ -1075,21 +1075,34 @@ function isErrorLog(text?: string): boolean {
   if (text.includes('interrupted')) return false
   return /模型执行失败|failed|fatal|panic|任务异常中断/i.test(text)
 }
+function escapeLogText(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
 function formatLogHtml(text?: string): string {
   if (!text) return ''
   const trimmed = text.trim()
   if (trimmed === 'error: interrupted' || trimmed === 'interrupted' || trimmed.startsWith('error: interrupted')) {
     return '<span style="color: var(--agent-text-quiet, #64748b); font-style: normal;">⏸️ 任务执行已平滑暂停，工作区现场已完整落盘</span>'
   }
-  // 转义 HTML 字符
-  const escaped = trimmed
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
-  // 将 URL 识别为可点击链接
-  return escaped.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer" class="log-inline-link">$1 ↗</a>')
+  // 先对原始文本切分 URL，再分别转义，保留含 & 查询参数的登录链接且不吞入 HTML 实体
+  const parts = trimmed.split(/(https?:\/\/[^\s<>"']+)/g)
+  return parts
+    .map((part, idx) => {
+      if (idx % 2 === 1) {
+        const cleanUrl = part.replace(/[.,;!?)\]]+$/, '')
+        const trailing = part.slice(cleanUrl.length)
+        if (!cleanUrl) return escapeLogText(part)
+        const escapedUrl = escapeLogText(cleanUrl)
+        return `<a href="${escapedUrl}" target="_blank" rel="noopener noreferrer" class="log-inline-link">${escapedUrl} ↗</a>${escapeLogText(trailing)}`
+      }
+      return escapeLogText(part)
+    })
+    .join('')
 }
 
 function formatLogTime(logs: string[]): string {

@@ -15,9 +15,9 @@ import (
 	"github.com/pandanrain/airhelm/local/config"
 	agentctx "github.com/pandanrain/airhelm/local/context"
 	"github.com/pandanrain/airhelm/local/model"
+	"github.com/pandanrain/airhelm/local/safego"
 	"github.com/pandanrain/airhelm/local/store"
 	"github.com/pandanrain/airhelm/local/worktree"
-	"github.com/pandanrain/airhelm/local/safego"
 )
 
 var (

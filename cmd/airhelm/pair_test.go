@@ -122,8 +122,15 @@ func TestParsePairArgsShareMode(t *testing.T) {
 		t.Fatalf("7d ExpiresAt=%d want=%d", dayTTL.ShareGrant.ExpiresAt, wantExp)
 	}
 
+	autoShare, err := parsePairArgs([]string{"--share", "--mode", "auto"}, now)
+	if err != nil {
+		t.Fatalf("--mode auto parsePairArgs failed: %v", err)
+	}
+	if autoShare.ShareGrant == nil || autoShare.ShareGrant.ApprovalCeiling != "auto" {
+		t.Fatalf("expected approvalCeiling=auto, got %+v", autoShare.ShareGrant)
+	}
+
 	invalidCases := [][]string{
-		{"--share", "--mode", "auto"},
 		{"--share", "--mode", "invalid"},
 		{"--repos", "gochat"},
 		{"--share", "--ttl", "0s"},

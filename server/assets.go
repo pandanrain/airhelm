@@ -184,10 +184,11 @@ func (s *Server) HandleGetAssetView(w http.ResponseWriter, r *http.Request) {
 	}
 	defer reader.Close()
 
+	ext := strings.ToLower(filepath.Ext(key))
+	isSVG := ext == ".svg" || strings.Contains(strings.ToLower(contentType), "image/svg+xml")
 	if contentType != "" {
 		w.Header().Set("Content-Type", contentType)
 	} else {
-		ext := strings.ToLower(filepath.Ext(key))
 		switch ext {
 		case ".png":
 			w.Header().Set("Content-Type", "image/png")
@@ -203,11 +204,17 @@ func (s *Server) HandleGetAssetView(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/octet-stream")
 		}
 	}
-	w.Header().Set("Content-Disposition", "inline")
+	if isSVG {
+		// Prevent inline SVG script execution on the relay origin.
+		w.Header().Set("Content-Security-Policy", "sandbox")
+		w.Header().Set("Content-Disposition", "attachment")
+	} else {
+		w.Header().Set("Content-Disposition", "inline")
+	}
 	if contentLength > 0 {
 		w.Header().Set("Content-Length", strconv.FormatInt(contentLength, 10))
 	}
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Cache-Control", "private, max-age=86400")
 	_, _ = io.Copy(w, reader)
 }
 
@@ -216,29 +223,49 @@ func (s *Server) HandleDeleteTaskAssets(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	sess, _, ok := s.authenticateAssetCaller(r)
+	sess, devID, ok := s.authenticateAssetCaller(r)
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "未授权请求")
 		return
 	}
 	taskID := strings.TrimSpace(r.URL.Query().Get("taskId"))
-	if taskID == "" {
-		writeError(w, http.StatusBadRequest, "缺少 taskId 参数")
+	if taskID == "" || taskID == "temp" || strings.HasPrefix(taskID, "room_") || strings.ContainsAny(taskID, "/\\") || strings.Contains(taskID, "..") {
+		writeError(w, http.StatusBadRequest, "无效的 taskId 参数")
 		return
 	}
+	ownerDev := s.broker.GetTaskDevice(taskID)
 	if sess != nil {
-		ownerDev := s.broker.GetTaskDevice(taskID)
-		if ownerDev != "" {
-			if !sess.OwnsDevice(ownerDev) {
-				writeError(w, http.StatusForbidden, "无权删除该任务附件")
-				return
+		if ownerDev == "" {
+			for _, candidateDev := range sess.DeviceIDs {
+				if sess.IsDeviceOwner(candidateDev) && s.broker.WasTaskDeletedByDevice(candidateDev, taskID) {
+					ownerDev = candidateDev
+					break
+				}
 			}
-			if !sess.IsDeviceOwner(ownerDev) {
-				writeError(w, http.StatusForbidden, "受限分享会话禁止删除任务附件")
-				return
-			}
-		} else if !sess.HasAnyOwnedDevice() {
+		}
+		if ownerDev == "" {
+			writeError(w, http.StatusForbidden, "无法校验该任务附件归属")
+			return
+		}
+		if !sess.OwnsDevice(ownerDev) {
+			writeError(w, http.StatusForbidden, "无权删除该任务附件")
+			return
+		}
+		if !sess.IsDeviceOwner(ownerDev) {
 			writeError(w, http.StatusForbidden, "受限分享会话禁止删除任务附件")
+			return
+		}
+	} else {
+		if devID == "" {
+			writeError(w, http.StatusForbidden, "无权删除该任务附件")
+			return
+		}
+		if ownerDev != "" && ownerDev != devID {
+			writeError(w, http.StatusForbidden, "无权删除该任务附件")
+			return
+		}
+		if ownerDev == "" && !s.broker.WasTaskDeletedByDevice(devID, taskID) {
+			writeError(w, http.StatusForbidden, "无权删除该任务附件")
 			return
 		}
 	}

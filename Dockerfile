@@ -20,13 +20,17 @@ RUN CGO_ENABLED=0 go build -trimpath \
     -ldflags="-s -w -X main.buildVersion=${VERSION} -X main.buildCommit=${COMMIT}" \
     -o /out/airhelm-server ./cmd/airhelm-server
 
-# Stage 3: Minimal distroless/alpine runtime image
+# Stage 3: Minimal alpine runtime image (non-root)
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates tzdata wget
+RUN apk add --no-cache ca-certificates tzdata wget && \
+    addgroup -S airhelm && adduser -S -G airhelm -h /app airhelm
 WORKDIR /app
 COPY --from=go-builder /out/airhelm-server /usr/local/bin/airhelm-server
 RUN mkdir -p /data/airhelm-server /app/bin && \
-    printf 'addr: "0.0.0.0:6790"\ndata_dir: "/data/airhelm-server"\nbin_dir: "/app/bin"\nenroll_mode: "open"\n' > /app/config.yaml
+    printf 'addr: "0.0.0.0:6790"\ndata_dir: "/data/airhelm-server"\nbin_dir: "/app/bin"\nenroll_mode: "open"\n' > /app/config.yaml && \
+    chmod 600 /app/config.yaml && \
+    chown -R airhelm:airhelm /data/airhelm-server /app
+USER airhelm
 VOLUME ["/data/airhelm-server"]
 EXPOSE 6790
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \

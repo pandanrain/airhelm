@@ -11,8 +11,8 @@ import (
 )
 
 var (
-	errRoomNotFound       = errors.New("room not found")
-	errRoomAgentNotFound  = errors.New("room agent not found")
+	errRoomNotFound        = errors.New("room not found")
+	errRoomAgentNotFound   = errors.New("room agent not found")
 	errMentionNameConflict = errors.New("mention name already taken in this room")
 )
 
@@ -389,11 +389,11 @@ func (s *brokerSQLiteStore) ensureTableColumn(table, column, colDef string) erro
 	hasCol := false
 	for rows.Next() {
 		var (
-			cid        int
-			name, typ  string
-			notnull    int
-			dflt       sql.NullString
-			pk         int
+			cid       int
+			name, typ string
+			notnull   int
+			dflt      sql.NullString
+			pk        int
 		)
 		if rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk) == nil && name == column {
 			hasCol = true
@@ -442,7 +442,7 @@ func (s *brokerSQLiteStore) insertRoomMessage(msg proto.RoomMessage) error {
 	return tx.Commit()
 }
 
-func (s *brokerSQLiteStore) updateRoomMessageCallback(roomID, messageID, status, content, errMsg string, updatedAt time.Time) (*proto.RoomMessage, error) {
+func (s *brokerSQLiteStore) updateRoomMessageCallback(roomID, messageID, targetAgentID, status, content, errMsg string, updatedAt time.Time) (*proto.RoomMessage, error) {
 	if s == nil || s.db == nil {
 		return nil, errors.New("sqlite store unavailable")
 	}
@@ -452,8 +452,8 @@ func (s *brokerSQLiteStore) updateRoomMessageCallback(roomID, messageID, status,
 			content = CASE WHEN ? != '' THEN ? ELSE content END,
 			error = ?,
 			updated_at_ns = ?
-		WHERE id = ? AND room_id = ?
-	`, status, content, content, errMsg, updatedAt.UnixNano(), messageID, roomID)
+		WHERE id = ? AND room_id = ? AND target_agent_id = ?
+	`, status, content, content, errMsg, updatedAt.UnixNano(), messageID, roomID, targetAgentID)
 	if err != nil {
 		return nil, err
 	}

@@ -19,9 +19,9 @@ import (
 	"github.com/pandanrain/airhelm/local/hubclient"
 	"github.com/pandanrain/airhelm/local/model"
 	"github.com/pandanrain/airhelm/local/orch"
+	"github.com/pandanrain/airhelm/local/safego"
 	"github.com/pandanrain/airhelm/local/store"
 	"github.com/pandanrain/airhelm/local/worktree"
-	"github.com/pandanrain/airhelm/local/safego"
 )
 
 const nativePageSize = 12
@@ -1201,11 +1201,11 @@ func (c *BrokerClient) WakeNativeSession(parentTaskID, prompt string, meta orch.
 			Action:    "prompt",
 			CreatedAt: time.Now(),
 			Payload: map[string]any{
-				"prompt":        prompt,
-				"messageKind":   meta.MessageKind,
-				"senderTaskId":  meta.SenderTaskID,
-				"senderEngine":  meta.SenderEngine,
-				"senderLabel":   meta.SenderLabel,
+				"prompt":       prompt,
+				"messageKind":  meta.MessageKind,
+				"senderTaskId": meta.SenderTaskID,
+				"senderEngine": meta.SenderEngine,
+				"senderLabel":  meta.SenderLabel,
 			},
 		}
 		err := c.executeNativeAction(act)

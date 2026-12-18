@@ -715,6 +715,9 @@ func DeleteSession(sessionID string) error {
 	}
 
 	// 3. 物理删除磁盘 transcript 与工具缓存目录
+	if sessionID == "" || sessionID == "." || sessionID == ".." || strings.ContainsAny(sessionID, "/\\\x00") {
+		return fmt.Errorf("invalid sessionID: %q", sessionID)
+	}
 	cbHome := GetCodeBuddyHome()
 	if cbHome == "" {
 		return nil

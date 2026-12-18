@@ -33,7 +33,7 @@ import (
 )
 
 var (
-	tryCloudflareURLRe = regexp.MustCompile(`https://[a-zA-Z0-9-]+\.trycloudflare\.com`)
+	tryCloudflareURLRe  = regexp.MustCompile(`https://[a-zA-Z0-9-]+\.trycloudflare\.com`)
 	tailscaleServeURLRe = regexp.MustCompile(`https://[a-zA-Z0-9.-]+\.ts\.net`)
 )
 
