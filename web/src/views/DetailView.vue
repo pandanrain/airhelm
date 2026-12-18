@@ -13,9 +13,10 @@
         :action-submitting="actionSubmitting"
         :has-running-child="hasRunningOrchChild"
         :is-busy="isStatusEffectivelyRunning"
+        :can-delete="isDetailDeviceOwner"
         @go-back="handleNavBack"
         @back="handleNavBack"
-        @select-repo="showMountRepoModal = true"
+        @select-repo="detailApprovalCeiling !== 'read-only' && (showMountRepoModal = true)"
         @new-chat="openNewChat"
         @toggle-menu="showActionMenu = !showActionMenu"
         @toggle-pin="togglePin"
@@ -137,6 +138,7 @@
             </div>
             <div class="approval-gate-actions">
               <button
+                v-if="detailApprovalCeiling !== 'read-only'"
                 type="button"
                 class="btn-approval-approve"
                 :disabled="actionSubmitting"
@@ -248,8 +250,8 @@
               type="button"
               class="detail-safety-pill"
               :class="`is-${effectiveApprovalMode}`"
-              :disabled="actionSubmitting"
-              title="Click to switch safety gate (Auto / Ask / Read-only)"
+              :disabled="actionSubmitting || detailApprovalCeiling === 'read-only'"
+              :title="detailApprovalCeiling === 'read-only' ? 'Shared Read-only access (locked)' : 'Click to switch safety gate'"
               @click="cycleApprovalMode"
             >
               <span class="safety-dot" aria-hidden="true"></span>
@@ -373,6 +375,8 @@ const {
   isStatusEffectivelyRunning,
   pendingApproval,
   effectiveApprovalMode,
+  detailApprovalCeiling,
+  isDetailDeviceOwner,
   approvalModeLabel,
   approveGate,
   approveReadOnly,

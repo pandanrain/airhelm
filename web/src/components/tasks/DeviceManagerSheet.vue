@@ -7,9 +7,9 @@
           {{ editor ? editorTitles[editor.action] : 'Devices & Access' }}
         </h2>
         <div v-if="!editor" class="device-manager-header-actions">
-          <button v-if="agentAuth.isAdmin" type="button" class="device-manager-action" @click="openEnroll">+ Invite Device</button>
-          <button type="button" class="device-manager-action" @click="openSync">Sync</button>
-          <button type="button" class="device-manager-action" @click="emit('pair')">+ Add Device</button>
+          <button v-if="agentAuth.isAdmin" type="button" class="device-manager-action" title="Generate server enrollment token for a new machine" @click="openEnroll">Server Invite</button>
+          <button v-if="agentAuth.hasOwnedDevice" type="button" class="device-manager-action" title="Sync current bound devices to another browser" @click="openSync">Sync</button>
+          <button type="button" class="device-manager-action" title="Scan QR or enter pairing / share code" @click="emit('pair')">+ Bind Code</button>
         </div>
       </header>
       <div v-if="editor?.action === 'enroll'" class="device-editor">
@@ -103,15 +103,108 @@
           <p>Revoke access for "{{ editor.session.label || 'Web Console' }}"? This browser will need to sync or pair again to access the devices it shares with this console.</p>
           <p class="session-peer-meta font-mono">Active {{ formatSessionTime(editor.session.lastActiveAt) }} · {{ editor.session.deviceIds?.length || 1 }} device(s)</p>
         </template>
+        <template v-else-if="editor.action === 'editGrant' || editor.action === 'share'">
+          <template v-if="editor.action === 'share' && shareResult">
+            <p>Share "{{ deviceDisplayName(editor.device) }}" with restricted permissions. Scan QR or share this one-time code:</p>
+            <div class="device-sync-panel">
+              <img v-if="shareResult.qrDataUrl" :src="shareResult.qrDataUrl" alt="Share device QR code" class="device-sync-qr" />
+              <div class="device-sync-code-box">
+                <span class="device-sync-code-label">One-time share code ({{ shareRemainingText }})</span>
+                <button type="button" class="device-sync-code-btn font-mono" @click="copyText(shareResult.shortCode, 'Share code copied')">
+                  <span>{{ shareResult.shortCode }}</span>
+                  <span class="device-sync-copy-tag">Copy</span>
+                </button>
+              </div>
+              <div class="device-sync-devices font-mono">
+                {{ formatGrantSummary({ role: 'share', approvalCeiling: grantCeiling, allowedRepos: splitList(grantReposText), allowedEngines: splitList(grantEnginesText) }) }}
+              </div>
+              <div v-if="shareResult.pairUrl" class="device-editor-actions">
+                <button type="button" class="device-manager-action is-primary" @click="copyText(shareResult.pairUrl!, 'Share link copied')">Copy Link</button>
+              </div>
+            </div>
+          </template>
+          <template v-else>
+            <p v-if="editor.action === 'editGrant'">Adjust share scope for "{{ editor.session.label || 'Web Console' }}"</p>
+            <p v-else>Create a restricted share code for "{{ deviceDisplayName(editor.device) }}". Shared sessions can never delete tasks, update device, use source plugins, or join rooms.</p>
+            <label>Approval Ceiling</label>
+            <div class="grant-ceiling-row">
+              <button
+                type="button"
+                class="device-manager-action"
+                :class="{ 'is-primary': grantCeiling === 'read-only' }"
+                :disabled="saving"
+                @click="grantCeiling = 'read-only'"
+              >Read-only</button>
+              <button
+                type="button"
+                class="device-manager-action"
+                :class="{ 'is-primary': grantCeiling === 'ask' }"
+                :disabled="saving"
+                @click="grantCeiling = 'ask'"
+              >Ask (Approve Writes)</button>
+            </div>
+            <label for="grant-repos-input">Allowed Repos (comma-separated, empty = all)</label>
+            <input id="grant-repos-input" v-model="grantReposText" placeholder="e.g. gochat, airhelm" :disabled="saving" />
+            <div v-if="availableRepos && availableRepos.length > 0" class="grant-chip-row">
+              <button
+                v-for="repo in availableRepos"
+                :key="repo"
+                type="button"
+                class="grant-chip-btn"
+                :class="{ 'is-selected': splitList(grantReposText).includes(repo) }"
+                @click="toggleGrantChip('repos', repo)"
+              >{{ repo }}</button>
+            </div>
+            <label for="grant-engines-input">Allowed Engines (comma-separated, empty = all)</label>
+            <input id="grant-engines-input" v-model="grantEnginesText" placeholder="e.g. codex, antigravity, deepseek" :disabled="saving" />
+            <div v-if="availableEngines && availableEngines.length > 0" class="grant-chip-row">
+              <button
+                v-for="eng in availableEngines"
+                :key="eng"
+                type="button"
+                class="grant-chip-btn"
+                :class="{ 'is-selected': splitList(grantEnginesText).includes(eng) }"
+                @click="toggleGrantChip('engines', eng)"
+              >{{ eng }}</button>
+            </div>
+            <label for="grant-custom-ttl-input">Expiration</label>
+            <div class="grant-ceiling-row">
+              <button
+                v-if="editor.action === 'editGrant' && currentGrantExpiresAt > 0"
+                type="button"
+                class="device-manager-action"
+                :class="{ 'is-primary': !customTTLText.trim() && shareTTLSec === -1 }"
+                :disabled="saving"
+                @click="selectTTLPreset(-1)"
+              >Keep Current</button>
+              <button
+                v-for="opt in shareTTLOptions"
+                :key="opt.label"
+                type="button"
+                class="device-manager-action"
+                :class="{ 'is-primary': !customTTLText.trim() && shareTTLSec === opt.sec }"
+                :disabled="saving"
+                @click="selectTTLPreset(opt.sec)"
+              >{{ opt.label }}</button>
+            </div>
+            <input
+              id="grant-custom-ttl-input"
+              v-model="customTTLText"
+              placeholder="Custom duration, e.g. 30m, 4h, 3d"
+              :disabled="saving"
+            />
+            <small>{{ ttlPreviewText }}</small>
+          </template>
+        </template>
         <p v-else>Unbinding "{{ deviceDisplayName(editor.device) }}" will remove its sessions and tasks from this console.</p>
         <p v-if="error" role="alert" class="device-manager-error">{{ error }}</p>
         <div class="device-editor-actions">
-          <button type="button" class="device-manager-action" :disabled="saving" @click="close">{{ editor.action === 'update' ? 'Close' : 'Cancel' }}</button>
+          <button type="button" class="device-manager-action" :disabled="saving" @click="close">{{ (editor.action === 'update' || (editor.action === 'share' && shareResult)) ? 'Close' : 'Cancel' }}</button>
           <button
-            v-if="editor.action !== 'update' || updateStatus?.status !== 'up_to_date'"
+            v-if="(editor.action !== 'update' || updateStatus?.status !== 'up_to_date') && !(editor.action === 'share' && shareResult)"
             type="submit"
             class="device-manager-action"
-            :class="{ danger: editor.action === 'unbind' || editor.action === 'revokeBrowser' }"
+            :class="{ danger: editor.action === 'unbind' || editor.action === 'revokeBrowser', 'is-primary': editor.action === 'share' }"
             :disabled="saving || (editor.action === 'update' && !canUpdate)"
           >
             {{ editorSubmitLabels[editor.action] }}
@@ -127,10 +220,18 @@
             @click="emit('select', device.deviceId)"
           >
             <span class="opt-info">
-              <span class="opt-label">{{ deviceDisplayName(device) }}</span>
+              <span class="opt-label">
+                {{ deviceDisplayName(device) }}
+                <span v-if="device.grant?.role === 'share'" class="session-share-badge">
+                  {{ device.grant.approvalCeiling === 'ask' ? 'Share · Ask' : 'Share · Read-only' }}
+                </span>
+              </span>
               <span class="opt-desc">
                 {{ device.online ? 'Online' : 'Offline' }}{{ device.name && device.hostname ? ` · ${device.hostname}` : '' }}
                 <span v-if="device.revision" class="device-rev-tag font-mono"> · {{ device.revision.slice(0, 7) }}</span>
+              </span>
+              <span v-if="device.grant?.role === 'share'" class="opt-desc font-mono">
+                {{ formatGrantSummary(device.grant) }}
               </span>
             </span>
             <svg v-if="device.deviceId === agentAuth.selectedDeviceId" class="check-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
@@ -138,7 +239,9 @@
             </svg>
           </button>
           <div class="device-option-actions">
+            <button v-if="agentAuth.isDeviceOwner(device.deviceId)" type="button" class="device-manager-action" @click="edit({ action: 'share', device })">Share</button>
             <button
+              v-if="agentAuth.isDeviceOwner(device.deviceId)"
               type="button"
               class="device-manager-action"
               :class="{ 'has-update': device.updateAvailable }"
@@ -147,7 +250,7 @@
               <span v-if="device.updateAvailable" class="update-dot" aria-hidden="true"></span>
               <span>{{ device.updateAvailable ? 'Update Available' : 'Update' }}</span>
             </button>
-            <button type="button" class="device-manager-action" @click="edit({ action: 'rename', device })">Rename</button>
+            <button v-if="agentAuth.isDeviceOwner(device.deviceId)" type="button" class="device-manager-action" @click="edit({ action: 'rename', device })">Rename</button>
             <button type="button" class="device-manager-action danger" @click="edit({ action: 'unbind', device })">Unbind</button>
           </div>
         </div>
@@ -205,18 +308,32 @@
               <div class="session-peer-title">
                 <span>{{ sess.label || 'Web Console' }}</span>
                 <span v-if="sess.current" class="session-current-badge">Current</span>
+                <span v-if="firstEditableShareGrant(sess)" class="session-share-badge">
+                  Share · {{ firstEditableShareGrant(sess)?.grant.approvalCeiling === 'ask' ? 'ask' : 'read-only' }}
+                </span>
               </div>
               <div class="session-peer-meta font-mono">
                 Active {{ formatSessionTime(sess.lastActiveAt) }} · {{ sess.deviceIds?.length || 1 }} device(s)
+                <template v-if="firstEditableShareGrant(sess)">
+                  · {{ formatGrantSummary(firstEditableShareGrant(sess)?.grant) }}
+                </template>
               </div>
             </div>
-            <button
-              v-if="!sess.current"
-              type="button"
-              class="device-manager-action danger"
-              :disabled="sessionsLoading || !sess.sessionId"
-              @click="edit({ action: 'revokeBrowser', session: sess })"
-            >Revoke</button>
+            <div v-if="!sess.current" class="device-manager-header-actions">
+              <button
+                v-if="firstEditableShareGrant(sess)"
+                type="button"
+                class="device-manager-action"
+                :disabled="sessionsLoading || !sess.sessionId"
+                @click="edit({ action: 'editGrant', session: sess, deviceId: firstEditableShareGrant(sess)!.deviceId })"
+              >Scope</button>
+              <button
+                type="button"
+                class="device-manager-action danger"
+                :disabled="sessionsLoading || !sess.sessionId"
+                @click="edit({ action: 'revokeBrowser', session: sess })"
+              >Revoke</button>
+            </div>
           </div>
         </div>
 
@@ -264,13 +381,17 @@ import {
   requestAgentUpdate,
   revokeAdminDevice,
   revokeAgentPair,
+  startAgentDeviceShare,
   startAgentPairSync,
+  updateAgentPairGrant,
   type AdminDeviceInfo,
   type AgentUpdateStatus,
   type CreateEnrollTokenResponse,
+  type DeviceGrant,
   type EnrollTokenInfo,
   type PairedDeviceInfo,
   type PairedSessionSummary,
+  type PairStartResponse,
   type PairSyncStartResponse
 } from '@agent/api/agent'
 import { deviceDisplayName, useAgentAuthStore } from '@agent/stores/agentAuth'
@@ -286,6 +407,11 @@ import {
   webPushSubscribed
 } from '@agent/utils/notifications'
 
+const props = defineProps<{
+  availableRepos?: string[]
+  availableEngines?: string[]
+}>()
+
 const emit = defineEmits<{
   close: []
   pair: []
@@ -295,13 +421,62 @@ const emit = defineEmits<{
 const agentAuth = useAgentAuthStore()
 const heading = ref<HTMLHeadingElement>()
 const nameInput = ref<HTMLInputElement>()
-const editorTitles = { rename: 'Rename Device', unbind: 'Unbind Device', update: 'Update Agent', sync: 'Sync to New Browser', revokeBrowser: 'Revoke Browser Access', enroll: 'Invite New Device' }
-const editorSubmitLabels = { rename: 'Save', unbind: 'Unbind', update: 'Update & Restart', revokeBrowser: 'Revoke' }
+const editorTitles = { rename: 'Rename Device', unbind: 'Unbind Device', update: 'Update Agent', share: 'Share Device Access', sync: 'Sync to New Browser', revokeBrowser: 'Revoke Browser Access', editGrant: 'Share Access Scope', enroll: 'Server Enrollment Invite' }
+const editorSubmitLabels = { rename: 'Save', unbind: 'Unbind', update: 'Update & Restart', share: 'Generate Share Code', revokeBrowser: 'Revoke', editGrant: 'Save Scope' }
 type DeviceEditor =
-  | { action: 'rename' | 'unbind' | 'update'; device: PairedDeviceInfo }
+  | { action: 'rename' | 'unbind' | 'update' | 'share'; device: PairedDeviceInfo }
   | { action: 'revokeBrowser'; session: PairedSessionSummary }
+  | { action: 'editGrant'; session: PairedSessionSummary; deviceId: string }
 const editor = ref<DeviceEditor | { action: 'sync' } | { action: 'enroll' }>()
 const name = ref('')
+const grantCeiling = ref<'read-only' | 'ask'>('read-only')
+const grantReposText = ref('')
+const grantEnginesText = ref('')
+const shareTTLSec = ref(0)
+const customTTLText = ref('')
+const currentGrantExpiresAt = ref(0)
+const shareResult = ref<PairStartResponse | null>(null)
+const shareTTLOptions = [
+  { label: 'No Expiry', sec: 0 },
+  { label: '2h', sec: 2 * 3600 },
+  { label: '24h', sec: 24 * 3600 },
+  { label: '7d', sec: 7 * 24 * 3600 }
+]
+function parseCustomTTLSeconds(raw: string): number | null {
+  const clean = raw.trim().toLowerCase()
+  if (!clean) return null
+  const m = clean.match(/^(\d+(?:\.\d+)?)\s*(s|m|h|d)$/)
+  if (!m) return NaN
+  const val = Number(m[1])
+  if (!Number.isFinite(val) || val <= 0) return NaN
+  const mult = m[2] === 's' ? 1 : m[2] === 'm' ? 60 : m[2] === 'h' ? 3600 : 86400
+  return Math.max(1, Math.round(val * mult))
+}
+const ttlPreviewText = computed(() => {
+  if (customTTLText.value.trim()) {
+    const parsed = parseCustomTTLSeconds(customTTLText.value)
+    if (parsed === null || Number.isNaN(parsed)) {
+      return 'Invalid format — use s / m / h / d (e.g. 30m, 4h, 3d)'
+    }
+    return `Expires at: ${new Date(Date.now() + parsed * 1000).toLocaleString()}`
+  }
+  if (shareTTLSec.value === -1 && currentGrantExpiresAt.value > 0) {
+    return `Current expiry: ${new Date(currentGrantExpiresAt.value * 1000).toLocaleString()}`
+  }
+  if (shareTTLSec.value > 0) {
+    return `Expires at: ${new Date(Date.now() + shareTTLSec.value * 1000).toLocaleString()}`
+  }
+  return 'Never expires until revoked'
+})
+function selectTTLPreset(sec: number) {
+  customTTLText.value = ''
+  shareTTLSec.value = sec
+}
+const shareRemainingText = computed(() => {
+  if (!shareResult.value?.expiresAt) return ''
+  const left = Math.max(0, shareResult.value.expiresAt - nowSec.value)
+  return left > 0 ? `expires in ${left}s` : 'expired'
+})
 const saving = ref(false)
 const error = ref('')
 let editTrigger: HTMLElement | null = null
@@ -613,10 +788,57 @@ function copyText(text: string, okMsg: string) {
   })
 }
 
+function splitList(raw: string): string[] {
+  return Array.from(new Set(raw.split(/[,，]/).map(s => s.trim()).filter(Boolean)))
+}
+
+function toggleGrantChip(kind: 'repos' | 'engines', val: string) {
+  const target = kind === 'repos' ? grantReposText : grantEnginesText
+  const list = splitList(target.value)
+  const idx = list.indexOf(val)
+  if (idx >= 0) list.splice(idx, 1)
+  else list.push(val)
+  target.value = list.join(', ')
+}
+
+function firstEditableShareGrant(sess: PairedSessionSummary): { deviceId: string; grant: DeviceGrant } | null {
+  if (!sess.grants) return null
+  for (const [devID, g] of Object.entries(sess.grants)) {
+    if (g && g.role === 'share' && agentAuth.isDeviceOwner(devID)) {
+      return { deviceId: devID, grant: g }
+    }
+  }
+  return null
+}
+
+function formatGrantSummary(g?: DeviceGrant | null): string {
+  if (!g || g.role !== 'share') return ''
+  const repos = g.allowedRepos?.length ? g.allowedRepos.join(',') : 'all repos'
+  const engines = g.allowedEngines?.length ? g.allowedEngines.join(',') : 'all engines'
+  return `${repos} · ${engines}`
+}
+
 async function edit(item: DeviceEditor) {
   editTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
   editor.value = item
+  shareResult.value = null
   name.value = item.action === 'rename' ? item.device.name || '' : ''
+  if (item.action === 'editGrant') {
+    const g = item.session.grants?.[item.deviceId]
+    grantCeiling.value = g?.approvalCeiling === 'ask' ? 'ask' : 'read-only'
+    grantReposText.value = (g?.allowedRepos || []).join(', ')
+    grantEnginesText.value = (g?.allowedEngines || []).join(', ')
+    currentGrantExpiresAt.value = g?.expiresAt || 0
+    shareTTLSec.value = g?.expiresAt ? -1 : 0
+    customTTLText.value = ''
+  } else if (item.action === 'share') {
+    grantCeiling.value = 'read-only'
+    grantReposText.value = ''
+    grantEnginesText.value = ''
+    currentGrantExpiresAt.value = 0
+    shareTTLSec.value = 0
+    customTTLText.value = ''
+  }
   error.value = ''
   await nextTick()
   if (item.action === 'rename') nameInput.value?.focus()
@@ -631,6 +853,7 @@ async function close() {
   }
   editor.value = undefined
   syncInfo.value = null
+  shareResult.value = null
   if (syncClock !== null) {
     window.clearInterval(syncClock)
     syncClock = null
@@ -650,6 +873,26 @@ async function submit() {
     error.value = 'Device name must be 40 characters or fewer'
     return
   }
+  if (action === 'share' || action === 'editGrant') {
+    if (customTTLText.value.trim()) {
+      const parsed = parseCustomTTLSeconds(customTTLText.value)
+      if (parsed === null || Number.isNaN(parsed)) {
+        error.value = 'Invalid custom duration; use s / m / h / d (e.g. 30m, 4h, 3d)'
+        return
+      }
+    }
+  }
+  const resolveRequestedExpiresAt = (): number | undefined => {
+    if (customTTLText.value.trim()) {
+      const parsed = parseCustomTTLSeconds(customTTLText.value)
+      if (parsed && !Number.isNaN(parsed)) {
+        return Math.floor(Date.now() / 1000) + parsed
+      }
+    }
+    if (shareTTLSec.value === -1) return undefined
+    if (shareTTLSec.value > 0) return Math.floor(Date.now() / 1000) + shareTTLSec.value
+    return 0
+  }
   saving.value = true
   error.value = ''
   try {
@@ -657,7 +900,44 @@ async function submit() {
       updateStatus.value = await requestAgentUpdate(item.device.deviceId)
       return
     }
+    if (action === 'share') {
+      const expiresAt = resolveRequestedExpiresAt() || 0
+      shareResult.value = await startAgentDeviceShare({
+        deviceId: item.device.deviceId,
+        hostname: item.device.hostname,
+        shareGrant: {
+          role: 'share',
+          allowedRepos: splitList(grantReposText.value),
+          allowedEngines: splitList(grantEnginesText.value),
+          approvalCeiling: grantCeiling.value,
+          expiresAt: expiresAt || undefined
+        }
+      })
+      nowSec.value = Math.floor(Date.now() / 1000)
+      if (syncClock === null) {
+        syncClock = window.setInterval(() => {
+          nowSec.value = Math.floor(Date.now() / 1000)
+        }, 1000)
+      }
+      return
+    }
     if (action === 'revokeBrowser') await revokePeerSession(item.session)
+    else if (action === 'editGrant') {
+      const res = await updateAgentPairGrant({
+        sessionId: item.session.sessionId,
+        deviceId: item.deviceId,
+        allowedRepos: splitList(grantReposText.value),
+        allowedEngines: splitList(grantEnginesText.value),
+        approvalCeiling: grantCeiling.value,
+        expiresAt: resolveRequestedExpiresAt()
+      })
+      if (Array.isArray(res?.sessions)) {
+        peerSessions.value = res.sessions
+      } else {
+        await loadPeerSessions()
+      }
+      toast.success('Updated share scope')
+    }
     else if (action === 'rename') await agentAuth.renameDevice(item.device.deviceId, cleanName)
     else await agentAuth.revokeDevice(item.device.deviceId)
     editor.value = undefined

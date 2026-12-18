@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -305,6 +306,97 @@ func (c *AgentConfig) GetOrDiscoverRepo(repoName string) (*RepoConfig, error) {
 
 	available := c.discoverAllReposUncached()
 	return nil, fmt.Errorf("未在工作区或配置中找到仓库 %s (当前可用仓库: %s)", cleanName, strings.Join(available, ", "))
+}
+
+// InitWorkspaceProject 在工作区根目录下安全创建空项目目录，初始化 Git（含首个提交以便创建 worktree），并写入 config.yaml。
+func (c *AgentConfig) InitWorkspaceProject(name string) (RepoConfig, error) {
+	if c == nil {
+		return RepoConfig{}, fmt.Errorf("配置未初始化")
+	}
+	cleanName := strings.TrimSpace(name)
+	if cleanName == "" || len(cleanName) > 64 {
+		return RepoConfig{}, fmt.Errorf("项目名称需为 1-64 个字符")
+	}
+	validRepoName := regexp.MustCompile(`^[a-zA-Z0-9_.\-]+$`)
+	if cleanName == "." || cleanName == ".." || strings.Contains(cleanName, "..") || !validRepoName.MatchString(cleanName) {
+		return RepoConfig{}, fmt.Errorf("项目名称仅支持字母、数字、下划线、点与中划线")
+	}
+	cleanRoot := strings.TrimSpace(c.WorkspaceRoot)
+	if cleanRoot == "" {
+		return RepoConfig{}, fmt.Errorf("本地未配置 workspace_root，无法初始化空项目")
+	}
+	cleanRoot = filepath.Clean(cleanRoot)
+	if err := os.MkdirAll(cleanRoot, 0755); err != nil {
+		return RepoConfig{}, fmt.Errorf("工作区根目录不可访问: %w", err)
+	}
+	targetDir := filepath.Join(cleanRoot, cleanName)
+	if !strings.HasPrefix(targetDir, cleanRoot+string(filepath.Separator)) || model.IsProtectedUserPath(targetDir) {
+		return RepoConfig{}, fmt.Errorf("目标路径越界或属于受保护目录")
+	}
+	if _, err := os.Stat(targetDir); err == nil {
+		return RepoConfig{}, fmt.Errorf("工作区目录下已存在同名文件夹【%s】", cleanName)
+	} else if !os.IsNotExist(err) {
+		return RepoConfig{}, fmt.Errorf("检查目录失败: %w", err)
+	}
+	if c.Repos == nil {
+		c.Repos = make(map[string]RepoConfig)
+	}
+	if _, exists := c.Repos[cleanName]; exists {
+		return RepoConfig{}, fmt.Errorf("项目【%s】已在配置中存在", cleanName)
+	}
+
+	if err := os.MkdirAll(targetDir, 0755); err != nil {
+		return RepoConfig{}, fmt.Errorf("创建项目目录失败: %w", err)
+	}
+	cleanupOnErr := true
+	defer func() {
+		if cleanupOnErr {
+			_ = os.RemoveAll(targetDir)
+		}
+	}()
+
+	readme := filepath.Join(targetDir, "README.md")
+	if err := os.WriteFile(readme, []byte(fmt.Sprintf("# %s\n", cleanName)), 0644); err != nil {
+		return RepoConfig{}, fmt.Errorf("写入 README.md 失败: %w", err)
+	}
+	cmdInit := exec.Command("git", "init", "-b", "main")
+	cmdInit.Dir = targetDir
+	if _, err := cmdInit.CombinedOutput(); err != nil {
+		fallback := exec.Command("git", "init")
+		fallback.Dir = targetDir
+		if out2, err2 := fallback.CombinedOutput(); err2 != nil {
+			return RepoConfig{}, fmt.Errorf("git init 失败: %v (%s)", err2, strings.TrimSpace(string(out2)))
+		}
+		sym := exec.Command("git", "symbolic-ref", "HEAD", "refs/heads/main")
+		sym.Dir = targetDir
+		if out3, err3 := sym.CombinedOutput(); err3 != nil {
+			return RepoConfig{}, fmt.Errorf("git 初始化主分支失败: %v (%s)", err3, strings.TrimSpace(string(out3)))
+		}
+	}
+	addCmd := exec.Command("git", "add", "README.md")
+	addCmd.Dir = targetDir
+	if out, err := addCmd.CombinedOutput(); err != nil {
+		return RepoConfig{}, fmt.Errorf("git add 失败: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	commitCmd := exec.Command("git", "-c", "user.name=Airhelm", "-c", "user.email=airhelm@local", "commit", "-m", "chore: init empty project")
+	commitCmd.Dir = targetDir
+	if out, err := commitCmd.CombinedOutput(); err != nil {
+		return RepoConfig{}, fmt.Errorf("git 初始提交失败: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+
+	newCfg := RepoConfig{
+		Path:       targetDir,
+		BaseBranch: "main",
+	}
+	c.Repos[cleanName] = newCfg
+	if err := SaveConfig(c); err != nil {
+		delete(c.Repos, cleanName)
+		return RepoConfig{}, fmt.Errorf("保存本地配置失败: %w", err)
+	}
+	cleanupOnErr = false
+	c.InvalidateReposCache()
+	c.DiscoverRepoSummaries(true)
+	return newCfg, nil
 }
 
 func (c *AgentConfig) registerDiscoveredRepo(repoName, targetDir string) RepoConfig {

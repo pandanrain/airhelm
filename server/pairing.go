@@ -44,22 +44,243 @@ type DeviceRecord struct {
 	LastSeenAt int64  `json:"lastSeenAt"`
 }
 
+const (
+	GrantRoleOwner = "owner"
+	GrantRoleShare = "share"
+
+	ApprovalCeilingReadOnly = "read-only"
+	ApprovalCeilingAsk      = "ask"
+)
+
+func cloneDeviceGrant(g *proto.DeviceGrant) *proto.DeviceGrant {
+	if g == nil {
+		return nil
+	}
+	cp := *g
+	if g.AllowedRepos != nil {
+		cp.AllowedRepos = slices.Clone(g.AllowedRepos)
+	}
+	if g.AllowedEngines != nil {
+		cp.AllowedEngines = slices.Clone(g.AllowedEngines)
+	}
+	return &cp
+}
+
+func normalizeGrantList(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(items))
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		clean := strings.TrimSpace(item)
+		if clean == "" || seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		out = append(out, clean)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// NormalizeApprovalCeiling 规范化分享会话的最高审批等级，禁止通过分享方式授予 auto。
+func NormalizeApprovalCeiling(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ApprovalCeilingAsk:
+		return ApprovalCeilingAsk
+	default:
+		return ApprovalCeilingReadOnly
+	}
+}
+
+// NormalizeShareGrant 规范化受限分享授权；只要非空就强制 role="share" 且 ceiling 最高为 ask。
+func NormalizeShareGrant(g *proto.DeviceGrant) *proto.DeviceGrant {
+	if g == nil {
+		return nil
+	}
+	var expiresAt int64
+	if g.ExpiresAt > 0 {
+		expiresAt = g.ExpiresAt
+	}
+	return &proto.DeviceGrant{
+		Role:            GrantRoleShare,
+		AllowedRepos:    normalizeGrantList(g.AllowedRepos),
+		AllowedEngines:  normalizeGrantList(g.AllowedEngines),
+		ApprovalCeiling: NormalizeApprovalCeiling(g.ApprovalCeiling),
+		ExpiresAt:       expiresAt,
+	}
+}
+
 type SessionRecord struct {
-	SessionID     string            `json:"sessionId"`
-	SecretHash    string            `json:"secretHash"`
-	DeviceIDs     []string          `json:"deviceIds"`
-	FirstDeviceID string            `json:"firstDeviceId,omitempty"`
-	DeviceNames   map[string]string `json:"deviceNames,omitempty"`
-	Label         string            `json:"label,omitempty"`
-	CreatedAt     int64             `json:"createdAt"`
-	LastActiveAt  int64             `json:"lastActiveAt"`
+	SessionID     string                        `json:"sessionId"`
+	SecretHash    string                        `json:"secretHash"`
+	DeviceIDs     []string                      `json:"deviceIds"`
+	FirstDeviceID string                        `json:"firstDeviceId,omitempty"`
+	DeviceNames   map[string]string             `json:"deviceNames,omitempty"`
+	Grants        map[string]*proto.DeviceGrant `json:"grants,omitempty"`
+	Label         string                        `json:"label,omitempty"`
+	CreatedAt     int64                         `json:"createdAt"`
+	LastActiveAt  int64                         `json:"lastActiveAt"`
+}
+
+func (s *SessionRecord) isGrantExpired(deviceID string, nowUnix int64) bool {
+	if s == nil || len(s.Grants) == 0 {
+		return false
+	}
+	g := s.Grants[deviceID]
+	if g == nil {
+		return false
+	}
+	return g.Role == GrantRoleShare && g.ExpiresAt > 0 && nowUnix > g.ExpiresAt
 }
 
 func (s *SessionRecord) OwnsDevice(deviceID string) bool {
 	if s == nil || deviceID == "" {
 		return false
 	}
-	return slices.Contains(s.DeviceIDs, deviceID)
+	if !slices.Contains(s.DeviceIDs, deviceID) {
+		return false
+	}
+	return !s.isGrantExpired(deviceID, time.Now().Unix())
+}
+
+// DeviceGrantFor 返回会话在指定设备上的有效权限授权；未绑定的设备返回 nil，未显式配置 grant 的兼容会话视为 owner。
+func (s *SessionRecord) DeviceGrantFor(deviceID string) *proto.DeviceGrant {
+	if !s.OwnsDevice(deviceID) {
+		return nil
+	}
+	if len(s.Grants) > 0 {
+		if g := s.Grants[deviceID]; g != nil && strings.EqualFold(strings.TrimSpace(g.Role), GrantRoleShare) {
+			return cloneDeviceGrant(NormalizeShareGrant(g))
+		}
+	}
+	return &proto.DeviceGrant{Role: GrantRoleOwner}
+}
+
+func (s *SessionRecord) IsDeviceOwner(deviceID string) bool {
+	g := s.DeviceGrantFor(deviceID)
+	return g != nil && g.Role == GrantRoleOwner
+}
+
+func (s *SessionRecord) HasAnyOwnedDevice() bool {
+	if s == nil {
+		return false
+	}
+	for _, devID := range s.DeviceIDs {
+		if s.IsDeviceOwner(devID) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *SessionRecord) ApprovalCeilingFor(deviceID string) string {
+	g := s.DeviceGrantFor(deviceID)
+	if g == nil {
+		return ""
+	}
+	if g.Role == GrantRoleOwner {
+		return "auto"
+	}
+	return NormalizeApprovalCeiling(g.ApprovalCeiling)
+}
+
+func (s *SessionRecord) RepoAllowed(deviceID, repoName string) bool {
+	if !s.OwnsDevice(deviceID) {
+		return false
+	}
+	g := s.DeviceGrantFor(deviceID)
+	if g == nil || g.Role == GrantRoleOwner || len(g.AllowedRepos) == 0 {
+		return true
+	}
+	clean := strings.TrimSpace(repoName)
+	if clean == "" || clean == "未指定仓库" {
+		return false
+	}
+	return slices.Contains(g.AllowedRepos, clean)
+}
+
+func (s *SessionRecord) EngineAllowed(deviceID, engine string) bool {
+	if !s.OwnsDevice(deviceID) {
+		return false
+	}
+	g := s.DeviceGrantFor(deviceID)
+	if g == nil || g.Role == GrantRoleOwner || len(g.AllowedEngines) == 0 {
+		return true
+	}
+	clean := strings.TrimSpace(engine)
+	if clean == "" {
+		return false
+	}
+	norm := proto.NormalizeEngine(clean)
+	for _, allowed := range g.AllowedEngines {
+		if strings.EqualFold(allowed, clean) || (norm != "" && proto.NormalizeEngine(allowed) == norm) {
+			return true
+		}
+	}
+	return false
+}
+
+// ClampApprovalForDevice 校验并按授权上限收敛会话请求的审批等级；share 会话最高不可超过 ceiling，禁止 auto。
+func (s *SessionRecord) ClampApprovalForDevice(deviceID, requestedMode string) (string, bool, string) {
+	if s.IsDeviceOwner(deviceID) {
+		return requestedMode, true, ""
+	}
+	ceiling := s.ApprovalCeilingFor(deviceID)
+	if ceiling == "" {
+		return "", false, "设备未绑定或授权已过期"
+	}
+	req := strings.ToLower(strings.TrimSpace(requestedMode))
+	if req == "" {
+		return ceiling, true, ""
+	}
+	switch req {
+	case "auto":
+		return ceiling, false, "受限分享会话禁止使用 auto 自动放行模式"
+	case ApprovalCeilingAsk:
+		if ceiling == ApprovalCeilingReadOnly {
+			return ApprovalCeilingReadOnly, false, "当前分享会话为只读权限，禁止切换为写入审批模式"
+		}
+		return ApprovalCeilingAsk, true, ""
+	case ApprovalCeilingReadOnly:
+		return ApprovalCeilingReadOnly, true, ""
+	default:
+		return ceiling, false, "无效的执行权限模式"
+	}
+}
+
+func (s *SessionRecord) ActiveDeviceIDs() []string {
+	if s == nil || len(s.DeviceIDs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(s.DeviceIDs))
+	for _, devID := range s.DeviceIDs {
+		if s.OwnsDevice(devID) {
+			out = append(out, devID)
+		}
+	}
+	return out
+}
+
+func (s *SessionRecord) Clone() *SessionRecord {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	cp.DeviceIDs = slices.Clone(s.DeviceIDs)
+	cp.DeviceNames = maps.Clone(s.DeviceNames)
+	if len(s.Grants) > 0 {
+		cp.Grants = make(map[string]*proto.DeviceGrant, len(s.Grants))
+		for devID, g := range s.Grants {
+			if g != nil {
+				cp.Grants[devID] = cloneDeviceGrant(g)
+			}
+		}
+	}
+	return &cp
 }
 
 func (s *SessionRecord) projectKey(deviceID string) string {
@@ -79,6 +300,7 @@ type pairCodeRecord struct {
 	SourceSessionID string
 	DeviceIDs       []string
 	DeviceNames     map[string]string
+	ShareGrant      *proto.DeviceGrant
 	ExpiresAt       time.Time
 	Confirmed       bool
 	SessionLabel    string
@@ -459,11 +681,43 @@ func (ps *PairingStore) AuthenticateSession(r *http.Request) (*SessionRecord, bo
 	if subtle.ConstantTimeCompare([]byte(rec.SecretHash), []byte(secretHash)) != 1 {
 		return nil, false
 	}
+	changed := ps.pruneExpiredGrantsLocked(rec, now)
+	if len(rec.DeviceIDs) == 0 {
+		delete(ps.sessions, sid)
+		_ = ps.saveLocked()
+		return nil, false
+	}
 	rec.LastActiveAt = now
-	cp := *rec
-	cp.DeviceIDs = slices.Clone(rec.DeviceIDs)
+	if changed {
+		_ = ps.saveLocked()
+	}
+	cp := rec.Clone()
 	cp.DeviceNames = nil
-	return &cp, true
+	return cp, true
+}
+
+func (ps *PairingStore) pruneExpiredGrantsLocked(rec *SessionRecord, nowUnix int64) bool {
+	if rec == nil || len(rec.Grants) == 0 {
+		return false
+	}
+	changed := false
+	kept := make([]string, 0, len(rec.DeviceIDs))
+	for _, devID := range rec.DeviceIDs {
+		if rec.isGrantExpired(devID, nowUnix) {
+			delete(rec.Grants, devID)
+			delete(rec.DeviceNames, devID)
+			changed = true
+			continue
+		}
+		kept = append(kept, devID)
+	}
+	if changed {
+		rec.DeviceIDs = kept
+		if len(rec.Grants) == 0 {
+			rec.Grants = nil
+		}
+	}
+	return changed
 }
 
 func (ps *PairingStore) SetSessionCookie(w http.ResponseWriter, r *http.Request, rawToken string) {
@@ -502,9 +756,14 @@ func (ps *PairingStore) cleanupExpiredPairsLocked(now time.Time) {
 }
 
 func (ps *PairingStore) StartPair(deviceID, hostname string) (*proto.PairStartResponse, error) {
+	return ps.StartPairWithGrant(deviceID, hostname, nil)
+}
+
+func (ps *PairingStore) StartPairWithGrant(deviceID, hostname string, shareGrant *proto.DeviceGrant) (*proto.PairStartResponse, error) {
 	if deviceID == "" {
 		return nil, fmt.Errorf("missing deviceId")
 	}
+	normShare := NormalizeShareGrant(shareGrant)
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 
@@ -518,11 +777,12 @@ func (ps *PairingStore) StartPair(deviceID, hostname string) (*proto.PairStartRe
 	}
 	expiresAt := now.Add(pairCodeTTL)
 	ps.pairCodes[code] = &pairCodeRecord{
-		Code:      code,
-		ShortCode: shortCode,
-		DeviceID:  deviceID,
-		Hostname:  hostname,
-		ExpiresAt: expiresAt,
+		Code:       code,
+		ShortCode:  shortCode,
+		DeviceID:   deviceID,
+		Hostname:   hostname,
+		ShareGrant: normShare,
+		ExpiresAt:  expiresAt,
 	}
 	ps.shortIdx[normalizeShortCode(shortCode)] = code
 
@@ -569,8 +829,21 @@ func (ps *PairingStore) deviceLabelsLocked(deviceIDs []string, deviceNames map[s
 // StartSessionSync generates a one-time short-lived sync code/token for an already-paired session
 // so another browser or Dock Web App can inherit the same device bindings without terminal commands.
 func (ps *PairingStore) StartSessionSync(sess *SessionRecord) (*pairCodeRecord, []string, error) {
+	return ps.StartSessionSyncWithOptions(sess, nil, nil)
+}
+
+// StartSessionSyncWithOptions supports full owner sync (shareGrant == nil) as well as
+// restricted share sync codes (shareGrant != nil) scoped to specific owned devices.
+func (ps *PairingStore) StartSessionSyncWithOptions(sess *SessionRecord, shareGrant *proto.DeviceGrant, filterDeviceIDs []string) (*pairCodeRecord, []string, error) {
 	if sess == nil || sess.SessionID == "" {
 		return nil, nil, fmt.Errorf("未找到有效配对会话")
+	}
+	normShare := NormalizeShareGrant(shareGrant)
+	filterSet := make(map[string]bool, len(filterDeviceIDs))
+	for _, id := range filterDeviceIDs {
+		if clean := strings.TrimSpace(id); clean != "" {
+			filterSet[clean] = true
+		}
 	}
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
@@ -578,6 +851,19 @@ func (ps *PairingStore) StartSessionSync(sess *SessionRecord) (*pairCodeRecord, 
 	live := ps.sessions[sess.SessionID]
 	if live == nil || len(live.DeviceIDs) == 0 {
 		return nil, nil, fmt.Errorf("当前会话尚未绑定任何设备")
+	}
+	devIDs := make([]string, 0, len(live.DeviceIDs))
+	for _, devID := range live.DeviceIDs {
+		if !live.IsDeviceOwner(devID) {
+			continue
+		}
+		if len(filterSet) > 0 && !filterSet[devID] {
+			continue
+		}
+		devIDs = append(devIDs, devID)
+	}
+	if len(devIDs) == 0 {
+		return nil, nil, fmt.Errorf("当前仅包含受限分享设备或未选中自有设备，不支持同步")
 	}
 	now := time.Now()
 	ps.cleanupExpiredPairsLocked(now)
@@ -588,18 +874,30 @@ func (ps *PairingStore) StartSessionSync(sess *SessionRecord) (*pairCodeRecord, 
 		shortCode = randomShortCode()
 	}
 	expiresAt := now.Add(pairCodeTTL)
-	devIDs := slices.Clone(live.DeviceIDs)
-	devNames := maps.Clone(live.DeviceNames)
+	var devNames map[string]string
+	if len(live.DeviceNames) > 0 {
+		devNames = make(map[string]string)
+		for _, devID := range devIDs {
+			if name := live.DeviceNames[devID]; name != "" {
+				devNames[devID] = name
+			}
+		}
+	}
 	labels := ps.deviceLabelsLocked(devIDs, devNames)
+	hostname := fmt.Sprintf("同步 %d 台已绑定设备", len(devIDs))
+	if normShare != nil {
+		hostname = fmt.Sprintf("分享 %d 台已绑定设备", len(devIDs))
+	}
 	rec := &pairCodeRecord{
 		Code:            code,
 		ShortCode:       shortCode,
 		Kind:            "sync",
 		DeviceID:        devIDs[0],
-		Hostname:        fmt.Sprintf("同步 %d 台已绑定设备", len(devIDs)),
+		Hostname:        hostname,
 		SourceSessionID: live.SessionID,
 		DeviceIDs:       devIDs,
 		DeviceNames:     devNames,
+		ShareGrant:      normShare,
 		ExpiresAt:       expiresAt,
 	}
 	ps.pairCodes[code] = rec
@@ -607,6 +905,7 @@ func (ps *PairingStore) StartSessionSync(sess *SessionRecord) (*pairCodeRecord, 
 	cp := *rec
 	cp.DeviceIDs = slices.Clone(rec.DeviceIDs)
 	cp.DeviceNames = maps.Clone(rec.DeviceNames)
+	cp.ShareGrant = cloneDeviceGrant(rec.ShareGrant)
 	return &cp, labels, nil
 }
 
@@ -620,10 +919,7 @@ func (ps *PairingStore) GetSessionSnapshot(sessionID string) *SessionRecord {
 	if sess == nil {
 		return nil
 	}
-	cp := *sess
-	cp.DeviceIDs = slices.Clone(sess.DeviceIDs)
-	cp.DeviceNames = maps.Clone(sess.DeviceNames)
-	return &cp
+	return sess.Clone()
 }
 
 func (ps *PairingStore) GetSyncSourceSessionID(codeOrShort string) string {
@@ -645,13 +941,14 @@ func (ps *PairingStore) GetPairInfo(codeOrShort string) (*proto.PairInfoResponse
 		return nil, false
 	}
 	resp := &proto.PairInfoResponse{
-		Kind:      rec.Kind,
-		Code:      rec.Code,
-		ShortCode: rec.ShortCode,
-		DeviceID:  rec.DeviceID,
-		Hostname:  rec.Hostname,
-		ExpiresAt: rec.ExpiresAt.Unix(),
-		Confirmed: rec.Confirmed,
+		Kind:       rec.Kind,
+		Code:       rec.Code,
+		ShortCode:  rec.ShortCode,
+		DeviceID:   rec.DeviceID,
+		Hostname:   rec.Hostname,
+		ShareGrant: cloneDeviceGrant(rec.ShareGrant),
+		ExpiresAt:  rec.ExpiresAt.Unix(),
+		Confirmed:  rec.Confirmed,
 	}
 	if rec.Kind == "sync" {
 		resp.DeviceCount = len(rec.DeviceIDs)
@@ -697,12 +994,22 @@ func (ps *PairingStore) ConfirmPair(codeOrShort, label string, existing *Session
 		if rec.Kind == "sync" && len(rec.DeviceNames) > 0 {
 			devNames = maps.Clone(rec.DeviceNames)
 		}
+		var grants map[string]*proto.DeviceGrant
+		if rec.ShareGrant != nil {
+			grants = make(map[string]*proto.DeviceGrant, len(targetDeviceIDs))
+			for _, devID := range targetDeviceIDs {
+				if devID != "" {
+					grants[devID] = cloneDeviceGrant(rec.ShareGrant)
+				}
+			}
+		}
 		sess = &SessionRecord{
 			SessionID:     sid,
 			SecretHash:    sha256Hex(secret),
 			DeviceIDs:     slices.Clone(targetDeviceIDs),
 			FirstDeviceID: targetDeviceIDs[0],
 			DeviceNames:   devNames,
+			Grants:        grants,
 			Label:         strings.TrimSpace(label),
 			CreatedAt:     now,
 			LastActiveAt:  now,
@@ -710,9 +1017,33 @@ func (ps *PairingStore) ConfirmPair(codeOrShort, label string, existing *Session
 		ps.sessions[sid] = sess
 		rawToken = sid + "." + secret
 	} else {
+		wasOwner := make(map[string]bool, len(targetDeviceIDs))
 		for _, devID := range targetDeviceIDs {
-			if devID != "" && !slices.Contains(sess.DeviceIDs, devID) {
-				sess.DeviceIDs = append(sess.DeviceIDs, devID)
+			if devID != "" {
+				wasOwner[devID] = sess.IsDeviceOwner(devID)
+				if !slices.Contains(sess.DeviceIDs, devID) {
+					sess.DeviceIDs = append(sess.DeviceIDs, devID)
+				}
+			}
+		}
+		if rec.ShareGrant != nil {
+			// 若已有该设备的 owner 权限，不被 share 码降级覆盖；否则写入/更新受限授权。
+			for _, devID := range targetDeviceIDs {
+				if devID == "" || wasOwner[devID] {
+					continue
+				}
+				if sess.Grants == nil {
+					sess.Grants = make(map[string]*proto.DeviceGrant)
+				}
+				sess.Grants[devID] = cloneDeviceGrant(rec.ShareGrant)
+			}
+		} else if len(sess.Grants) > 0 {
+			// 普通 owner 配对或 sync 会话绑定，视为拥有该设备全量权限。
+			for _, devID := range targetDeviceIDs {
+				delete(sess.Grants, devID)
+			}
+			if len(sess.Grants) == 0 {
+				sess.Grants = nil
 			}
 		}
 		if rec.Kind == "sync" && len(rec.DeviceNames) > 0 {
@@ -784,11 +1115,16 @@ func (ps *PairingStore) ListDeviceSessions(deviceID string) []proto.PairedSessio
 	var list []proto.PairedSessionSummary
 	for _, sess := range ps.sessions {
 		if sess != nil && sess.OwnsDevice(deviceID) {
+			var grants map[string]*proto.DeviceGrant
+			if g := sess.DeviceGrantFor(deviceID); g != nil {
+				grants = map[string]*proto.DeviceGrant{deviceID: g}
+			}
 			list = append(list, proto.PairedSessionSummary{
 				SessionID:    sess.SessionID,
 				Label:        sess.Label,
 				CreatedAt:    sess.CreatedAt,
 				LastActiveAt: sess.LastActiveAt,
+				Grants:       grants,
 			})
 		}
 	}
@@ -820,7 +1156,7 @@ func (ps *PairingStore) ListSessionPeers(currentSession *SessionRecord, targetDe
 		}
 		scopeDevices = []string{targetDeviceID}
 	} else {
-		scopeDevices = currentSession.DeviceIDs
+		scopeDevices = currentSession.ActiveDeviceIDs()
 	}
 
 	list := make([]proto.PairedSessionSummary, 0)
@@ -829,9 +1165,21 @@ func (ps *PairingStore) ListSessionPeers(currentSession *SessionRecord, targetDe
 			continue
 		}
 		var shared []string
+		var grants map[string]*proto.DeviceGrant
 		for _, d := range scopeDevices {
-			if sess.OwnsDevice(d) {
-				shared = append(shared, d)
+			if !sess.OwnsDevice(d) {
+				continue
+			}
+			// 受限 share 会话仅可见自己在该设备上的授权信息，不可枚举 owner 或其他用户的会话。
+			if !currentSession.IsDeviceOwner(d) && sess.SessionID != currentSession.SessionID {
+				continue
+			}
+			shared = append(shared, d)
+			if g := sess.DeviceGrantFor(d); g != nil {
+				if grants == nil {
+					grants = make(map[string]*proto.DeviceGrant)
+				}
+				grants[d] = g
 			}
 		}
 		if len(shared) == 0 {
@@ -844,6 +1192,7 @@ func (ps *PairingStore) ListSessionPeers(currentSession *SessionRecord, targetDe
 			LastActiveAt: sess.LastActiveAt,
 			Current:      sess.SessionID == currentSession.SessionID,
 			DeviceIDs:    shared,
+			Grants:       grants,
 		})
 	}
 	slices.SortFunc(list, func(a, b proto.PairedSessionSummary) int {
@@ -886,6 +1235,7 @@ func (ps *PairingStore) detachDeviceFromSessionsLocked(deviceID, targetSessionID
 		} else {
 			sess.DeviceIDs = kept
 			delete(sess.DeviceNames, deviceID)
+			delete(sess.Grants, deviceID)
 		}
 		removed++
 	}
@@ -931,8 +1281,60 @@ func (ps *PairingStore) RevokeFromSession(sessionID, targetDeviceID string, revo
 	} else {
 		sess.DeviceIDs = kept
 		delete(sess.DeviceNames, targetDeviceID)
+		delete(sess.Grants, targetDeviceID)
 	}
 	return deletedSession, ps.saveLocked()
+}
+
+// UpdateDeviceGrant 由设备拥有者或设备凭据调整目标 share 会话在该设备上的授权范围。
+func (ps *PairingStore) UpdateDeviceGrant(targetSessionID, deviceID string, patch *proto.UpdatePairGrantRequest) (*proto.DeviceGrant, error) {
+	if targetSessionID == "" || deviceID == "" || patch == nil {
+		return nil, fmt.Errorf("missing sessionId or deviceId")
+	}
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+
+	sess := ps.sessions[targetSessionID]
+	if sess == nil || !sess.OwnsDevice(deviceID) {
+		return nil, fmt.Errorf("目标会话未绑定该设备")
+	}
+	if sess.IsDeviceOwner(deviceID) {
+		return nil, fmt.Errorf("拥有者会话无需且不可修改分享权限")
+	}
+	cur := sess.DeviceGrantFor(deviceID)
+	next := cloneDeviceGrant(cur)
+	if next == nil {
+		next = &proto.DeviceGrant{Role: GrantRoleShare}
+	}
+	next.AllowedRepos = normalizeGrantList(patch.AllowedRepos)
+	next.AllowedEngines = normalizeGrantList(patch.AllowedEngines)
+	if patch.ApprovalCeiling != "" {
+		next.ApprovalCeiling = NormalizeApprovalCeiling(patch.ApprovalCeiling)
+	} else {
+		next.ApprovalCeiling = NormalizeApprovalCeiling(next.ApprovalCeiling)
+	}
+	if patch.ExpiresAt != nil {
+		if *patch.ExpiresAt > 0 {
+			next.ExpiresAt = *patch.ExpiresAt
+		} else {
+			next.ExpiresAt = 0
+		}
+	}
+	next = NormalizeShareGrant(next)
+	if sess.Grants == nil {
+		sess.Grants = make(map[string]*proto.DeviceGrant)
+	}
+	prev := sess.Grants[deviceID]
+	sess.Grants[deviceID] = next
+	if err := ps.saveLocked(); err != nil {
+		if prev == nil {
+			delete(sess.Grants, deviceID)
+		} else {
+			sess.Grants[deviceID] = prev
+		}
+		return nil, err
+	}
+	return cloneDeviceGrant(next), nil
 }
 
 func (ps *PairingStore) RenameSessionDevice(sessionID, deviceID, name string) (bool, error) {
@@ -984,6 +1386,9 @@ func (ps *PairingStore) buildSessionDevicesLocked(sess *SessionRecord, isOnlineF
 	}
 	out := make([]proto.PairedDeviceInfo, 0, len(sess.DeviceIDs))
 	for _, devID := range sess.DeviceIDs {
+		if !sess.OwnsDevice(devID) {
+			continue
+		}
 		hostname := ""
 		var lastSeen int64
 		if rec := ps.devices[devID]; rec != nil {
@@ -1007,6 +1412,7 @@ func (ps *PairingStore) buildSessionDevicesLocked(sess *SessionRecord, isOnlineF
 			Name:     sess.DeviceNames[devID],
 			Online:   online,
 			LastSeen: lastSeen,
+			Grant:    sess.DeviceGrantFor(devID),
 		})
 	}
 	return out
@@ -1079,7 +1485,7 @@ func (ps *PairingStore) IsAdminSession(sessionID string) bool {
 		return false
 	}
 	for _, devID := range sess.DeviceIDs {
-		if ps.adminDeviceIDs[devID] {
+		if ps.adminDeviceIDs[devID] && sess.IsDeviceOwner(devID) {
 			return true
 		}
 	}

@@ -51,8 +51,20 @@
   position: relative;
 }
 
-.navbar-theme-toggle {
+.btn-nav-rooms {
   margin-inline-end: auto;
+  color: var(--agent-text-secondary, #4b5563);
+}
+
+.btn-nav-rooms:hover {
+  background: var(--agent-soft, #f3f4f6);
+  color: var(--agent-text, #111827);
+}
+
+.nav-rooms-svg {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
 }
 
 /* 顶部中间平台选择器 (Codex ▾ / Antigravity ▾ / DeepSeek ▾ / CodeBuddy ▾) */
@@ -142,15 +154,22 @@
   background: #2563eb;
 }
 
-.btn-nav-alerts {
+.btn-nav-alerts,
+.btn-nav-sources {
   color: var(--agent-text-muted, #6b7280);
+}
+
+.btn-nav-sources:hover {
+  background: var(--agent-soft, #f3f4f6);
+  color: var(--agent-text, #111827);
 }
 
 .btn-nav-alerts.is-active {
   color: var(--agent-text, #111827);
 }
 
-.nav-bell-svg {
+.nav-bell-svg,
+.nav-sources-svg {
   width: 18px;
   height: 18px;
 }
@@ -396,6 +415,32 @@
 
 .projects-section .section-static-header {
   padding: 6px 0 4px 0;
+}
+
+.projects-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.btn-section-add-project {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid var(--agent-border, #e5e7eb);
+  background: var(--agent-surface, #ffffff);
+  color: var(--agent-text-muted, #6b7280);
+  font-size: 16px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.btn-section-add-project:hover {
+  color: var(--agent-text, #111827);
+  border-color: var(--agent-border-strong, #d1d5db);
 }
 
 /* 项目列表 */
@@ -1506,6 +1551,54 @@
   border: 1px solid var(--agent-border-strong, #d1d5db);
   border-radius: 8px;
   font-size: 16px;
+}
+
+.session-share-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+  vertical-align: middle;
+}
+
+.grant-ceiling-row,
+.grant-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.grant-chip-btn {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--agent-border, #e5e7eb);
+  background: var(--agent-canvas, #f9fafb);
+  color: var(--agent-text-muted, #6b7280);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.grant-chip-btn.is-selected {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border-color: #93c5fd;
+  font-weight: 600;
+}
+
+.device-share-pill {
+  margin-left: 5px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(59, 130, 246, 0.14);
+  color: #2563eb;
 }
 
 .device-editor small {

@@ -1,9 +1,22 @@
 <template>
   <div class="m-codex-home">
-    <!-- 1. 顶部极简导航栏 (复刻 OpenAI Codex / ChatGPT 原生顶栏) -->
+    <!-- 1. 顶部极简导航栏 -->
     <header class="home-navbar">
       <div class="navbar-inner">
-        <AgentThemeToggle class="navbar-theme-toggle" />
+        <button
+          v-if="agentAuth.authenticated"
+          type="button"
+          class="btn-nav-action btn-nav-rooms"
+          title="Agent 群聊"
+          aria-label="Agent 群聊"
+          @click="router.push('/rooms')"
+        >
+          <svg class="nav-rooms-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M17 8h1a4 4 0 0 1 0 8h-1l-3 3v-3H9a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4z"/>
+            <path d="M7 11H6a3 3 0 0 0-3 3v1a3 3 0 0 0 3 3h1v2l2-2h3a3 3 0 0 0 2.8-2"/>
+          </svg>
+        </button>
+
         <!-- 中间平台下拉切换器 (Codex ▾ / Antigravity ▾ / DeepSeek ▾ / CodeBuddy ▾) -->
         <button v-if="agentAuth.authenticated" type="button" class="platform-center-selector" @click="showPlatformSheet = true">
           <AgentPlatformLogo :platform="platformFilter" :icon="currentPlatformIcon" :size="28" class="nav-platform-logo" />
@@ -13,31 +26,24 @@
           </svg>
         </button>
 
-        <!-- 右侧操作区：数据源插件 + 通知提醒状态按钮 -->
-        <div v-if="agentAuth.authenticated" class="navbar-right">
+        <!-- 右侧工具区：统一数据源入口 + 通知提醒 + 主题切换 -->
+        <div class="navbar-right">
           <button
-            v-for="plugin in sourcePlugins.slice(0, 3)"
-            :key="plugin.id"
+            v-if="agentAuth.authenticated && sourcePlugins.length > 0"
             type="button"
-            class="btn-nav-action"
-            :title="plugin.description || plugin.name"
-            @click="openSourceDrawer(plugin.id)"
-          >
-            <span class="nav-action-emoji">{{ plugin.icon || '🔌' }}</span>
-            <span v-if="plugin.itemCount && plugin.itemCount > 0" class="nav-badge is-source">{{ plugin.itemCount }}</span>
-          </button>
-          <button
-            v-if="sourcePlugins.length > 3"
-            type="button"
-            class="btn-nav-action"
-            title="All Source Plugins"
+            class="btn-nav-action btn-nav-sources"
+            :title="sourcesButtonTitle"
+            :aria-label="sourcesButtonTitle"
             @click="openSourceDrawer()"
           >
-            <span class="nav-action-emoji">🔌</span>
-            <span class="nav-badge is-source">{{ sourcePlugins.length }}</span>
+            <svg class="nav-sources-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="22 12 16 12 14 15 10 15 8 12 2 12"></polyline>
+              <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path>
+            </svg>
+            <span v-if="sourceTotalCount > 0" class="nav-badge is-source">{{ sourceTotalCount }}</span>
           </button>
           <button
-            v-if="showAlertBell"
+            v-if="agentAuth.authenticated && showAlertBell"
             type="button"
             class="btn-nav-action btn-nav-alerts"
             :class="{ 'is-active': alertsBellActive }"
@@ -51,6 +57,7 @@
             </svg>
             <span v-if="alertsBellDotClass" class="nav-alert-dot" :class="alertsBellDotClass" aria-hidden="true"></span>
           </button>
+          <AgentThemeToggle class="navbar-theme-toggle" />
         </div>
       </div>
     </header>
@@ -77,6 +84,7 @@
           :class="{ 'is-online': device.online, 'is-active': device.deviceId === selectedDeviceId }"
         >
           <button
+            v-if="agentAuth.isDeviceOwner(device.deviceId)"
             type="button"
             class="btn-device-status-icon"
             :aria-label="`${deviceDisplayName(device)}：${device.online ? '在线' : '离线'}，查看体检`"
@@ -84,14 +92,22 @@
           >
             <span class="device-dot"></span>
           </button>
+          <span
+            v-else
+            class="btn-device-status-icon"
+            :aria-label="`${deviceDisplayName(device)}：${device.online ? '在线' : '离线'}`"
+          >
+            <span class="device-dot"></span>
+          </span>
           <button
             type="button"
             class="btn-device-switch-body"
             :aria-pressed="device.deviceId === selectedDeviceId"
-            :title="deviceDisplayName(device)"
+            :title="device.grant?.role === 'share' ? `${deviceDisplayName(device)} (受限分享: ${device.grant.approvalCeiling || 'read-only'})` : deviceDisplayName(device)"
             @click="selectDevice(device.deviceId)"
           >
             <span class="device-name">{{ deviceDisplayName(device) }}</span>
+            <span v-if="device.grant?.role === 'share'" class="device-share-pill font-mono">Share</span>
           </button>
         </div>
         <button
@@ -103,13 +119,6 @@
         >
           <span>Devices</span>
           <span v-if="agentAuth.devices.some(d => d.updateAvailable)" class="devices-update-dot" aria-hidden="true"></span>
-        </button>
-        <button
-          type="button"
-          class="subbar-pill"
-          @click="router.push('/rooms')"
-        >
-          <span>Rooms</span>
         </button>
       </div>
     </div>
@@ -175,8 +184,16 @@
 
         <!-- B. Projects 区域 (对齐截图：Projects 标题 + 文件夹列表 + 右侧 ✎ 图标) -->
         <div class="codex-section projects-section">
-          <div class="section-static-header">
+          <div class="section-static-header projects-section-header">
             <span class="section-title">Projects</span>
+            <button
+              v-if="agentAuth.authenticated && agentAuth.isDeviceOwner(selectedDeviceId)"
+              type="button"
+              class="btn-section-add-project"
+              title="在当前设备工作区初始化空项目"
+              aria-label="Initialize empty project"
+              @click="openAddProjectModal"
+            >+</button>
           </div>
 
           <div class="projects-folder-list">
@@ -479,7 +496,7 @@
             type="button"
             class="compose-safety-badge"
             :class="`is-${selectedApprovalMode}`"
-            :title="`Safety mode: ${selectedApprovalMode} (click to cycle Auto / Ask / Read-only)`"
+            :title="composerApprovalCeiling === 'read-only' ? 'Shared Read-only access (locked)' : `Safety mode: ${selectedApprovalMode} (click to cycle)`"
             @click="cycleApprovalMode"
           >
             <span class="safety-dot" aria-hidden="true"></span>
@@ -573,6 +590,8 @@
     <transition name="sheet-fade">
       <DeviceManagerSheet
         v-if="showDevicesSheet"
+        :available-repos="allRepos"
+        :available-engines="engineOptions.map(e => e.value)"
         @close="showDevicesSheet = false"
         @select="selectDevice"
         @pair="openPairModal('')"
@@ -662,7 +681,12 @@
               <span class="opt-label">{{ actionSheetTask.isArchived ? 'Restore to Active' : 'Move to Archived' }}</span>
               <span class="action-sheet-icon">{{ actionSheetTask.isArchived ? 'Restore' : 'Archive' }}</span>
             </button>
-            <button type="button" class="sheet-option-item" @click="handleSheetDelete">
+            <button
+              v-if="agentAuth.isDeviceOwner(actionSheetTask.deviceId)"
+              type="button"
+              class="sheet-option-item"
+              @click="handleSheetDelete"
+            >
               <span class="opt-label action-sheet-danger">{{ actionSheetTask.isExternalMirror ? 'Remove from Console' : 'Delete Session' }}</span>
               <span class="action-sheet-icon action-sheet-danger">Delete</span>
             </button>
@@ -682,6 +706,42 @@
       @confirm-archive="handleConfirmHomeArchive"
       @confirm-delete="handleConfirmHomeDelete"
     />
+
+    <!-- 初始化工作区空项目弹窗 -->
+    <transition name="sheet-fade">
+      <div
+        v-if="showAddProjectModal"
+        class="platform-sheet-mask"
+        @click="!addingProject && (showAddProjectModal = false)"
+        @keydown.esc.prevent="!addingProject && (showAddProjectModal = false)"
+      >
+        <section class="platform-sheet-content device-manager" role="dialog" aria-modal="true" aria-label="Initialize Empty Project" @click.stop>
+          <div class="sheet-indicator-bar"></div>
+          <header class="sheet-header">
+            <h2 class="sheet-title">Initialize Empty Project</h2>
+          </header>
+          <form class="device-editor" @submit.prevent="confirmAddProject()">
+            <label for="init-project-name">Project Name</label>
+            <input
+              id="init-project-name"
+              ref="projectInputRef"
+              v-model="newProjectInput"
+              placeholder="e.g. my-service"
+              :disabled="addingProject"
+              maxlength="64"
+            />
+            <small>将在当前在线设备的工作区根目录 (workspace_root) 下新建目录并初始化 Git 仓库（main 分支）。</small>
+            <p v-if="addProjectError" role="alert" class="device-manager-error">{{ addProjectError }}</p>
+            <div class="device-editor-actions">
+              <button type="button" class="device-manager-action" :disabled="addingProject" @click="showAddProjectModal = false">Cancel</button>
+              <button type="submit" class="device-manager-action is-primary" :disabled="addingProject || !newProjectInput.trim()">
+                {{ addingProject ? 'Creating...' : 'Create Project' }}
+              </button>
+            </div>
+          </form>
+        </section>
+      </div>
+    </transition>
 
     <!-- 扫码/短码配对新设备弹窗 -->
     <transition name="sheet-fade">
@@ -750,8 +810,9 @@ const {
   openTask, quickUnarchive, toggleTaskPin, toggleTaskArchive, renameTaskSession, deleteTaskSession, formatTaskTitle, formatDisplayPath,
   isTaskRunning, isTaskUnread,
   repoDetails, allRepos, chooseRepo,
+  showAddProjectModal, newProjectInput, projectInputRef, addingProject, addProjectError, openAddProjectModal, confirmAddProject,
   claimInput, claimTextareaRef, isInputFocused, handleClaim, submitting,
-  selectedRepo, selectedEnv, toggleSelectedEnv, setSelectedEnv, selectedApprovalMode, cycleApprovalMode, selectedFiles, pendingTaskId, removeFile,
+  selectedRepo, selectedEnv, toggleSelectedEnv, setSelectedEnv, selectedApprovalMode, composerApprovalCeiling, cycleApprovalMode, selectedFiles, pendingTaskId, removeFile,
   selectedEngine, engineOptions, showEngineSheet, currentEngineLabel, selectEngine, selectModelForEngine, loadEngines, refreshingEngine, engineStatusMessage,
   sourcePlugins, showSourceDrawer, activeSourcePluginId, openSourceDrawer, applySourceToComposer,
   showRepoPickerSheet, previewImageUrl, previewImageTitle, openImagePreview, closeImagePreview
@@ -777,6 +838,15 @@ onActivated(() => {
   }
 })
 const showFilterSheet = ref(false)
+const sourceTotalCount = computed(() =>
+  sourcePlugins.value.reduce((sum, p) => sum + (p.itemCount && p.itemCount > 0 ? p.itemCount : 0), 0)
+)
+const sourcesButtonTitle = computed(() => {
+  if (sourcePlugins.value.length === 1) {
+    return sourcePlugins.value[0].description || sourcePlugins.value[0].name || '数据源收件箱'
+  }
+  return `数据源收件箱 (${sourcePlugins.value.length})`
+})
 const showAlertBell = canUseBrowserNotifications() || isIOSHomeScreenRequired()
 const alertsBellActive = computed(() => canUseBrowserNotifications() && taskAlertsEnabled.value && getNotificationPermission() === 'granted' && webPushSubscribed.value)
 const alertsBellDotClass = computed(() => {

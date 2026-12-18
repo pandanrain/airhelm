@@ -3,6 +3,7 @@ import { useRouter, useRoute } from 'vue-router'
 import { toast } from '@agent/utils/toast'
 import {
   getAgentTasks,
+  initAgentProject,
   postAgentClaim,
   postAgentProject,
   postAgentTaskAction,
@@ -268,6 +269,7 @@ const doctorDevice = ref<PairedDeviceInfo | null>(null)
 const loading = ref(true)
 
 function openDoctorDrawer(device: PairedDeviceInfo) {
+  if (!agentAuth.isDeviceOwner(device.deviceId)) return
   doctorDevice.value = device
   showDoctorDrawer.value = true
 }
@@ -376,6 +378,8 @@ function getProjectWorkspacePath(repo: string): string {
 
 const savedProjects = ref<string[]>([])
 const showAddProjectModal = ref(false)
+const addingProject = ref(false)
+const addProjectError = ref('')
 const showProjectSettingModal = ref(false)
 const settingProjectName = ref('')
 
@@ -422,7 +426,7 @@ const activeSourcePluginId = ref('')
 const sourcePlugins = ref<SourcePluginDescriptor[]>([])
 
 async function fetchSourcePlugins() {
-  if (!agentAuth.authenticated || !selectedDeviceId.value) {
+  if (!agentAuth.authenticated || !selectedDeviceId.value || !agentAuth.isDeviceOwner(selectedDeviceId.value)) {
     sourcePlugins.value = []
     return
   }
@@ -531,7 +535,7 @@ watch(
       void fetchTasks()
       void fetchSourcePlugins()
       void loadEngines()
-      if (agentAuth.devices.some(d => d.deviceId === deviceId && d.online)) {
+      if (agentAuth.isDeviceOwner(deviceId) && agentAuth.devices.some(d => d.deviceId === deviceId && d.online)) {
         void prefetchAgentDoctor(sessionId, deviceId)
       }
     } else {
@@ -707,6 +711,16 @@ function selectModelForEngine(engVal: string, modelVal: string) {
 
 const { loadEngines, refreshingEngine, engineStatusMessage } = useEngineStatus(engineOptions, () => selectedDeviceId.value)
 
+watch(engineOptions, (list) => {
+  if (list.length === 0) return
+  if (!list.some(e => e.value === selectedEngine.value)) {
+    const preferred = list.find(e => e.available !== false) || list[0]
+    if (preferred?.value) {
+      selectedEngine.value = preferred.value
+    }
+  }
+}, { immediate: true })
+
 const showEngineSheet = ref(false)
 
 watch([showEngineSheet, selectedDeviceId], ([visible]) => {
@@ -723,14 +737,39 @@ const preferredEnvKey = 'airhelm_preferred_env'
 const storedEnv = localStorage.getItem(preferredEnvKey)
 const selectedEnv = ref<'test' | 'prod' | ''>(storedEnv === 'prod' || storedEnv === 'test' ? storedEnv : '')
 const preferredApprovalModeKey = 'airhelm_preferred_approval_mode'
+const composerApprovalCeiling = computed<'auto' | 'ask' | 'read-only'>(() =>
+  agentAuth.deviceApprovalCeiling(selectedDeviceId.value || agentAuth.selectedDeviceId)
+)
+
+function clampComposerApproval(mode: 'auto' | 'ask' | 'read-only'): 'auto' | 'ask' | 'read-only' {
+  const ceiling = composerApprovalCeiling.value
+  if (ceiling === 'read-only') return 'read-only'
+  if (ceiling === 'ask' && mode === 'auto') return 'ask'
+  return mode
+}
+
 const storedApprovalMode = localStorage.getItem(preferredApprovalModeKey)
 const selectedApprovalMode = ref<'auto' | 'ask' | 'read-only'>(
   storedApprovalMode === 'ask' || storedApprovalMode === 'read-only' ? storedApprovalMode : 'auto'
 )
 
+watch(composerApprovalCeiling, (ceiling) => {
+  const clamped = clampComposerApproval(selectedApprovalMode.value)
+  if (clamped !== selectedApprovalMode.value) {
+    selectedApprovalMode.value = clamped
+  }
+}, { immediate: true })
+
 function cycleApprovalMode() {
-  const order: Array<'auto' | 'ask' | 'read-only'> = ['auto', 'ask', 'read-only']
-  const next = order[(order.indexOf(selectedApprovalMode.value) + 1) % order.length]
+  const ceiling = composerApprovalCeiling.value
+  if (ceiling === 'read-only') {
+    selectedApprovalMode.value = 'read-only'
+    toast.info('当前分享会话为只读权限，不可切换写入模式')
+    return
+  }
+  const order: Array<'auto' | 'ask' | 'read-only'> = ceiling === 'ask' ? ['ask', 'read-only'] : ['auto', 'ask', 'read-only']
+  const curIdx = order.indexOf(selectedApprovalMode.value)
+  const next = order[(curIdx + 1) % order.length]
   selectedApprovalMode.value = next
   try { localStorage.setItem(preferredApprovalModeKey, next) } catch {}
 }
@@ -1083,6 +1122,12 @@ const composerReadiness = computed(() => {
     return { ready: false, level: 'error' as const, message: `${dev.name || dev.hostname} is offline` }
   }
   const repo = (selectedRepo.value || '').trim()
+  const devGrant = agentAuth.deviceGrant(dev.deviceId)
+  if (!agentAuth.isDeviceOwner(dev.deviceId) && devGrant?.allowedRepos?.length) {
+    if (!repo || repo === '未指定仓库' || !devGrant.allowedRepos.includes(repo)) {
+      return { ready: false, level: 'warn' as const, message: 'Select an authorized repo first' }
+    }
+  }
   if (repo && repo !== '未指定仓库') {
     const detail = repoDetails.value[repo]
     const customPath = userRepoConfigs.value[repo]?.path
@@ -1092,6 +1137,9 @@ const composerReadiness = computed(() => {
     if (suggestedRepos.value.length > 0 && !suggestedRepos.value.includes(repo) && !detail?.path && !customPath) {
       return { ready: false, level: 'warn' as const, message: `Repo "${repo}" not found on device` }
     }
+  }
+  if (!agentAuth.isDeviceOwner(dev.deviceId) && devGrant?.allowedEngines?.length && engineOptions.value.length === 0) {
+    return { ready: false, level: 'warn' as const, message: 'No authorized engine available' }
   }
   if (engineOptions.value.length > 0) {
     const eng = engineOptions.value.find(o => o.value === selectedEngine.value)
@@ -1632,6 +1680,7 @@ async function toggleFollowProject(repoName: string) {
 
 function openAddProjectModal() {
   newProjectInput.value = ''
+  addProjectError.value = ''
   showAddProjectModal.value = true
   nextTick(() => {
     projectInputRef.value?.focus()
@@ -1640,27 +1689,50 @@ function openAddProjectModal() {
 
 function selectSuggestedRepo(repo: string) {
   newProjectInput.value = repo
-  confirmAddProject()
+  void confirmAddProject()
 }
 
 async function confirmAddProject(explicitName?: string) {
   const name = (explicitName || newProjectInput.value).trim()
-  if (!name) return
-  if (!savedProjects.value.includes(name) && !await updateFollowedProject(name, 'add')) return
-  unhideProject(name)
+  if (!name || addingProject.value) return
+  if (!/^[a-zA-Z0-9_.\-]+$/.test(name) || name === '.' || name === '..' || name.includes('..')) {
+    addProjectError.value = '项目名仅支持字母、数字、下划线、点与中划线'
+    return
+  }
+  addingProject.value = true
+  addProjectError.value = ''
+  try {
+    const res = await initAgentProject(name, selectedDeviceId.value || undefined)
+    if (Array.isArray(res?.projects)) {
+      savedProjects.value = res.projects
+    } else if (!savedProjects.value.includes(name)) {
+      savedProjects.value.push(name)
+    }
+    unhideProject(name)
+    if (!suggestedRepos.value.includes(name)) {
+      suggestedRepos.value = [...suggestedRepos.value, name].sort((a, b) => a.localeCompare(b))
+    }
+    await fetchTasks(false)
 
-  // 自动选定该仓库，并切换至该项目过滤
-  chooseRepo(name)
-  activeProjectFilter.value = name
-  collapsedProjects.value[name] = false
-  showAddProjectModal.value = false
-  newProjectInput.value = ''
+    // 自动选定该仓库，并切换至该项目过滤
+    chooseRepo(name)
+    activeProjectFilter.value = name
+    emptyProjectsExpanded.value = true
+    collapsedProjects.value[name] = false
+    showAddProjectModal.value = false
+    newProjectInput.value = ''
+    toast.success(`已初始化项目 ${name}`)
 
-  // 聚焦底部会话输入框
-  isInputFocused.value = true
-  nextTick(() => {
-    claimTextareaRef.value?.focus()
-  })
+    // 聚焦底部会话输入框
+    isInputFocused.value = true
+    nextTick(() => {
+      claimTextareaRef.value?.focus()
+    })
+  } catch (err: any) {
+    addProjectError.value = err?.message || '初始化项目失败'
+  } finally {
+    addingProject.value = false
+  }
 }
 
 function toggleProject(repoName: string) {
@@ -1946,6 +2018,13 @@ async function fetchTasks(refresh = false) {
         })
       } catch {}
       if (selectedRepo.value && !allRepos.value.includes(selectedRepo.value)) selectedRepo.value = ''
+      const curGrant = agentAuth.deviceGrant(deviceId)
+      if (!agentAuth.isDeviceOwner(deviceId) && curGrant?.allowedRepos?.length) {
+        if (!selectedRepo.value || !curGrant.allowedRepos.includes(selectedRepo.value)) {
+          const matched = curGrant.allowedRepos.find(r => allRepos.value.includes(r)) || curGrant.allowedRepos[0]
+          if (matched) selectedRepo.value = matched
+        }
+      }
 
       // 本地旧版置顶数据平滑迁移至云端与本地守护进程
       const legacyPinned = loadPinnedTaskIds()
@@ -2373,7 +2452,7 @@ onMounted(async () => {
     void fetchTasks()
     void fetchSourcePlugins()
     void loadEngines()
-    if (agentAuth.devices.some(d => d.deviceId === selectedDeviceId.value && d.online)) {
+    if (agentAuth.isDeviceOwner(selectedDeviceId.value) && agentAuth.devices.some(d => d.deviceId === selectedDeviceId.value && d.online)) {
       void prefetchAgentDoctor(agentAuth.sessionId, selectedDeviceId.value)
     }
   }
@@ -2445,10 +2524,10 @@ onUnmounted(() => {
     isTaskRunning, isTaskUnread, markTaskAsRead,
     activeProjectFilter, setProjectFilter, startChatForProject, projectFilterList, allProjectsList,
     getProjectBaseBranch, getProjectWorkspacePath, getRepoBaseBranch, repoDetails, allRepos, chooseRepo,
-    showAddProjectModal, newProjectInput, projectInputRef, openAddProjectModal, selectSuggestedRepo, confirmAddProject, removeProject, toggleFollowProject, unaddedSuggestedRepos,
+    showAddProjectModal, newProjectInput, projectInputRef, addingProject, addProjectError, openAddProjectModal, selectSuggestedRepo, confirmAddProject, removeProject, toggleFollowProject, unaddedSuggestedRepos,
     showProjectSettingModal, settingProjectName, openProjectSetting, saveProjectConfig,
     claimInput, claimInputRef, claimTextareaRef, isInputFocused, onInputFocus, onInputBlur, handleClaim, submitting,
-    selectedRepo, selectedEnv, toggleSelectedEnv, setSelectedEnv, selectedApprovalMode, cycleApprovalMode, selectedFiles, pendingTaskId, fileInputRef, triggerFileInput, onFilesSelected, onClaimPaste, removeFile, retryUploadClaimFile,
+    selectedRepo, selectedEnv, toggleSelectedEnv, setSelectedEnv, selectedApprovalMode, composerApprovalCeiling, cycleApprovalMode, selectedFiles, pendingTaskId, fileInputRef, triggerFileInput, onFilesSelected, onClaimPaste, removeFile, retryUploadClaimFile,
     selectedEngine, engineOptions, availableEngines, showEngineSheet, currentEngineLabel, selectEngine, selectModelForEngine, getSelectedModelForEngine, getSortedModels, loadEngines, refreshingEngine, engineStatusMessage,
     sourcePlugins, showSourceDrawer, activeSourcePluginId, fetchSourcePlugins, openSourceDrawer, applySourceToComposer,
     showRepoPickerSheet,

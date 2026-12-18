@@ -68,6 +68,14 @@ agentApi.interceptors.response.use(
   }
 )
 
+export interface DeviceGrant {
+  role: 'owner' | 'share' | string
+  allowedRepos?: string[]
+  allowedEngines?: string[]
+  approvalCeiling?: 'read-only' | 'ask' | string
+  expiresAt?: number
+}
+
 export interface PairedDeviceInfo {
   deviceId: string
   hostname: string
@@ -77,6 +85,7 @@ export interface PairedDeviceInfo {
   revision?: string
   updateAvailable?: boolean
   updateStatus?: string
+  grant?: DeviceGrant
 }
 
 export interface PairedSessionSummary {
@@ -86,6 +95,7 @@ export interface PairedSessionSummary {
   lastActiveAt: number
   current?: boolean
   deviceIds?: string[]
+  grants?: Record<string, DeviceGrant>
 }
 
 export interface AgentSessionStatusResponse {
@@ -126,8 +136,18 @@ export interface PairInfoResponse {
   hostname: string
   deviceCount?: number
   deviceNames?: string[]
+  shareGrant?: DeviceGrant
   expiresAt: number
   confirmed: boolean
+}
+
+export interface PairStartResponse {
+  code: string
+  shortCode: string
+  pairUrl?: string
+  qrDataUrl?: string
+  expiresAt: number
+  expiresSec: number
 }
 
 export interface PairSyncStartResponse {
@@ -155,6 +175,12 @@ export const saveAgentSessionPrefs = (prefs: Record<string, any>): Promise<{ pre
   agentApi.post('/agent/prefs', { prefs })
 export const getAgentPairInfo = (code: string): Promise<PairInfoResponse> =>
   agentApi.get('/agent/pair/info', { params: { code } })
+export const startAgentDeviceShare = (params: {
+  deviceId: string
+  hostname?: string
+  shareGrant: DeviceGrant
+}): Promise<PairStartResponse> =>
+  agentApi.post('/agent/pair/start', params)
 export const startAgentPairSync = (): Promise<PairSyncStartResponse> =>
   agentApi.post('/agent/pair/sync/start')
 export const getAgentPairSessions = (deviceId?: string): Promise<{ deviceId?: string; sessions: PairedSessionSummary[] }> =>
@@ -163,6 +189,15 @@ export const confirmAgentPair = (code: string, label?: string): Promise<PairConf
   agentApi.post('/agent/pair/confirm', { code, label })
 export const revokeAgentPair = (params: { deviceId?: string; sessionId?: string; all?: boolean }): Promise<{ revoked: boolean; devices?: PairedDeviceInfo[]; sessions?: PairedSessionSummary[] }> =>
   agentApi.post('/agent/pair/revoke', params)
+export const updateAgentPairGrant = (params: {
+  sessionId: string
+  deviceId: string
+  allowedRepos?: string[]
+  allowedEngines?: string[]
+  approvalCeiling?: 'read-only' | 'ask' | string
+  expiresAt?: number
+}): Promise<{ grant: DeviceGrant; sessions?: PairedSessionSummary[] }> =>
+  agentApi.post('/agent/pair/grant', params)
 export const renameAgentDevice = (deviceId: string, name: string): Promise<{ devices: PairedDeviceInfo[] }> =>
   agentApi.post('/agent/pair/rename', { deviceId, name })
 
@@ -344,6 +379,8 @@ export const deleteAgentTask = (id: string, deviceId?: string): Promise<{ id: st
 export const getAgentProjects = (): Promise<{ projects: string[] }> => agentApi.get('/agent/projects')
 export const postAgentProject = (project: string, action: 'add' | 'remove', deviceId?: string): Promise<{ projects: string[] }> =>
   agentApi.post('/agent/projects', { project, action }, { params: { deviceId } })
+export const initAgentProject = (name: string, deviceId?: string): Promise<{ project: string; deviceId: string; projects: string[] }> =>
+  agentApi.post('/agent/projects/init', { name, deviceId })
 export const getAgentEngines = (refresh = false, engine?: string, deviceId?: string): Promise<{ engines: EngineInfo[]; refreshing?: boolean; online?: boolean }> =>
   agentApi.get('/agent/engines', { params: { refresh: refresh ? 'true' : undefined, engine, deviceId } })
 

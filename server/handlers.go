@@ -59,6 +59,12 @@ func (s *Server) enrichSessionDevices(devices []proto.PairedDeviceInfo) []proto.
 		rt := b.agentRuntimes[devices[i].DeviceID]
 		rec := b.agentUpdates[devices[i].DeviceID].checked(now)
 		devices[i].Revision = rt.Revision
+		isShared := devices[i].Grant != nil && devices[i].Grant.Role == GrantRoleShare
+		if isShared {
+			devices[i].UpdateAvailable = false
+			devices[i].UpdateStatus = ""
+			continue
+		}
 		devices[i].UpdateStatus = rec.Status
 		if devices[i].Online && rt.BootID != "" {
 			platformKey := rt.OS + "-" + rt.Arch
@@ -143,6 +149,28 @@ func (s *Server) HandleLogoutSession(w http.ResponseWriter, r *http.Request) {
 	writeSuccess(w, map[string]any{"loggedOut": true})
 }
 
+func buildPairQRAndURL(r *http.Request, code string) (string, string) {
+	if r == nil || r.Host == "" || code == "" {
+		return "", ""
+	}
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	basePath := "/"
+	if strings.Contains(r.Header.Get("Referer"), "/m/agent/console/") {
+		basePath = "/m/agent/console/"
+	} else if strings.Contains(r.Header.Get("Referer"), "/agent-console/") {
+		basePath = "/agent-console/"
+	}
+	pairURL := fmt.Sprintf("%s://%s%s?pair=%s", scheme, r.Host, basePath, code)
+	qrDataURL := ""
+	if pngBytes, qrErr := qrcode.Encode(pairURL, qrcode.Medium, 220); qrErr == nil {
+		qrDataURL = "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+	}
+	return pairURL, qrDataURL
+}
+
 func (s *Server) HandlePairStart(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -151,16 +179,47 @@ func (s *Server) HandlePairStart(w http.ResponseWriter, r *http.Request) {
 	var req proto.PairStartRequest
 	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
 
+	shareGrant := req.ShareGrant
 	deviceID, ok := s.pairing.AuthenticateDevice(r, req.DeviceID, req.Hostname)
+	hostname := strings.TrimSpace(req.Hostname)
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "未授权的设备请求: 缺少有效的设备密钥")
-		return
+		// 也允许设备拥有者的已配对浏览器直接为自有设备生成受限分享码（强制 share，不可签发 owner 码）
+		sess, sessOK := s.pairing.AuthenticateSession(r)
+		if !sessOK || sess == nil {
+			writeError(w, http.StatusUnauthorized, "未授权的设备请求: 缺少有效的设备密钥")
+			return
+		}
+		targetDev := strings.TrimSpace(req.DeviceID)
+		if targetDev == "" && len(sess.ActiveDeviceIDs()) == 1 {
+			targetDev = sess.ActiveDeviceIDs()[0]
+		}
+		if targetDev == "" || !sess.OwnsDevice(targetDev) {
+			writeError(w, http.StatusForbidden, "无权为该设备创建分享配对码")
+			return
+		}
+		if !sess.IsDeviceOwner(targetDev) {
+			writeError(w, http.StatusForbidden, "受限分享会话无权二次分享设备")
+			return
+		}
+		deviceID = targetDev
+		if shareGrant == nil {
+			shareGrant = &proto.DeviceGrant{Role: GrantRoleShare}
+		} else {
+			cp := *shareGrant
+			cp.Role = GrantRoleShare
+			shareGrant = &cp
+		}
+		if hostname == "" && s.broker != nil {
+			_, _, hn := s.broker.DeviceStatus(deviceID)
+			hostname = hn
+		}
 	}
-	resp, err := s.pairing.StartPair(deviceID, req.Hostname)
+	resp, err := s.pairing.StartPairWithGrant(deviceID, hostname, shareGrant)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	resp.PairURL, resp.QRDataURL = buildPairQRAndURL(r, resp.Code)
 	writeSuccess(w, resp)
 }
 
@@ -240,30 +299,24 @@ func (s *Server) HandlePairSyncStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "请先绑定至少一台设备后再生成同步码")
 		return
 	}
-	rec, labels, err := s.pairing.StartSessionSync(sess)
+	if !sess.HasAnyOwnedDevice() {
+		writeError(w, http.StatusForbidden, "当前为受限分享会话，不支持同步到其他设备")
+		return
+	}
+	var req struct {
+		ShareGrant *proto.DeviceGrant `json:"shareGrant,omitempty"`
+		DeviceIDs  []string           `json:"deviceIds,omitempty"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
+	}
+	rec, labels, err := s.pairing.StartSessionSyncWithOptions(sess, req.ShareGrant, req.DeviceIDs)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-		scheme = "https"
-	}
-	basePath := "/"
-	if strings.Contains(r.Header.Get("Referer"), "/m/agent/console/") {
-		basePath = "/m/agent/console/"
-	} else if strings.Contains(r.Header.Get("Referer"), "/agent-console/") {
-		basePath = "/agent-console/"
-	}
-	syncURL := ""
-	qrDataURL := ""
-	if r.Host != "" {
-		syncURL = fmt.Sprintf("%s://%s%s?pair=%s", scheme, r.Host, basePath, rec.Code)
-		if pngBytes, qrErr := qrcode.Encode(syncURL, qrcode.Medium, 220); qrErr == nil {
-			qrDataURL = "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
-		}
-	}
+	syncURL, qrDataURL := buildPairQRAndURL(r, rec.Code)
 
 	writeSuccess(w, proto.PairSyncStartResponse{
 		Code:        rec.Code,
@@ -356,15 +409,29 @@ func (s *Server) HandlePairRevoke(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if sess, ok := s.pairing.AuthenticateSession(r); ok && sess != nil {
-		// 支持已配对浏览器踢掉其他已授权浏览器会话（必须共享目标设备所有权）
+		// 支持已配对设备拥有者踢掉其他已授权会话；受限 share 会话仅可注销自己
 		if req.SessionID != "" && req.SessionID != sess.SessionID {
-			targetDevices := sess.DeviceIDs
+			var targetDevices []string
 			if req.DeviceID != "" {
 				if !sess.OwnsDevice(req.DeviceID) {
 					writeError(w, http.StatusForbidden, "无权操作该设备的会话")
 					return
 				}
+				if !sess.IsDeviceOwner(req.DeviceID) {
+					writeError(w, http.StatusForbidden, "受限分享会话仅允许注销当前自己，无权踢出其他会话")
+					return
+				}
 				targetDevices = []string{req.DeviceID}
+			} else {
+				for _, devID := range sess.ActiveDeviceIDs() {
+					if sess.IsDeviceOwner(devID) {
+						targetDevices = append(targetDevices, devID)
+					}
+				}
+				if len(targetDevices) == 0 {
+					writeError(w, http.StatusForbidden, "受限分享会话仅允许注销当前自己，无权踢出其他会话")
+					return
+				}
 			}
 			removed := 0
 			var deletedSessions []string
@@ -418,6 +485,73 @@ func (s *Server) HandlePairRevoke(w http.ResponseWriter, r *http.Request) {
 	writeError(w, http.StatusUnauthorized, "未授权的操作")
 }
 
+func (s *Server) HandlePairGrant(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost && r.Method != http.MethodPatch {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req proto.UpdatePairGrantRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	req.SessionID = strings.TrimSpace(req.SessionID)
+	req.DeviceID = strings.TrimSpace(req.DeviceID)
+
+	if authDevID, ok := s.pairing.AuthenticateDevice(r, req.DeviceID, ""); ok {
+		if req.DeviceID == "" {
+			req.DeviceID = authDevID
+		}
+		if req.SessionID == "" {
+			writeError(w, http.StatusBadRequest, "缺少目标 sessionId")
+			return
+		}
+		grant, err := s.pairing.UpdateDeviceGrant(req.SessionID, req.DeviceID, &req)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		s.broker.InvalidateSessionCache(req.SessionID)
+		s.broker.RevokeSubscriptions(req.SessionID, req.DeviceID)
+		s.broker.NotifyHomeEvent(req.DeviceID, "devices")
+		writeSuccess(w, map[string]any{
+			"grant":    grant,
+			"sessions": s.pairing.ListDeviceSessions(req.DeviceID),
+		})
+		return
+	}
+
+	callerSess, ok := s.pairing.AuthenticateSession(r)
+	if !ok || callerSess == nil {
+		writeError(w, http.StatusUnauthorized, "未授权的操作")
+		return
+	}
+	if req.SessionID == "" || req.DeviceID == "" {
+		writeError(w, http.StatusBadRequest, "缺少 sessionId 或 deviceId")
+		return
+	}
+	if !callerSess.OwnsDevice(req.DeviceID) {
+		writeError(w, http.StatusForbidden, "无权操作该设备的分享授权")
+		return
+	}
+	if !callerSess.IsDeviceOwner(req.DeviceID) {
+		writeError(w, http.StatusForbidden, "仅设备拥有者可调整分享权限")
+		return
+	}
+	grant, err := s.pairing.UpdateDeviceGrant(req.SessionID, req.DeviceID, &req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.broker.InvalidateSessionCache(req.SessionID)
+	s.broker.RevokeSubscriptions(req.SessionID, req.DeviceID)
+	s.broker.NotifyHomeEvent(req.DeviceID, "devices")
+	writeSuccess(w, map[string]any{
+		"grant":    grant,
+		"sessions": s.pairing.ListSessionPeers(callerSess, req.DeviceID),
+	})
+}
+
 func (s *Server) HandlePairRename(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -433,6 +567,14 @@ func (s *Server) HandlePairRename(w http.ResponseWriter, r *http.Request) {
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil || req.Name == nil {
 		writeError(w, http.StatusBadRequest, "请提供设备名称")
+		return
+	}
+	if !sess.OwnsDevice(req.DeviceID) {
+		writeError(w, http.StatusNotFound, "设备未绑定")
+		return
+	}
+	if !sess.IsDeviceOwner(req.DeviceID) {
+		writeError(w, http.StatusForbidden, "受限分享会话不可重命名设备")
 		return
 	}
 	name := strings.TrimSpace(*req.Name)
@@ -951,6 +1093,15 @@ func (s *Server) HandleHeartbeat(w http.ResponseWriter, r *http.Request) {
 				b.acceptNativeACKLocked(deviceID, ack)
 				continue
 			}
+			if ack.ID != "" {
+				if ch, ok := b.actionWaiters[ack.ID]; ok {
+					delete(b.actionWaiters, ack.ID)
+					select {
+					case ch <- ack:
+					default:
+					}
+				}
+			}
 			var act *proto.ActionCommand
 			if existing, exists := b.actionHistory[ack.ID]; exists {
 				if existing.Action == "delete" && strings.HasPrefix(existing.ID, "act-del-") && !strings.HasPrefix(existing.ID, deletePrefix) {
@@ -1186,7 +1337,7 @@ func (s *Server) HandleGetTasks(w http.ResponseWriter, r *http.Request) {
 			tasks := cached.tasks
 			total := cached.total
 			repos := cached.availableRepos
-			customProjects := b.getSessionProjectsLocked(projectKey)
+			customProjects := filterAllowedProjects(sess, deviceIDs, b.getSessionProjectsLocked(projectKey))
 			repoDetails := cached.repoDetails
 			b.mu.RUnlock()
 			writeSuccess(w, map[string]any{
@@ -1229,6 +1380,9 @@ func (s *Server) HandleGetTasks(w http.ResponseWriter, r *http.Request) {
 		if online || deviceID != "" {
 			details := b.clientRepoDetails[devID]
 			for _, repo := range b.clientRepos[devID] {
+				if !sess.RepoAllowed(devID, repo) {
+					continue
+				}
 				if detail, known := details[repo]; deviceID != "" && known && detail.Path == "" {
 					continue
 				}
@@ -1238,6 +1392,9 @@ func (s *Server) HandleGetTasks(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			for name, rd := range details {
+				if !sess.RepoAllowed(devID, name) {
+					continue
+				}
 				if deviceID == "" || rd.Path != "" {
 					repoDetails[name] = rd
 				}
@@ -1245,6 +1402,9 @@ func (s *Server) HandleGetTasks(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, t := range b.clientTasks[devID] {
 			if t == nil {
+				continue
+			}
+			if !sess.RepoAllowed(devID, t.RepoName) {
 				continue
 			}
 			if !t.UpdatedAt.IsZero() && t.UpdatedAt.Before(cutoff7d) {
@@ -1343,7 +1503,7 @@ func (s *Server) HandleGetTasks(w http.ResponseWriter, r *http.Request) {
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
-	customProjects := b.getSessionProjectsLocked(projectKey)
+	customProjects := filterAllowedProjects(sess, deviceIDs, b.getSessionProjectsLocked(projectKey))
 	b.mu.RUnlock()
 
 	b.mu.Lock()
@@ -1398,7 +1558,7 @@ func (s *Server) HandleProjects(w http.ResponseWriter, r *http.Request) {
 	b := s.broker
 	switch r.Method {
 	case http.MethodGet:
-		writeSuccess(w, map[string]any{"projects": b.GetSessionProjects(projectKey)})
+		writeSuccess(w, map[string]any{"projects": filterAllowedProjects(sess, deviceIDs, b.GetSessionProjects(projectKey))})
 	case http.MethodPost:
 		var req ProjectReq
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -1410,15 +1570,140 @@ func (s *Server) HandleProjects(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "请提供项目名称和有效操作")
 			return
 		}
+		if !sessionAllowsProject(sess, deviceIDs, project) {
+			writeError(w, http.StatusForbidden, "受限分享会话无权操作未授权项目")
+			return
+		}
 		updated, err := b.updateSessionProject(projectKey, project, req.Action == "add")
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "保存项目失败")
 			return
 		}
-		writeSuccess(w, map[string]any{"message": "项目已同步", "projects": updated})
+		writeSuccess(w, map[string]any{"message": "项目已同步", "projects": filterAllowedProjects(sess, deviceIDs, updated)})
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
+}
+
+func (s *Server) HandleInitProject(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	sess, ok := s.requireSession(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Name     string `json:"name"`
+		DeviceID string `json:"deviceId,omitempty"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" || len(name) > 64 || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		writeError(w, http.StatusBadRequest, "项目名称不合法（1-64位，不可含路径分隔符）")
+		return
+	}
+
+	reqDev := strings.TrimSpace(req.DeviceID)
+	if reqDev != "" {
+		if !sess.OwnsDevice(reqDev) {
+			writeError(w, http.StatusNotFound, "设备未绑定")
+			return
+		}
+		if !sess.IsDeviceOwner(reqDev) {
+			writeError(w, http.StatusForbidden, "受限分享会话禁止初始化新项目")
+			return
+		}
+	} else if !sess.HasAnyOwnedDevice() {
+		writeError(w, http.StatusForbidden, "受限分享会话禁止初始化新项目")
+		return
+	}
+
+	b := s.broker
+	b.mu.Lock()
+	targetDevice := ""
+	if reqDev != "" {
+		if online, _, _ := b.deviceStatusLocked(reqDev); online {
+			targetDevice = reqDev
+		}
+	} else {
+		for _, devID := range sess.ActiveDeviceIDs() {
+			if !sess.IsDeviceOwner(devID) {
+				continue
+			}
+			if online, _, _ := b.deviceStatusLocked(devID); online {
+				targetDevice = devID
+				break
+			}
+		}
+	}
+	if targetDevice == "" {
+		b.mu.Unlock()
+		writeError(w, http.StatusServiceUnavailable, "目标设备当前离线，无法在工作区初始化项目")
+		return
+	}
+
+	waiter := make(chan proto.ActionACK, 1)
+	cmd := &proto.ActionCommand{
+		ID:        fmt.Sprintf("act-initproj-%d", time.Now().UnixNano()),
+		Action:    "init_project",
+		Payload:   map[string]any{"name": name},
+		Status:    "pending",
+		CreatedAt: time.Now(),
+	}
+	b.actionWaiters[cmd.ID] = waiter
+	b.pendingActions[targetDevice] = append(b.pendingActions[targetDevice], cmd)
+	b.actionHistory[cmd.ID] = cmd
+	b.mu.Unlock()
+	b.NotifyDeviceAction(targetDevice)
+
+	cleanupWaiter := func() {
+		b.mu.Lock()
+		delete(b.actionWaiters, cmd.ID)
+		b.mu.Unlock()
+	}
+
+	timer := time.NewTimer(12 * time.Second)
+	defer timer.Stop()
+
+	select {
+	case ack := <-waiter:
+		if strings.EqualFold(ack.Status, "failed") {
+			msg := strings.TrimSpace(ack.Error)
+			if msg == "" {
+				msg = "初始化项目失败"
+			}
+			writeError(w, http.StatusBadRequest, msg)
+			return
+		}
+	case <-timer.C:
+		cleanupWaiter()
+		writeError(w, http.StatusGatewayTimeout, "等待本地设备初始化项目超时，请稍后刷新查看")
+		return
+	case <-r.Context().Done():
+		cleanupWaiter()
+		return
+	}
+
+	projectKey := sess.projectKey(targetDevice)
+	updatedProjects, _ := b.updateSessionProject(projectKey, name, true)
+	b.mu.Lock()
+	if !slices.Contains(b.clientRepos[targetDevice], name) {
+		b.clientRepos[targetDevice] = append(b.clientRepos[targetDevice], name)
+	}
+	b.InvalidateDeviceCachesLocked(targetDevice)
+	b.mu.Unlock()
+	b.NotifyHomeEvent(targetDevice, "tasks")
+
+	writeSuccess(w, map[string]any{
+		"project":  name,
+		"deviceId": targetDevice,
+		"projects": updatedProjects,
+	})
 }
 
 func extractTaskIDFromRequest(r *http.Request) string {
@@ -1458,6 +1743,10 @@ func (s *Server) HandleGetTaskDetail(w http.ResponseWriter, r *http.Request) {
 
 	tCopy := b.GetTaskByIDForSession(taskID, sess)
 	if tCopy == nil {
+		if s.taskForbiddenByGrant(sess, taskID) {
+			writeError(w, http.StatusForbidden, "受限分享会话无权访问此仓库的任务")
+			return
+		}
 		writeError(w, http.StatusNotFound, fmt.Sprintf("未找到编号为 %s 的任务", taskID))
 		return
 	}
@@ -1518,6 +1807,10 @@ func (s *Server) HandleTaskSSE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	initTask := b.GetTaskByIDForSession(taskID, sess)
+	if initTask == nil && s.taskForbiddenByGrant(sess, taskID) {
+		writeError(w, http.StatusForbidden, "受限分享会话无权访问此仓库的任务")
+		return
+	}
 
 	controller := startSSE(w)
 
@@ -1543,12 +1836,22 @@ func (s *Server) HandleTaskSSE(w http.ResponseWriter, r *http.Request) {
 		case <-revokedCh:
 			return
 		case <-pingTicker.C:
+			if live := s.pairing.GetSessionSnapshot(sess.SessionID); live == nil || len(live.ActiveDeviceIDs()) == 0 {
+				return
+			}
 			if !writeSSEFrame(w, controller, ": keepalive\n\n") {
 				return
 			}
 		case t, ok := <-taskCh:
 			if !ok {
 				return
+			}
+			live := s.pairing.GetSessionSnapshot(sess.SessionID)
+			if live == nil || len(live.ActiveDeviceIDs()) == 0 {
+				return
+			}
+			if t != nil && t.DeviceID != "" && (!live.OwnsDevice(t.DeviceID) || !live.RepoAllowed(t.DeviceID, t.RepoName)) {
+				continue
 			}
 			if data, err := json.Marshal(t); err == nil && !writeSSEFrame(w, controller, "event: task\ndata: %s\n\n", data) {
 				return
@@ -1586,12 +1889,22 @@ func (s *Server) HandleHomeSSE(w http.ResponseWriter, r *http.Request) {
 		case <-revokedCh:
 			return
 		case <-pingTicker.C:
+			if live := s.pairing.GetSessionSnapshot(sess.SessionID); live == nil || len(live.ActiveDeviceIDs()) == 0 {
+				return
+			}
 			if !writeSSEFrame(w, controller, ": keepalive\n\n") {
 				return
 			}
 		case ev, ok := <-evCh:
 			if !ok {
 				return
+			}
+			live := s.pairing.GetSessionSnapshot(sess.SessionID)
+			if live == nil || len(live.ActiveDeviceIDs()) == 0 {
+				return
+			}
+			if ev.DeviceID != "" && !live.OwnsDevice(ev.DeviceID) {
+				continue
 			}
 			if data, err := json.Marshal(ev); err == nil && !writeSSEFrame(w, controller, "event: refresh\ndata: %s\n\n", data) {
 				return
@@ -1715,6 +2028,66 @@ func (s *Server) HandlePostTaskAction(w http.ResponseWriter, r *http.Request) {
 	if targetDevice == "" {
 		writeError(w, http.StatusNotFound, fmt.Sprintf("在已绑定设备中未找到任务 %s，请确认本地 airhelm 正在运行", taskID))
 		return
+	}
+	if !sess.RepoAllowed(targetDevice, targetTask.RepoName) {
+		writeError(w, http.StatusForbidden, "受限分享会话无权操作此仓库的任务")
+		return
+	}
+	if reqRepo, _ := req.Payload["repo"].(string); strings.TrimSpace(reqRepo) != "" && !sess.RepoAllowed(targetDevice, reqRepo) {
+		writeError(w, http.StatusForbidden, fmt.Sprintf("受限分享会话无权操作仓库【%s】", reqRepo))
+		return
+	}
+	isExecAction := req.Action == "approve_gate" || req.Action == "approve_readonly" ||
+		req.Action == "set_approval_mode" || req.Action == "mount_repo" || req.Action == "prompt" ||
+		req.Action == "correct" || req.Action == "chat" || req.Action == "steer" ||
+		proto.IsNativePromptAction(req.Action)
+	if !sess.IsDeviceOwner(targetDevice) && isExecAction {
+		taskEngine := targetTask.Engine
+		if reqAgent, _ := req.Payload["agent"].(string); strings.TrimSpace(reqAgent) != "" {
+			taskEngine = strings.TrimSpace(reqAgent)
+		}
+		if taskEngine != "" && !sess.EngineAllowed(targetDevice, taskEngine) {
+			writeError(w, http.StatusForbidden, fmt.Sprintf("受限分享会话无权使用引擎【%s】", taskEngine))
+			return
+		}
+		ceiling := sess.ApprovalCeilingFor(targetDevice)
+		switch req.Action {
+		case "mount_repo":
+			if ceiling == ApprovalCeilingReadOnly {
+				writeError(w, http.StatusForbidden, "当前分享会话为只读权限，禁止切换挂载仓库并执行写入")
+				return
+			}
+		case "approve_gate":
+			if ceiling == ApprovalCeilingReadOnly {
+				writeError(w, http.StatusForbidden, "当前分享会话为只读权限，禁止批准写入执行")
+				return
+			}
+		case "set_approval_mode":
+			modeStr, _ := req.Payload["approvalMode"].(string)
+			eff, allowed, errMsg := sess.ClampApprovalForDevice(targetDevice, modeStr)
+			if !allowed {
+				writeError(w, http.StatusForbidden, errMsg)
+				return
+			}
+			req.Payload["approvalMode"] = eff
+		default:
+			if req.Action != "approve_readonly" {
+				rawMode, _ := req.Payload["approvalMode"].(string)
+				eff, allowed, errMsg := sess.ClampApprovalForDevice(targetDevice, rawMode)
+				if !allowed {
+					writeError(w, http.StatusForbidden, errMsg)
+					return
+				}
+				if targetTask.ApprovalMode == "auto" && eff == ApprovalCeilingAsk {
+					targetTask.ApprovalMode = ApprovalCeilingAsk
+				}
+				if ceiling == ApprovalCeilingReadOnly {
+					eff = ApprovalCeilingReadOnly
+					targetTask.ApprovalMode = ApprovalCeilingReadOnly
+				}
+				req.Payload["approvalMode"] = eff
+			}
+		}
 	}
 	if time.Since(b.lastHeartbeat[targetDevice]) > 35*time.Second {
 		writeError(w, http.StatusServiceUnavailable, "目标电脑设备已离线，无法下发实时控制指令")
@@ -1937,11 +2310,31 @@ func (s *Server) HandlePostClaim(w http.ResponseWriter, r *http.Request) {
 
 	targetDevice := ""
 	resolvedRepoPath := ""
+	resolvedApprovalMode := req.ApprovalMode
 	missingReason := ""
+	forbiddenReason := ""
 	for _, devID := range deviceIDs {
 		lastTime, ok := b.lastHeartbeat[devID]
 		if !ok || time.Since(lastTime) >= 35*time.Second {
 			continue
+		}
+		if !sess.IsDeviceOwner(devID) {
+			if !sess.RepoAllowed(devID, req.Repo) {
+				forbiddenReason = fmt.Sprintf("受限分享会话无权在仓库【%s】创建任务", req.Repo)
+				continue
+			}
+			if req.Agent != "" && !sess.EngineAllowed(devID, req.Agent) {
+				forbiddenReason = fmt.Sprintf("受限分享会话无权使用引擎【%s】", req.Agent)
+				continue
+			}
+			effMode, modeAllowed, modeErr := sess.ClampApprovalForDevice(devID, req.ApprovalMode)
+			if !modeAllowed {
+				forbiddenReason = modeErr
+				continue
+			}
+			resolvedApprovalMode = effMode
+		} else {
+			resolvedApprovalMode = req.ApprovalMode
 		}
 		candidateRepoPath := ""
 		if req.Repo != "" && req.Repo != "未指定仓库" {
@@ -1998,9 +2391,15 @@ func (s *Server) HandlePostClaim(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if targetDevice == "" {
+		if forbiddenReason != "" && missingReason == "" {
+			writeError(w, http.StatusForbidden, forbiddenReason)
+			return
+		}
 		if req.DeviceID != "" {
 			if online, _, _ := b.deviceStatusLocked(req.DeviceID); !online {
 				writeError(w, http.StatusServiceUnavailable, "所选设备已离线，无法发起会话")
+			} else if forbiddenReason != "" {
+				writeError(w, http.StatusForbidden, forbiddenReason)
 			} else if missingReason != "" {
 				writeError(w, http.StatusServiceUnavailable, missingReason)
 			} else {
@@ -2014,6 +2413,23 @@ func (s *Server) HandlePostClaim(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusServiceUnavailable, "未检测到在线的已绑定电脑设备，请在本地终端执行 `airhelm up -d`")
 		}
 		return
+	}
+
+	req.ApprovalMode = resolvedApprovalMode
+	if !sess.IsDeviceOwner(targetDevice) && req.Agent == "" {
+		if g := sess.DeviceGrantFor(targetDevice); g != nil && len(g.AllowedEngines) > 0 {
+			picked := ""
+			for _, eng := range b.clientEngines[targetDevice] {
+				if sess.EngineAllowed(targetDevice, eng.Value) {
+					picked = eng.Value
+					break
+				}
+			}
+			if picked == "" {
+				picked = g.AllowedEngines[0]
+			}
+			req.Agent = picked
+		}
 	}
 
 	trimmedInput := strings.TrimSpace(req.Input)
@@ -2138,6 +2554,13 @@ func (s *Server) HandleGetEngines(w http.ResponseWriter, r *http.Request) {
 				latestHeartbeat = lastTime
 			}
 		}
+		if targetDevice == "" && len(deviceIDs) > 0 {
+			targetDevice = deviceIDs[0]
+		}
+	}
+	if targetEngine != "" && !sess.EngineAllowed(targetDevice, targetEngine) {
+		writeError(w, http.StatusForbidden, fmt.Sprintf("受限分享会话无权使用引擎【%s】", targetEngine))
+		return
 	}
 	online, _, _ := b.deviceStatusLocked(targetDevice)
 	engines := b.clientEngines[targetDevice]
@@ -2198,6 +2621,15 @@ func (s *Server) HandleGetEngines(w http.ResponseWriter, r *http.Request) {
 	if len(engines) == 0 {
 		engines = proto.DefaultEngineCatalog(nil)
 	}
+	if !sess.IsDeviceOwner(targetDevice) {
+		filtered := make([]proto.EngineInfo, 0, len(engines))
+		for _, eng := range engines {
+			if sess.EngineAllowed(targetDevice, eng.Value) {
+				filtered = append(filtered, eng)
+			}
+		}
+		engines = filtered
+	}
 	writeSuccess(w, map[string]any{
 		"engines":    engines,
 		"refreshing": refreshing,
@@ -2254,6 +2686,10 @@ func (s *Server) HandleDeleteTask(w http.ResponseWriter, r *http.Request) {
 
 	if matchedTask == nil {
 		writeError(w, http.StatusNotFound, "任务不存在或您无权删除此任务")
+		return
+	}
+	if !sess.IsDeviceOwner(targetDevice) {
+		writeError(w, http.StatusForbidden, "受限分享会话禁止删除任务")
 		return
 	}
 
@@ -2335,12 +2771,30 @@ func (s *Server) HandleDeleteTask(w http.ResponseWriter, r *http.Request) {
 	writeSuccess(w, map[string]any{"id": taskID, "deleted": true, "message": "任务及本地隔离工作区已进入销毁流程"})
 }
 
+func filterOwnerDeviceIDs(w http.ResponseWriter, sess *SessionRecord, deviceIDs []string, errMsg string) ([]string, bool) {
+	var owned []string
+	for _, id := range deviceIDs {
+		if sess.IsDeviceOwner(id) {
+			owned = append(owned, id)
+		}
+	}
+	if len(owned) == 0 {
+		writeError(w, http.StatusForbidden, errMsg)
+		return nil, false
+	}
+	return owned, true
+}
+
 func (s *Server) HandleGetDoctor(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.requireSession(w, r)
 	if !ok {
 		return
 	}
 	deviceIDs, ok := boundDeviceIDs(w, sess, r.URL.Query().Get("deviceId"))
+	if !ok {
+		return
+	}
+	deviceIDs, ok = filterOwnerDeviceIDs(w, sess, deviceIDs, "受限分享会话禁止查看本机环境体检")
 	if !ok {
 		return
 	}
@@ -2390,6 +2844,10 @@ func (s *Server) HandlePostDoctorRefresh(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	deviceIDs, ok := boundDeviceIDs(w, sess, r.URL.Query().Get("deviceId"))
+	if !ok {
+		return
+	}
+	deviceIDs, ok = filterOwnerDeviceIDs(w, sess, deviceIDs, "受限分享会话禁止触发本机环境体检")
 	if !ok {
 		return
 	}
@@ -2494,9 +2952,66 @@ func taskSnapshotChanged(prev, next *proto.Task) bool {
 	return false
 }
 
+func sessionAllowsProject(sess *SessionRecord, deviceIDs []string, project string) bool {
+	for _, devID := range deviceIDs {
+		if sess.RepoAllowed(devID, project) {
+			return true
+		}
+	}
+	return false
+}
+
+func filterAllowedProjects(sess *SessionRecord, deviceIDs []string, projects []string) []string {
+	if len(projects) == 0 {
+		return projects
+	}
+	allOwner := len(deviceIDs) > 0
+	for _, devID := range deviceIDs {
+		if !sess.IsDeviceOwner(devID) {
+			allOwner = false
+			break
+		}
+	}
+	if allOwner {
+		return projects
+	}
+	out := make([]string, 0, len(projects))
+	for _, p := range projects {
+		if sessionAllowsProject(sess, deviceIDs, p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (s *Server) taskForbiddenByGrant(sess *SessionRecord, taskID string) bool {
+	if sess == nil || taskID == "" || s.broker == nil {
+		return false
+	}
+	b := s.broker
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	for _, devID := range sess.DeviceIDs {
+		if !sess.OwnsDevice(devID) {
+			continue
+		}
+		for _, t := range b.clientTasks[devID] {
+			if t != nil && t.ID == taskID && !sess.RepoAllowed(devID, t.RepoName) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func boundDeviceIDs(w http.ResponseWriter, sess *SessionRecord, deviceID string) ([]string, bool) {
 	if deviceID == "" {
-		return sess.DeviceIDs, true
+		active := sess.ActiveDeviceIDs()
+		if len(active) == 0 {
+			writeError(w, http.StatusUnauthorized, "设备授权已过期或已解除绑定")
+			return nil, false
+		}
+		return active, true
 	}
 	if !sess.OwnsDevice(deviceID) {
 		writeError(w, http.StatusNotFound, "设备未绑定")

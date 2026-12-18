@@ -216,7 +216,8 @@ func (s *Server) HandleDeleteTaskAssets(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	if _, _, ok := s.authenticateAssetCaller(r); !ok {
+	sess, _, ok := s.authenticateAssetCaller(r)
+	if !ok {
 		writeError(w, http.StatusUnauthorized, "未授权请求")
 		return
 	}
@@ -224,6 +225,22 @@ func (s *Server) HandleDeleteTaskAssets(w http.ResponseWriter, r *http.Request) 
 	if taskID == "" {
 		writeError(w, http.StatusBadRequest, "缺少 taskId 参数")
 		return
+	}
+	if sess != nil {
+		ownerDev := s.broker.GetTaskDevice(taskID)
+		if ownerDev != "" {
+			if !sess.OwnsDevice(ownerDev) {
+				writeError(w, http.StatusForbidden, "无权删除该任务附件")
+				return
+			}
+			if !sess.IsDeviceOwner(ownerDev) {
+				writeError(w, http.StatusForbidden, "受限分享会话禁止删除任务附件")
+				return
+			}
+		} else if !sess.HasAnyOwnedDevice() {
+			writeError(w, http.StatusForbidden, "受限分享会话禁止删除任务附件")
+			return
+		}
 	}
 	if s.cfg.AssetStore != nil && s.cfg.AssetStore.IsAvailable() {
 		safego.Go(func() {

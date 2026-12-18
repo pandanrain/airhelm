@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -199,47 +200,240 @@ func printPairUsage() {
 	fmt.Print(`📱 airhelm pair - 手机端扫码关联绑定
 
 用法:
-  airhelm pair [--server <url>] [--enroll-token <tok>]  生成二维码与短配对码，供手机扫码直接绑定本机
-  airhelm pair list              查看当前已绑定的手机控制端会话
-  airhelm pair revoke [id]       解除全部或指定的手机控制端会话绑定
+  airhelm pair [--server <url>] [--enroll-token <tok>]                    生成全量控制权(owner)配对二维码与短码
+  airhelm pair --share [--repos r1,r2] [--engines e1,e2] [--mode read-only|ask] [--ttl 2h]
+                                                                          生成受限分享(share)配对二维码与短码
+  airhelm pair list                                                       查看当前已绑定的控制端会话及权限
+  airhelm pair revoke [id]                                                解除全部或指定的控制端会话绑定
 
 选项:
   --server, --url <url>            指定并保存独立 agent-server 中继地址到设备凭据
   --enroll-token <token>           首次向开启准入限制的公共 Server 注册时使用的一次性准入码
+  --share, -share                  以受限分享身份配对（禁止删任务、远程升级、数据源插件、拉入群聊及服务器管理）
+  --repos <r1,r2>                  [配合 --share] 限定允许访问的项目/仓库，留空表示不限
+  --engines <e1,e2>                [配合 --share] 限定允许使用的引擎，留空表示不限
+  --mode <read-only|ask>           [配合 --share] 最高执行权限：read-only(默认只读) 或 ask(写入需确认)，禁止 auto
+  --ttl <duration>                 [配合 --share] 授权有效期（如 30m、4h、7d），留空表示长期有效
 `)
 }
 
-func handleAgentPair(args []string) error {
-	hostname, _ := os.Hostname()
-	serverOverride := ""
-	enrollTokenOverride := ""
-	rest := make([]string, 0, len(args))
+type pairCLIOptions struct {
+	ServerOverride      string
+	EnrollTokenOverride string
+	ShareMode           bool
+	ShareGrant          *proto.DeviceGrant
+	ShowHelp            bool
+	Rest                []string
+}
+
+func splitCommaList(raw string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, part := range strings.Split(raw, ",") {
+		clean := strings.TrimSpace(part)
+		if clean == "" || seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		out = append(out, clean)
+	}
+	return out
+}
+
+func parseFlexibleDuration(raw string) (time.Duration, error) {
+	clean := strings.TrimSpace(raw)
+	if clean == "" {
+		return 0, fmt.Errorf("时长不能为空")
+	}
+	if strings.HasSuffix(clean, "d") && !strings.ContainsAny(clean[:len(clean)-1], "hms") {
+		daysStr := strings.TrimSuffix(clean, "d")
+		days, err := strconv.ParseFloat(daysStr, 64)
+		if err != nil || days <= 0 {
+			return 0, fmt.Errorf("无效时长 %q（示例：30m、4h、7d）", raw)
+		}
+		return time.Duration(days * float64(24*time.Hour)), nil
+	}
+	d, err := time.ParseDuration(clean)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("无效时长 %q（示例：30m、4h、7d）", raw)
+	}
+	return d, nil
+}
+
+func parsePairArgs(args []string, now time.Time) (*pairCLIOptions, error) {
+	opts := &pairCLIOptions{
+		Rest: make([]string, 0, len(args)),
+	}
+	var (
+		reposRaw   string
+		enginesRaw string
+		modeRaw    string
+		ttlRaw     string
+		hasScope   bool
+	)
+
+	consumeVal := func(flag string, idx *int) (string, error) {
+		if *idx+1 >= len(args) {
+			return "", fmt.Errorf("%s 缺少参数值", flag)
+		}
+		*idx++
+		return strings.TrimSpace(args[*idx]), nil
+	}
 
 	for i := 0; i < len(args); i++ {
 		arg := strings.TrimSpace(args[i])
 		switch {
-		case arg == "--server" || arg == "--url":
-			if i+1 >= len(args) {
-				return fmt.Errorf("%s 缺少 URL 参数", arg)
+		case arg == "-h" || arg == "--help" || arg == "help":
+			opts.ShowHelp = true
+		case arg == "--server" || arg == "--url" || arg == "-server" || arg == "-url":
+			v, err := consumeVal(arg, &i)
+			if err != nil {
+				return nil, err
 			}
-			serverOverride = strings.TrimSpace(args[i+1])
-			i++
+			opts.ServerOverride = v
 		case strings.HasPrefix(arg, "--server="):
-			serverOverride = strings.TrimSpace(strings.TrimPrefix(arg, "--server="))
+			opts.ServerOverride = strings.TrimSpace(strings.TrimPrefix(arg, "--server="))
 		case strings.HasPrefix(arg, "--url="):
-			serverOverride = strings.TrimSpace(strings.TrimPrefix(arg, "--url="))
-		case arg == "--enroll-token":
-			if i+1 >= len(args) {
-				return fmt.Errorf("%s 缺少准入码参数", arg)
+			opts.ServerOverride = strings.TrimSpace(strings.TrimPrefix(arg, "--url="))
+		case arg == "--enroll-token" || arg == "-enroll-token":
+			v, err := consumeVal(arg, &i)
+			if err != nil {
+				return nil, err
 			}
-			enrollTokenOverride = strings.TrimSpace(args[i+1])
-			i++
+			opts.EnrollTokenOverride = v
 		case strings.HasPrefix(arg, "--enroll-token="):
-			enrollTokenOverride = strings.TrimSpace(strings.TrimPrefix(arg, "--enroll-token="))
+			opts.EnrollTokenOverride = strings.TrimSpace(strings.TrimPrefix(arg, "--enroll-token="))
+		case arg == "--share" || arg == "-share":
+			opts.ShareMode = true
+		case arg == "--repos" || arg == "-repos":
+			v, err := consumeVal(arg, &i)
+			if err != nil {
+				return nil, err
+			}
+			reposRaw = v
+			hasScope = true
+		case strings.HasPrefix(arg, "--repos="):
+			reposRaw = strings.TrimSpace(strings.TrimPrefix(arg, "--repos="))
+			hasScope = true
+		case strings.HasPrefix(arg, "-repos="):
+			reposRaw = strings.TrimSpace(strings.TrimPrefix(arg, "-repos="))
+			hasScope = true
+		case arg == "--engines" || arg == "-engines":
+			v, err := consumeVal(arg, &i)
+			if err != nil {
+				return nil, err
+			}
+			enginesRaw = v
+			hasScope = true
+		case strings.HasPrefix(arg, "--engines="):
+			enginesRaw = strings.TrimSpace(strings.TrimPrefix(arg, "--engines="))
+			hasScope = true
+		case strings.HasPrefix(arg, "-engines="):
+			enginesRaw = strings.TrimSpace(strings.TrimPrefix(arg, "-engines="))
+			hasScope = true
+		case arg == "--mode" || arg == "-mode":
+			v, err := consumeVal(arg, &i)
+			if err != nil {
+				return nil, err
+			}
+			modeRaw = v
+			hasScope = true
+		case strings.HasPrefix(arg, "--mode="):
+			modeRaw = strings.TrimSpace(strings.TrimPrefix(arg, "--mode="))
+			hasScope = true
+		case strings.HasPrefix(arg, "-mode="):
+			modeRaw = strings.TrimSpace(strings.TrimPrefix(arg, "-mode="))
+			hasScope = true
+		case arg == "--ttl" || arg == "-ttl":
+			v, err := consumeVal(arg, &i)
+			if err != nil {
+				return nil, err
+			}
+			ttlRaw = v
+			hasScope = true
+		case strings.HasPrefix(arg, "--ttl="):
+			ttlRaw = strings.TrimSpace(strings.TrimPrefix(arg, "--ttl="))
+			hasScope = true
+		case strings.HasPrefix(arg, "-ttl="):
+			ttlRaw = strings.TrimSpace(strings.TrimPrefix(arg, "-ttl="))
+			hasScope = true
 		default:
-			rest = append(rest, args[i])
+			opts.Rest = append(opts.Rest, args[i])
 		}
 	}
+
+	if hasScope && !opts.ShareMode {
+		return nil, fmt.Errorf("--repos / --engines / --mode / --ttl 需配合 --share 使用")
+	}
+	if opts.ShareMode {
+		ceiling := "read-only"
+		if modeRaw != "" {
+			switch strings.ToLower(strings.TrimSpace(modeRaw)) {
+			case "read-only":
+				ceiling = "read-only"
+			case "ask":
+				ceiling = "ask"
+			case "auto":
+				return nil, fmt.Errorf("受限分享模式禁止使用 --mode auto，仅支持 read-only 或 ask")
+			default:
+				return nil, fmt.Errorf("不支持的 --mode 值 %q，仅支持 read-only 或 ask", modeRaw)
+			}
+		}
+		var expiresAt int64
+		if ttlRaw != "" {
+			d, err := parseFlexibleDuration(ttlRaw)
+			if err != nil {
+				return nil, err
+			}
+			expiresAt = now.Add(d).Unix()
+		}
+		opts.ShareGrant = &proto.DeviceGrant{
+			Role:            "share",
+			AllowedRepos:    splitCommaList(reposRaw),
+			AllowedEngines:  splitCommaList(enginesRaw),
+			ApprovalCeiling: ceiling,
+			ExpiresAt:       expiresAt,
+		}
+	}
+	return opts, nil
+}
+
+func formatShareGrantSummary(g *proto.DeviceGrant) string {
+	if g == nil || g.Role != "share" {
+		return "owner (全量权限)"
+	}
+	repos := "不限项目"
+	if len(g.AllowedRepos) > 0 {
+		repos = strings.Join(g.AllowedRepos, ", ")
+	}
+	engines := "不限引擎"
+	if len(g.AllowedEngines) > 0 {
+		engines = strings.Join(g.AllowedEngines, ", ")
+	}
+	ceiling := g.ApprovalCeiling
+	if ceiling == "" {
+		ceiling = "read-only"
+	}
+	ttlText := "长期有效"
+	if g.ExpiresAt > 0 {
+		ttlText = "截止 " + time.Unix(g.ExpiresAt, 0).Format("2006-01-02 15:04")
+	}
+	return fmt.Sprintf("share | 审批上限: %s | 项目: %s | 引擎: %s | 有效期: %s", ceiling, repos, engines, ttlText)
+}
+
+func handleAgentPair(args []string) error {
+	hostname, _ := os.Hostname()
+	opts, err := parsePairArgs(args, time.Now())
+	if err != nil {
+		return err
+	}
+	if opts.ShowHelp && len(opts.Rest) == 0 {
+		printPairUsage()
+		return nil
+	}
+	serverOverride := opts.ServerOverride
+	enrollTokenOverride := opts.EnrollTokenOverride
+	rest := opts.Rest
 	if enrollTokenOverride != "" {
 		_ = os.Setenv("AIRHELM_ENROLL_TOKEN", enrollTokenOverride)
 	}
@@ -284,9 +478,6 @@ func handleAgentPair(args []string) error {
 
 	if len(rest) > 0 {
 		switch rest[0] {
-		case "-h", "--help", "help":
-			printPairUsage()
-			return nil
 		case "list", "ls":
 			return handlePairList(serverURL, dc)
 		case "revoke", "unbind":
@@ -302,7 +493,11 @@ func handleAgentPair(args []string) error {
 		serverURL+"/api/agent/pair/start",
 		dc.DeviceID,
 		dc.DeviceSecret,
-		proto.PairStartRequest{DeviceID: dc.DeviceID, Hostname: dc.Hostname},
+		proto.PairStartRequest{
+			DeviceID:   dc.DeviceID,
+			Hostname:   dc.Hostname,
+			ShareGrant: opts.ShareGrant,
+		},
 	)
 	if err != nil {
 		return fmt.Errorf("请求配对码失败: %w", err)
@@ -326,7 +521,12 @@ func handleAgentPair(args []string) error {
 	}
 	pairURL := fmt.Sprintf("%s/?pair=%s", displayURL, url.QueryEscape(startResp.Data.Code))
 	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-	fmt.Printf("📱 请用手机系统相机扫码绑定设备: %s (%s)\n", dc.Hostname, dc.DeviceID)
+	if opts.ShareGrant != nil {
+		fmt.Printf("🔐 即将生成【受限分享】配对码: %s (%s)\n", dc.Hostname, dc.DeviceID)
+		fmt.Printf("   %s\n", formatShareGrantSummary(opts.ShareGrant))
+	} else {
+		fmt.Printf("📱 请用手机系统相机扫码绑定设备: %s (%s)\n", dc.Hostname, dc.DeviceID)
+	}
 	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 	if qrStr := renderTerminalQR(pairURL); qrStr != "" {
 		fmt.Print(qrStr)
@@ -395,7 +595,8 @@ func handlePairList(serverURL string, dc *creds.DeviceCreds) error {
 		if label == "" {
 			label = "未命名手机浏览器"
 		}
-		fmt.Printf("  • %s  (%s)  最近活跃: %s\n", s.SessionID, label, time.Unix(s.LastActiveAt, 0).Format("2006-01-02 15:04:05"))
+		grantInfo := formatShareGrantSummary(s.Grants[dc.DeviceID])
+		fmt.Printf("  • %s  (%s)  [%s]  最近活跃: %s\n", s.SessionID, label, grantInfo, time.Unix(s.LastActiveAt, 0).Format("2006-01-02 15:04:05"))
 	}
 	return nil
 }

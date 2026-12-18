@@ -328,8 +328,9 @@
                 <div class="rc-form-grid">
                   <label class="rc-field">
                     <span>选择设备</span>
-                    <select v-model="bindForm.deviceId" @change="loadDeviceCapabilities">
-                      <option v-for="d in agentAuth.devices" :key="d.deviceId" :value="d.deviceId">
+                    <select v-model="bindForm.deviceId" :disabled="agentAuth.ownedDevices.length === 0" @change="loadDeviceCapabilities">
+                      <option v-if="agentAuth.ownedDevices.length === 0" value="">暂无可挂载的自有设备（受限分享设备不可接入群聊）</option>
+                      <option v-for="d in agentAuth.ownedDevices" :key="d.deviceId" :value="d.deviceId">
                         {{ d.name || d.hostname || d.deviceId }} {{ d.online ? '(在线)' : '(离线)' }}
                       </option>
                     </select>
@@ -863,8 +864,8 @@ async function loadDeviceCapabilities() {
 }
 
 function openManageDrawer() {
-  if (!bindForm.value.deviceId && agentAuth.devices.length > 0) {
-    bindForm.value.deviceId = agentAuth.selectedDeviceId || agentAuth.devices[0].deviceId
+  if (!agentAuth.ownedDevices.some(d => d.deviceId === bindForm.value.deviceId)) {
+    bindForm.value.deviceId = (agentAuth.isDeviceOwner(agentAuth.selectedDeviceId) ? agentAuth.selectedDeviceId : '') || agentAuth.ownedDevices[0]?.deviceId || ''
   }
   showManageDrawer.value = true
   void loadDeviceCapabilities()

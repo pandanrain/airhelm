@@ -528,6 +528,10 @@ func (s *Server) HandleRoomAgents(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, "只能挂载自己已配对的设备")
 			return
 		}
+		if !sess.IsDeviceOwner(deviceID) {
+			writeError(w, http.StatusForbidden, "受限分享设备禁止接入群聊协同")
+			return
+		}
 		mentionName := normalizeMentionName(req.MentionName)
 		if !validMentionNameRe.MatchString(mentionName) || strings.EqualFold(mentionName, "all") {
 			writeError(w, http.StatusBadRequest, "@名称仅支持 1-32 位字母、数字、汉字、下划线或短横线，且不能为 all")

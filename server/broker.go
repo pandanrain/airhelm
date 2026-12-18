@@ -106,6 +106,7 @@ type Broker struct {
 	lastHeartbeat        map[string]time.Time                    // deviceId -> last heartbeat
 	pendingActions       map[string][]*proto.ActionCommand       // deviceId -> pending actions
 	actionHistory        map[string]*proto.ActionCommand         // actionId -> action
+	actionWaiters        map[string]chan proto.ActionACK         // actionId -> completion waiter
 	agentRuntimes        map[string]proto.AgentRuntimeInfo
 	agentUpdates         map[string]agentUpdateRecord
 	agentUpdatesPath     string
@@ -175,6 +176,7 @@ func New(cfg Config) *Server {
 		lastHeartbeat:        make(map[string]time.Time),
 		pendingActions:       make(map[string][]*proto.ActionCommand),
 		actionHistory:        make(map[string]*proto.ActionCommand),
+		actionWaiters:        make(map[string]chan proto.ActionACK),
 		agentRuntimes:        make(map[string]proto.AgentRuntimeInfo),
 		agentUpdates:         make(map[string]agentUpdateRecord),
 		agentUpdatesPath:     filepath.Join(dataDir, "agent_updates.json"),
@@ -518,7 +520,7 @@ func (b *Broker) canSessionAccessAssetLocked(key string, sess *SessionRecord) bo
 		b.subscribersMu.RUnlock()
 		return true
 	}
-	if devID := b.assetDevices[key]; devID != "" && sess.OwnsDevice(devID) {
+	if devID := b.assetDevices[key]; devID != "" && sess.IsDeviceOwner(devID) {
 		b.subscribersMu.RUnlock()
 		return true
 	}
@@ -539,14 +541,17 @@ func (b *Broker) canSessionAccessAssetLocked(key string, sess *SessionRecord) bo
 		}
 	}
 	if targetTaskID != "" {
-		if devID := b.GetTaskDevice(targetTaskID); devID != "" && sess.OwnsDevice(devID) {
+		if devID := b.GetTaskDevice(targetTaskID); devID != "" && sess.IsDeviceOwner(devID) {
 			return true
 		}
 	}
 
 	for _, devID := range sess.DeviceIDs {
+		if !sess.OwnsDevice(devID) {
+			continue
+		}
 		for _, t := range b.clientTasks[devID] {
-			if t == nil {
+			if t != nil && (!sess.IsDeviceOwner(devID) && !sess.RepoAllowed(devID, t.RepoName)) {
 				continue
 			}
 			if targetTaskID != "" && t.ID == targetTaskID {
@@ -1168,8 +1173,14 @@ func (b *Broker) GetTaskByIDForSession(taskID string, sess *SessionRecord) *prot
 	defer b.mu.RUnlock()
 
 	for _, devID := range sess.DeviceIDs {
+		if !sess.OwnsDevice(devID) {
+			continue
+		}
 		for _, t := range b.clientTasks[devID] {
 			if t != nil && t.ID == taskID {
+				if !sess.RepoAllowed(devID, t.RepoName) {
+					return nil
+				}
 				taskCopy := *t
 				taskCopy.DeviceID = devID
 				taskCopy.ClientHostname = b.clientHostname[devID]

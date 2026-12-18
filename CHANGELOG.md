@@ -4,6 +4,20 @@ All notable changes to **Airhelm** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-18
+
+### Added
+- **Restricted Share Pairing (`airhelm pair --share` / `-share` & Web `Share`)**: Added scoped, revocable device sharing across CLI, server, and Web UI (`proto/protocol.go`, `server/pairing.go`, `server/handlers.go`, `cmd/airhelm/pair.go`, `web/src/components/tasks/DeviceManagerSheet.vue`, `web/src/components/common/AgentPairCard.vue`). Owners can restrict shared sessions by allowed repos (`AllowedRepos`), allowed engines (`AllowedEngines`), maximum approval ceiling (`read-only` default or `ask`, blocking `auto`), and optional custom expiration TTL (`--ttl` or custom duration input in UI).
+- **Dynamic Share Scope Management**: Added `POST|PATCH /api/agent/pair/grant` (`HandlePairGrant`) and the `Scope` editor in `DeviceManagerSheet` (`Authorized Browsers`) so device owners can inspect, update repo/engine/ceiling bounds and expiration live, or revoke shared sessions while invalidating caches and SSE streams.
+- **Empty Workspace Project Initialization**: Added `POST /api/agent/projects/init` (`HandleInitProject`) with synchronous `actionWaiters` ACK handling (`server/broker.go`, `server/handlers.go`), safe local `InitWorkspaceProject` creating an initialized Git repository with `main` branch commit inside `workspace_root` (`local/config/config.go`, `local/brokerclient/client.go`), and the `+` modal entry on the `Projects` header (`web/src/views/TasksView.vue`, `web/src/composables/useAgentTasksPage.ts`).
+
+### Changed
+- **Navigation, Rooms & Access UI Cleanup**: Compacted `TasksView` and `RoomsView` top-left navigation triggers into minimal borderless icons aligned with right-side controls, converted `RoomsView` create/join forms into modal dialogs, clarified `Devices & Access` header actions (`Server Invite`, `Sync`, `+ Bind Code`), and constrained `TasksView` / `DetailView` / `RoomChatView` controls when operating on a shared device (`web/src/stores/agentAuth.ts`, `web/src/views/TasksView.vue`, `web/src/views/RoomsView.vue`, `web/src/views/DetailView.vue`, `web/src/views/RoomChatView.vue`).
+
+### Fixed
+- **Hardcoded Share Security Boundaries**: Prevented shared sessions from inheriting admin rights (`IsAdminSession` checks `IsDeviceOwner`), deleting tasks or task assets (`HandleDeleteTask`, `HandleDeleteTaskAssets`), remote updating/renaming devices, inspecting/refreshing host doctor reports (`HandleGetDoctor`, `HandlePostDoctorRefresh`), accessing external source plugins (`server/sources.go`), joining rooms with shared devices (`server/rooms.go`), syncing sessions (`HandlePairSyncStart`), switching to unauthorized repos via `mount_repo`, revoking peer sessions (`HandlePairRevoke`), or continuing to receive expired/unauthorized SSE events (`HandleTaskSSE`, `HandleHomeSSE`).
+- **Existing Browser Share Binding Preservation**: Fixed `ConfirmPair` when an already-authenticated owner browser scans a new device's `--share` code (`wasOwner` snapshot check before appending device IDs), ensuring newly joined shared devices retain `role: "share"` while existing owned devices never downgrade (`server/pairing.go`, `server/pair_share_test.go`).
+
 ## [1.2.2] - 2026-12-17
 
 ### Added

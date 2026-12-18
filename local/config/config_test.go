@@ -292,3 +292,60 @@ func TestLoadConfigRespectsExplicitServerURLAndAirhelmDir(t *testing.T) {
 		t.Fatalf("ServerURL = %q, want empty when config.yaml omits server_url", cfgEmpty.RemoteControl.ServerURL)
 	}
 }
+
+func TestInitWorkspaceProject(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("AIRHELM_DIR", "")
+
+	wsRoot := filepath.Join(tmpHome, "workspace")
+	cfg := DefaultConfig()
+	cfg.WorkspaceRoot = wsRoot
+	cfg.Repos = map[string]RepoConfig{}
+
+	// Reject traversal / invalid names.
+	for _, bad := range []string{"", ".", "..", "../evil", "foo/bar", "a\\b"} {
+		if _, err := cfg.InitWorkspaceProject(bad); err == nil {
+			t.Fatalf("expected error for invalid name %q", bad)
+		}
+	}
+
+	rc, err := cfg.InitWorkspaceProject("brand-new-app")
+	if err != nil {
+		t.Fatalf("InitWorkspaceProject failed: %v", err)
+	}
+	wantDir := filepath.Join(wsRoot, "brand-new-app")
+	if rc.Path != wantDir || rc.BaseBranch != "main" {
+		t.Fatalf("unexpected repo config: %+v", rc)
+	}
+	if _, err := os.Stat(filepath.Join(wantDir, ".git")); err != nil {
+		t.Fatalf("expected initialized .git directory: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wantDir, "README.md")); err != nil {
+		t.Fatalf("expected README.md in initialized repo: %v", err)
+	}
+
+	// Verify duplicate / existing directory fails safely.
+	if _, err := cfg.InitWorkspaceProject("brand-new-app"); err == nil {
+		t.Fatalf("expected duplicate InitWorkspaceProject to fail")
+	}
+
+	// Verify persisted config reloads with the new repo and DiscoverAllRepos includes it.
+	reloaded, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if reloaded.Repos["brand-new-app"].Path != wantDir {
+		t.Fatalf("reloaded config missing new repo: %+v", reloaded.Repos)
+	}
+	found := false
+	for _, r := range reloaded.DiscoverAllRepos(true) {
+		if r == "brand-new-app" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("DiscoverAllRepos did not return newly initialized project")
+	}
+}

@@ -9,6 +9,7 @@ import {
   renameAgentDevice,
   revokeAgentPair,
   setStoredAgentSessionToken,
+  type DeviceGrant,
   type PairConfirmResponse,
   type PairedDeviceInfo,
   type PairInfoResponse
@@ -102,6 +103,32 @@ export const useAgentAuthStore = defineStore('agentAuth', () => {
   }
 
   const onlineDevices = computed(() => devices.value.filter(d => d.online))
+
+  function deviceGrant(deviceId?: string): DeviceGrant | null {
+    const id = deviceId || selectedDeviceId.value
+    if (!id) return null
+    return devices.value.find(d => d.deviceId === id)?.grant || null
+  }
+
+  function isDeviceOwner(deviceId?: string): boolean {
+    if (!deviceId) {
+      return devices.value.length === 0 || devices.value.some(d => d.grant?.role !== 'share')
+    }
+    const dev = devices.value.find(d => d.deviceId === deviceId)
+    if (!dev) {
+      return devices.value.length === 0 || devices.value.every(d => !d.deviceId)
+    }
+    return dev.grant?.role !== 'share'
+  }
+
+  function deviceApprovalCeiling(deviceId?: string): 'auto' | 'ask' | 'read-only' {
+    const g = deviceGrant(deviceId)
+    if (!g || g.role !== 'share') return 'auto'
+    return g.approvalCeiling === 'ask' ? 'ask' : 'read-only'
+  }
+
+  const ownedDevices = computed(() => devices.value.filter(d => d.grant?.role !== 'share'))
+  const hasOwnedDevice = computed(() => ownedDevices.value.length > 0)
 
   async function ensureSession(force = false): Promise<boolean> {
     if (initialized.value && !force) {
@@ -211,6 +238,11 @@ export const useAgentAuthStore = defineStore('agentAuth', () => {
     hasSessionHint,
     devices,
     onlineDevices,
+    ownedDevices,
+    hasOwnedDevice,
+    deviceGrant,
+    isDeviceOwner,
+    deviceApprovalCeiling,
     selectedDeviceId,
     selectedDevice,
     selectDevice,

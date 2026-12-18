@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDoDeviceRequestDoesNotLeakRelaySessionToUntrustedServer(t *testing.T) {
@@ -67,5 +68,70 @@ func TestRenderTerminalQRAdaptiveContrast(t *testing.T) {
 	}
 	if !strings.Contains(plain, "▀") && !strings.Contains(plain, "▄") && !strings.Contains(plain, "█") {
 		t.Fatalf("expected half-block QR glyphs in plain output")
+	}
+}
+
+func TestParsePairArgsShareMode(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+
+	plainOpts, err := parsePairArgs(nil, now)
+	if err != nil {
+		t.Fatalf("plain parsePairArgs failed: %v", err)
+	}
+	if plainOpts.ShareMode || plainOpts.ShareGrant != nil {
+		t.Fatalf("expected nil ShareGrant for normal pair, got %+v", plainOpts)
+	}
+
+	shortShare, err := parsePairArgs([]string{"-share"}, now)
+	if err != nil {
+		t.Fatalf("-share parsePairArgs failed: %v", err)
+	}
+	if shortShare.ShareGrant == nil || shortShare.ShareGrant.Role != "share" || shortShare.ShareGrant.ApprovalCeiling != "read-only" {
+		t.Fatalf("unexpected default -share grant: %+v", shortShare.ShareGrant)
+	}
+
+	scoped, err := parsePairArgs([]string{
+		"--share",
+		"--repos", "gochat, airhelm , gochat",
+		"--engines=codex,deepseek",
+		"--mode", "ask",
+		"--ttl", "2h",
+	}, now)
+	if err != nil {
+		t.Fatalf("scoped --share parsePairArgs failed: %v", err)
+	}
+	g := scoped.ShareGrant
+	if g == nil || g.Role != "share" || g.ApprovalCeiling != "ask" {
+		t.Fatalf("unexpected grant header: %+v", g)
+	}
+	if len(g.AllowedRepos) != 2 || g.AllowedRepos[0] != "gochat" || g.AllowedRepos[1] != "airhelm" {
+		t.Fatalf("unexpected AllowedRepos: %+v", g.AllowedRepos)
+	}
+	if len(g.AllowedEngines) != 2 || g.AllowedEngines[0] != "codex" || g.AllowedEngines[1] != "deepseek" {
+		t.Fatalf("unexpected AllowedEngines: %+v", g.AllowedEngines)
+	}
+	if wantExp := now.Add(2 * time.Hour).Unix(); g.ExpiresAt != wantExp {
+		t.Fatalf("ExpiresAt=%d want=%d", g.ExpiresAt, wantExp)
+	}
+
+	dayTTL, err := parsePairArgs([]string{"--share", "--ttl=7d"}, now)
+	if err != nil {
+		t.Fatalf("--ttl=7d failed: %v", err)
+	}
+	if wantExp := now.Add(7 * 24 * time.Hour).Unix(); dayTTL.ShareGrant.ExpiresAt != wantExp {
+		t.Fatalf("7d ExpiresAt=%d want=%d", dayTTL.ShareGrant.ExpiresAt, wantExp)
+	}
+
+	invalidCases := [][]string{
+		{"--share", "--mode", "auto"},
+		{"--share", "--mode", "invalid"},
+		{"--repos", "gochat"},
+		{"--share", "--ttl", "0s"},
+		{"--share", "--repos"},
+	}
+	for _, tc := range invalidCases {
+		if _, err := parsePairArgs(tc, now); err == nil {
+			t.Fatalf("expected error for args %v, got nil", tc)
+		}
 	}
 }

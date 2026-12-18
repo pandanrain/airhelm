@@ -14,23 +14,47 @@ import (
 	"github.com/pandanrain/airhelm/scripts"
 )
 
+func (s *Server) authorizeSourceAccess(w http.ResponseWriter, sess *SessionRecord, requestedDeviceID string) (string, bool, bool) {
+	reqDev := strings.TrimSpace(requestedDeviceID)
+	if reqDev != "" {
+		if !sess.OwnsDevice(reqDev) {
+			writeError(w, http.StatusForbidden, "无权访问该设备的数据源插件")
+			return "", false, false
+		}
+		if !sess.IsDeviceOwner(reqDev) {
+			writeError(w, http.StatusForbidden, "受限分享会话禁止访问外部数据源插件")
+			return "", false, false
+		}
+	} else if !sess.HasAnyOwnedDevice() {
+		writeError(w, http.StatusForbidden, "受限分享会话禁止访问外部数据源插件")
+		return "", false, false
+	}
+	targetDevice, online := s.resolveSourceTargetDevice(sess, reqDev)
+	return targetDevice, online, true
+}
+
 func (s *Server) resolveSourceTargetDevice(sess *SessionRecord, requestedDeviceID string) (string, bool) {
 	reqDev := strings.TrimSpace(requestedDeviceID)
 	b := s.broker
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
-	if reqDev != "" && sess.OwnsDevice(reqDev) {
+	if reqDev != "" && sess.IsDeviceOwner(reqDev) {
 		online, _, _ := b.deviceStatusLocked(reqDev)
 		return reqDev, online
 	}
 	for _, devID := range sess.DeviceIDs {
+		if !sess.IsDeviceOwner(devID) {
+			continue
+		}
 		if online, _, _ := b.deviceStatusLocked(devID); online {
 			return devID, true
 		}
 	}
-	if len(sess.DeviceIDs) > 0 {
-		return sess.DeviceIDs[0], false
+	for _, devID := range sess.DeviceIDs {
+		if sess.IsDeviceOwner(devID) {
+			return devID, false
+		}
 	}
 	return "", false
 }
@@ -45,7 +69,10 @@ func (s *Server) HandleGetSourcePlugins(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	targetDevice, online := s.resolveSourceTargetDevice(sess, r.URL.Query().Get("deviceId"))
+	targetDevice, online, allowed := s.authorizeSourceAccess(w, sess, r.URL.Query().Get("deviceId"))
+	if !allowed {
+		return
+	}
 	b := s.broker
 	b.mu.RLock()
 	var plugins []proto.SourcePluginDescriptor
@@ -136,7 +163,10 @@ func (s *Server) HandleGetSourceItems(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	targetDevice, online := s.resolveSourceTargetDevice(sess, r.URL.Query().Get("deviceId"))
+	targetDevice, online, allowed := s.authorizeSourceAccess(w, sess, r.URL.Query().Get("deviceId"))
+	if !allowed {
+		return
+	}
 	if targetDevice == "" {
 		writeSuccess(w, map[string]any{"pluginId": pluginID, "items": []proto.SourceItem{}, "online": false})
 		return
@@ -217,7 +247,10 @@ func (s *Server) HandleGetSourceDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	targetDevice, online := s.resolveSourceTargetDevice(sess, r.URL.Query().Get("deviceId"))
+	targetDevice, online, allowed := s.authorizeSourceAccess(w, sess, r.URL.Query().Get("deviceId"))
+	if !allowed {
+		return
+	}
 	if targetDevice == "" || !online {
 		writeError(w, http.StatusServiceUnavailable, "target device is offline")
 		return
@@ -265,7 +298,10 @@ func (s *Server) HandleGetSourceUI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	targetDevice, online := s.resolveSourceTargetDevice(sess, r.URL.Query().Get("deviceId"))
+	targetDevice, online, allowed := s.authorizeSourceAccess(w, sess, r.URL.Query().Get("deviceId"))
+	if !allowed {
+		return
+	}
 	if targetDevice == "" || !online {
 		writeError(w, http.StatusServiceUnavailable, "target device is offline")
 		return
@@ -409,6 +445,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/agent/pair/status", s.HandlePairStatus)
 	mux.HandleFunc("/api/agent/pair/list", s.HandlePairList)
 	mux.HandleFunc("/api/agent/pair/revoke", s.HandlePairRevoke)
+	mux.HandleFunc("/api/agent/pair/grant", s.HandlePairGrant)
 	mux.HandleFunc("/api/agent/pair/rename", s.HandlePairRename)
 	mux.HandleFunc("/api/agent/devices/update", s.HandleAgentUpdate)
 
@@ -424,6 +461,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/agent/tasks/action", s.HandlePostTaskAction)
 	mux.HandleFunc("/api/agent/tasks/delete", s.HandleDeleteTask)
 	mux.HandleFunc("/api/agent/projects", s.HandleProjects)
+	mux.HandleFunc("/api/agent/projects/init", s.HandleInitProject)
 	mux.HandleFunc("/api/agent/engines", s.HandleGetEngines)
 	mux.HandleFunc("/api/agent/sources/plugins", s.HandleGetSourcePlugins)
 	mux.HandleFunc("/api/agent/sources/items", s.HandleGetSourceItems)

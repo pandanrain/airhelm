@@ -1,7 +1,7 @@
 <template>
   <div class="agent-pair-card" :class="{ 'is-modal': modalMode }">
     <div v-if="modalMode" class="pair-modal-head">
-      <span class="pair-modal-title">Pair New Device</span>
+      <span class="pair-modal-title">Pair or Join Shared Device</span>
       <button type="button" class="btn-pair-close" aria-label="Close" @click="handleClose">✕</button>
     </div>
 
@@ -53,7 +53,7 @@
 
       <div v-else-if="agentAuth.pairPreview" class="pair-confirm-box">
         <div class="confirm-device-row">
-          <div class="confirm-device-icon">{{ agentAuth.pairPreview.kind === 'sync' ? '🔄' : '💻' }}</div>
+          <div class="confirm-device-icon">{{ agentAuth.pairPreview.kind === 'sync' ? '🔄' : agentAuth.pairPreview.shareGrant?.role === 'share' ? '🔐' : '💻' }}</div>
           <div class="confirm-device-meta">
             <div class="confirm-device-name">
               {{ agentAuth.pairPreview.kind === 'sync'
@@ -64,6 +64,20 @@
               {{ agentAuth.pairPreview.deviceNames.join(' · ') }}
             </div>
             <div v-else class="confirm-device-code font-mono">{{ agentAuth.pairPreview.shortCode }}</div>
+          </div>
+        </div>
+
+        <div v-if="agentAuth.pairPreview.shareGrant?.role === 'share'" class="pair-share-grant-box">
+          <div class="pair-share-grant-head">
+            <span class="pair-share-badge">受限分享 · Share</span>
+            <span class="pair-share-ceiling font-mono">{{ agentAuth.pairPreview.shareGrant.approvalCeiling === 'ask' ? '审批 ask' : '只读 read-only' }}</span>
+          </div>
+          <div class="pair-share-grant-meta">
+            <span>项目: {{ agentAuth.pairPreview.shareGrant.allowedRepos?.length ? agentAuth.pairPreview.shareGrant.allowedRepos.join(', ') : '不限' }}</span>
+            <span>引擎: {{ agentAuth.pairPreview.shareGrant.allowedEngines?.length ? agentAuth.pairPreview.shareGrant.allowedEngines.join(', ') : '不限' }}</span>
+            <span v-if="agentAuth.pairPreview.shareGrant.expiresAt">
+              截止: {{ new Date(agentAuth.pairPreview.shareGrant.expiresAt * 1000).toLocaleString() }}
+            </span>
           </div>
         </div>
 
@@ -855,5 +869,45 @@ onUnmounted(() => {
   height: 0;
   opacity: 0;
   pointer-events: none;
+}
+
+.pair-share-grant-box {
+  background: var(--agent-canvas, #f9fafb);
+  border: 1px solid var(--agent-border, #e5e7eb);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 6px;
+}
+
+.pair-share-grant-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pair-share-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.pair-share-ceiling {
+  font-size: 11px;
+  color: var(--agent-text-muted, #6b7280);
+}
+
+.pair-share-grant-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--agent-text-muted, #6b7280);
 }
 </style>

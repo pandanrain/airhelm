@@ -126,7 +126,7 @@
             </button>
 
             <!-- Delete -->
-            <button type="button" class="codex-menu-row is-danger" @click.stop="triggerAction('promptDelete')">
+            <button v-if="canDelete !== false" type="button" class="codex-menu-row is-danger" @click.stop="triggerAction('promptDelete')">
               <span class="row-label danger-text">{{ task?.isExternalMirror ? 'Remove from Console' : 'Delete' }}</span>
               <svg class="row-svg danger-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <polyline points="3 6 5 6 21 6"/>
@@ -155,6 +155,7 @@ const props = defineProps<{
   showActionMenu?: boolean
   hasRunningChild?: boolean
   isBusy?: boolean
+  canDelete?: boolean
 }>()
 
 const emit = defineEmits<{

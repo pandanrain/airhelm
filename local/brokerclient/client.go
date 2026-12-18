@@ -1386,6 +1386,17 @@ func (c *BrokerClient) executeActionAsync(act *model.ActionCommand) {
 		return
 	}
 
+	if act.Action == "init_project" {
+		projName, _ := act.Payload["name"].(string)
+		if _, err := c.cfg.InitWorkspaceProject(projName); err != nil {
+			c.recordACK(act.ID, "", act.Action, "FAILED", err.Error())
+		} else {
+			c.recordACK(act.ID, "", act.Action, "ACKED", "")
+			c.TriggerFastSync()
+		}
+		return
+	}
+
 	if act.Action == "refresh_source" || act.Action == "fetch_source_detail" || act.Action == "fetch_source_ui" {
 		reqID, _ := act.Payload["requestId"].(string)
 		pluginID, _ := act.Payload["pluginId"].(string)

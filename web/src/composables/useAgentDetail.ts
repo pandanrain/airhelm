@@ -2674,10 +2674,18 @@ const isStatusEffectivelyRunning = computed(() => Boolean(
   (task.value?.actionPending && ['prompt', 'correct', 'chat', 'resume', 'approve_gate', 'approve_readonly'].includes(task.value.actionPending))
 ))
 const pendingApproval = computed(() => task.value?.pendingApproval || null)
+const detailTargetDeviceId = computed(() => detailDeviceId.value || task.value?.deviceId || agentAuth.selectedDeviceId || '')
+const detailApprovalCeiling = computed<'auto' | 'ask' | 'read-only'>(() =>
+  agentAuth.deviceApprovalCeiling(detailTargetDeviceId.value)
+)
+const isDetailDeviceOwner = computed(() => agentAuth.isDeviceOwner(detailTargetDeviceId.value))
+
 const effectiveApprovalMode = computed<'auto' | 'ask' | 'read-only'>(() => {
   const m = (task.value?.approvalMode || '').toLowerCase()
-  if (m === 'ask' || m === 'read-only') return m
-  return 'auto'
+  const raw: 'auto' | 'ask' | 'read-only' = (m === 'ask' || m === 'read-only') ? m : 'auto'
+  if (detailApprovalCeiling.value === 'read-only') return 'read-only'
+  if (detailApprovalCeiling.value === 'ask' && raw === 'auto') return 'ask'
+  return raw
 })
 const approvalModeLabel = computed(() => {
   if (effectiveApprovalMode.value === 'ask') return 'Ask'
@@ -2736,7 +2744,11 @@ async function rejectGate() {
 
 async function cycleApprovalMode() {
   if (!task.value || actionSubmitting.value) return
-  const order: Array<'auto' | 'ask' | 'read-only'> = ['auto', 'ask', 'read-only']
+  if (detailApprovalCeiling.value === 'read-only') {
+    toast.info('当前分享会话为只读权限，不可切换写入模式')
+    return
+  }
+  const order: Array<'auto' | 'ask' | 'read-only'> = detailApprovalCeiling.value === 'ask' ? ['ask', 'read-only'] : ['auto', 'ask', 'read-only']
   const next = order[(order.indexOf(effectiveApprovalMode.value) + 1) % order.length]
   actionSubmitting.value = true
   try {
@@ -2814,6 +2826,8 @@ async function doMountRepo(repoName: string) {
     isStatusEffectivelyRunning,
     pendingApproval,
     effectiveApprovalMode,
+    detailApprovalCeiling,
+    isDetailDeviceOwner,
     approvalModeLabel,
     approveGate,
     approveReadOnly,

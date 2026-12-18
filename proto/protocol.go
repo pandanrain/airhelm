@@ -2,7 +2,7 @@ package proto
 
 import "time"
 
-const Version = "1.2.2"
+const Version = "1.3.0"
 
 // RepoSummary 描述仓库名称、本地物理路径与线上正式主干分支
 type RepoSummary struct {
@@ -117,29 +117,42 @@ type AgentUpdateOrder struct {
 	ExpiresAt time.Time `json:"expiresAt"`
 }
 
+// DeviceGrant 描述某个会话对某台设备的授权范围（owner 为全量权限，share 为受限分享）
+type DeviceGrant struct {
+	Role            string   `json:"role"`                      // "owner" | "share"
+	AllowedRepos    []string `json:"allowedRepos,omitempty"`    // 允许访问的仓库/项目名；空表示不限
+	AllowedEngines  []string `json:"allowedEngines,omitempty"`  // 允许使用的引擎；空表示不限
+	ApprovalCeiling string   `json:"approvalCeiling,omitempty"` // "read-only" | "ask"（share 默认 read-only，不允许 auto）
+	ExpiresAt       int64    `json:"expiresAt,omitempty"`       // 可选：过期时间戳（秒，0 表示不过期）
+}
+
 // PairStartRequest 由本地 airhelm 发起，申请一次性扫码配对码
 type PairStartRequest struct {
-	DeviceID string `json:"deviceId"`
-	Hostname string `json:"hostname"`
+	DeviceID   string       `json:"deviceId"`
+	Hostname   string       `json:"hostname"`
+	ShareGrant *DeviceGrant `json:"shareGrant,omitempty"`
 }
 
 type PairStartResponse struct {
 	Code       string `json:"code"`
 	ShortCode  string `json:"shortCode"`
+	PairURL    string `json:"pairUrl,omitempty"`
+	QRDataURL  string `json:"qrDataUrl,omitempty"`
 	ExpiresAt  int64  `json:"expiresAt"`
 	ExpiresSec int    `json:"expiresSec"`
 }
 
 type PairInfoResponse struct {
-	Kind        string   `json:"kind,omitempty"`
-	Code        string   `json:"code"`
-	ShortCode   string   `json:"shortCode"`
-	DeviceID    string   `json:"deviceId"`
-	Hostname    string   `json:"hostname"`
-	DeviceCount int      `json:"deviceCount,omitempty"`
-	DeviceNames []string `json:"deviceNames,omitempty"`
-	ExpiresAt   int64    `json:"expiresAt"`
-	Confirmed   bool     `json:"confirmed"`
+	Kind        string       `json:"kind,omitempty"`
+	Code        string       `json:"code"`
+	ShortCode   string       `json:"shortCode"`
+	DeviceID    string       `json:"deviceId"`
+	Hostname    string       `json:"hostname"`
+	DeviceCount int          `json:"deviceCount,omitempty"`
+	DeviceNames []string     `json:"deviceNames,omitempty"`
+	ShareGrant  *DeviceGrant `json:"shareGrant,omitempty"`
+	ExpiresAt   int64        `json:"expiresAt"`
+	Confirmed   bool         `json:"confirmed"`
 }
 
 type PairSyncStartResponse struct {
@@ -159,14 +172,15 @@ type PairConfirmRequest struct {
 }
 
 type PairedDeviceInfo struct {
-	DeviceID        string `json:"deviceId"`
-	Hostname        string `json:"hostname"`
-	Name            string `json:"name,omitempty"`
-	Online          bool   `json:"online"`
-	LastSeen        int64  `json:"lastSeen,omitempty"`
-	Revision        string `json:"revision,omitempty"`
-	UpdateAvailable bool   `json:"updateAvailable,omitempty"`
-	UpdateStatus    string `json:"updateStatus,omitempty"`
+	DeviceID        string       `json:"deviceId"`
+	Hostname        string       `json:"hostname"`
+	Name            string       `json:"name,omitempty"`
+	Online          bool         `json:"online"`
+	LastSeen        int64        `json:"lastSeen,omitempty"`
+	Revision        string       `json:"revision,omitempty"`
+	UpdateAvailable bool         `json:"updateAvailable,omitempty"`
+	UpdateStatus    string       `json:"updateStatus,omitempty"`
+	Grant           *DeviceGrant `json:"grant,omitempty"`
 }
 
 type PairConfirmResponse struct {
@@ -187,9 +201,10 @@ type PairedSessionSummary struct {
 	SessionID    string   `json:"sessionId"`
 	Label        string   `json:"label,omitempty"`
 	CreatedAt    int64    `json:"createdAt"`
-	LastActiveAt int64    `json:"lastActiveAt"`
-	Current      bool     `json:"current,omitempty"`
-	DeviceIDs    []string `json:"deviceIds,omitempty"`
+	LastActiveAt int64                   `json:"lastActiveAt"`
+	Current      bool                    `json:"current,omitempty"`
+	DeviceIDs    []string                `json:"deviceIds,omitempty"`
+	Grants       map[string]*DeviceGrant `json:"grants,omitempty"`
 }
 
 type SessionStatusResponse struct {
@@ -235,4 +250,13 @@ type RevokePairRequest struct {
 	DeviceID  string `json:"deviceId,omitempty"`
 	SessionID string `json:"sessionId,omitempty"`
 	All       bool   `json:"all,omitempty"`
+}
+
+type UpdatePairGrantRequest struct {
+	SessionID       string   `json:"sessionId"`
+	DeviceID        string   `json:"deviceId"`
+	AllowedRepos    []string `json:"allowedRepos,omitempty"`
+	AllowedEngines  []string `json:"allowedEngines,omitempty"`
+	ApprovalCeiling string   `json:"approvalCeiling,omitempty"`
+	ExpiresAt       *int64   `json:"expiresAt,omitempty"`
 }

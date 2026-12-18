@@ -271,6 +271,10 @@ func (s *Server) HandleAgentUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "设备未绑定")
 		return
 	}
+	if !sess.IsDeviceOwner(deviceID) {
+		writeError(w, http.StatusForbidden, "受限分享会话禁止远程升级或重启设备")
+		return
+	}
 	b := s.broker
 	snapshot := func() (proto.AgentRuntimeInfo, agentUpdateStatus) {
 		runtime := b.agentRuntimes[deviceID]
