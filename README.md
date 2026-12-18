@@ -8,7 +8,7 @@ Steer **Claude Code**, **OpenAI Codex**, **Antigravity**, **DeepSeek**, and **Co
 
 [![CI](https://github.com/pandanrain/airhelm/actions/workflows/ci.yml/badge.svg)](https://github.com/pandanrain/airhelm/actions/workflows/ci.yml)
 [![Release](https://github.com/pandanrain/airhelm/actions/workflows/release.yml/badge.svg)](https://github.com/pandanrain/airhelm/actions/workflows/release.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPLv3-blue.svg)](LICENSE)
 
 **English** | [简体中文](README.zh-CN.md)
 
@@ -359,4 +359,4 @@ make test       # Build web/dist + run frontend Vitest + full Go test suite (go 
 - [Security Policy](SECURITY.md)
 - [Changelog](CHANGELOG.md)
 - [Code of Conduct](CODE_OF_CONDUCT.md)
-- [MIT License](LICENSE)
+- [GNU AGPLv3 License](LICENSE)

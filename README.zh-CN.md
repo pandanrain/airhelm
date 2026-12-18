@@ -8,7 +8,7 @@
 
 [![CI](https://github.com/pandanrain/airhelm/actions/workflows/ci.yml/badge.svg)](https://github.com/pandanrain/airhelm/actions/workflows/ci.yml)
 [![Release](https://github.com/pandanrain/airhelm/actions/workflows/release.yml/badge.svg)](https://github.com/pandanrain/airhelm/actions/workflows/release.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPLv3-blue.svg)](LICENSE)
 
 [English](README.md) | **简体中文**
 
@@ -348,4 +348,4 @@ make test       # 构建前端并运行前端 Vitest 与全量 Go 测试 (go tes
 - [安全策略 (Security Policy)](SECURITY.md)
 - [更新日志 (Changelog)](CHANGELOG.md)
 - [行为准则 (Code of Conduct)](CODE_OF_CONDUCT.md)
-- [MIT 许可证](LICENSE)
+- [GNU AGPLv3 许可证](LICENSE)

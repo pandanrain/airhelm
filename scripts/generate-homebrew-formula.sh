@@ -29,7 +29,7 @@ class Airhelm < Formula
   desc "Self-hosted mobile & Web PWA control plane for local coding agents"
   homepage "https://github.com/${REPO}"
   version "${VERSION}"
-  license "MIT"
+  license "AGPL-3.0-or-later"
 
   on_macos do
     if Hardware::CPU.arm?
