@@ -2,7 +2,7 @@ package proto
 
 import "time"
 
-const Version = "1.3.2"
+const Version = "1.4.0"
 
 // RepoSummary 描述仓库名称、本地物理路径与线上正式主干分支
 type RepoSummary struct {
@@ -211,6 +211,7 @@ type SessionStatusResponse struct {
 	Authenticated bool               `json:"authenticated"`
 	SessionID     string             `json:"sessionId,omitempty"`
 	IsAdmin       bool               `json:"isAdmin,omitempty"`
+	EnrollMode    string             `json:"enrollMode,omitempty"`
 	Devices       []PairedDeviceInfo `json:"devices"`
 }
 

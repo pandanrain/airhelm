@@ -5,8 +5,11 @@ import { getAgentTasks, getAgentTaskDetail, postAgentTaskAction, deleteAgentTask
 import { useAgentAuthStore } from '@agent/stores/agentAuth'
 import { syncSessionPrefsPatch } from '@agent/utils/sessionPrefs'
 import { isTerminalTaskStatus, notifyTaskFinished, syncWebPushSubscriptionIfEnabled } from '@agent/utils/notifications'
-import { agentDeviceStorageKey, patchTaskSummaryInCache, removeTaskFromCache } from '@agent/utils/tasksCache'
+import { removeTaskFromCache } from '@agent/utils/tasksCache'
 import { markTaskAsRead } from '@agent/composables/useAgentTasksPage'
+import { useDetailCache, loadDetailDraft, saveDetailDraft, clearDetailDraft } from '@agent/composables/detail/useDetailCache'
+import { useDetailApproval } from '@agent/composables/detail/useDetailApproval'
+import { useDetailDiffActions } from '@agent/composables/detail/useDetailDiffActions'
 import {
   createDefaultEngineOptions,
   formatCompactModelLabel,
@@ -62,143 +65,18 @@ const routeDeviceId = computed(() => typeof route.query.deviceId === 'string' ? 
 const fetchRetryCount = ref(0)
 let fetchRetryTimer: any = null
 
-function getCacheSessionId(): string {
-  return agentAuth.sessionId || agentAuth.cachedSessionId || getStoredAgentSessionToken().split('.')[0] || ''
-}
-
-function getTasksCacheKey(deviceId: string): string {
-  return agentDeviceStorageKey('airhelm_tasks_cache', getCacheSessionId(), deviceId)
-}
-
-function getDetailCacheKey(id: string, deviceId: string): string {
-  return agentDeviceStorageKey(`airhelm_detail_cache_${id}`, getCacheSessionId(), deviceId)
-}
-
-let detailCacheTimer: any = null
-let pendingDetailCacheTask: AgentTask | null = null
-
-function syncDetailToTasksCache(targetTask: AgentTask | null | undefined, emitEvent = true) {
-  if (!targetTask?.id) return
-  const deviceId = routeDeviceId.value || targetTask.deviceId || detailDeviceId.value
-  patchTaskSummaryInCache(getCacheSessionId(), deviceId, targetTask, emitEvent)
-}
-
-function writeDetailCacheNow(targetTask: AgentTask) {
-  const deviceId = routeDeviceId.value || targetTask.deviceId
-  if (!targetTask.id || !deviceId || !getCacheSessionId()) return
-  try {
-    const snapshot: any = {
-      id: targetTask.id,
-      deviceId,
-      title: targetTask.title,
-      repoName: targetTask.repoName,
-      engine: targetTask.engine,
-      isExternalMirror: targetTask.isExternalMirror,
-      nativeControl: targetTask.nativeControl,
-      nativeCapabilities: targetTask.nativeCapabilities,
-      nativeControlReason: targetTask.nativeControlReason,
-      nativeActiveTurnId: targetTask.nativeActiveTurnId,
-      nativeHistoryReady: targetTask.nativeHistoryReady,
-      nativeHistoryCursor: targetTask.nativeHistoryCursor,
-      reasoningEffort: targetTask.reasoningEffort,
-      status: targetTask.status,
-      currentStage: targetTask.currentStage,
-      diffSummary: targetTask.diffSummary,
-      mrUrl: targetTask.mrUrl,
-      mrIid: targetTask.mrIid,
-      mrStatus: targetTask.mrStatus,
-      mrTargetBranch: targetTask.mrTargetBranch,
-      mrMerged: targetTask.mrMerged,
-      mrClosed: targetTask.mrClosed,
-      errorMessage: targetTask.errorMessage,
-      syncRevision: targetTask.syncRevision,
-      currentVersion: targetTask.currentVersion,
-      updatedAt: targetTask.updatedAt,
-      lastMessageAt: targetTask.lastMessageAt,
-      createdAt: targetTask.createdAt,
-      isPinned: targetTask.isPinned,
-      isArchived: targetTask.isArchived,
-      env: targetTask.env,
-      attachments: targetTask.attachments,
-      queuedPrompts: [],
-      // 保留最近 30 条历史，保障首屏秒开零闪烁，同时限制存储大小
-      chatHistory: targetTask.chatHistory ? targetTask.chatHistory.slice(-30) : []
-    }
-    const val = JSON.stringify(snapshot)
-    const cacheKey = getDetailCacheKey(targetTask.id, deviceId)
-    sessionStorage.setItem(cacheKey, val)
-    // Also store a compact history snapshot in localStorage so reopening PWA renders immediately without 5s skeleton.
-    try {
-      const compactSnapshot: any = {
-        ...snapshot,
-        diffSummary: snapshot.diffSummary && snapshot.diffSummary.length > 16384 ? '' : snapshot.diffSummary,
-        chatHistory: targetTask.chatHistory ? targetTask.chatHistory.slice(-20) : []
-      }
-      localStorage.setItem(cacheKey, JSON.stringify(compactSnapshot))
-      const prefix = `airhelm_detail_cache_`
-      const detailKeys: Array<{ key: string; ts: number }> = []
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i)
-        if (!k || !k.includes(prefix)) continue
-        try {
-          const parsed = JSON.parse(localStorage.getItem(k) || '{}')
-          const ts = new Date(parsed.updatedAt || parsed.lastMessageAt || parsed.createdAt || 0).getTime()
-          detailKeys.push({ key: k, ts: Number.isFinite(ts) ? ts : 0 })
-        } catch {
-          detailKeys.push({ key: k, ts: 0 })
-        }
-      }
-      if (detailKeys.length > 15) {
-        detailKeys.sort((a, b) => a.ts - b.ts)
-        for (let i = 0; i < detailKeys.length - 15; i++) {
-          localStorage.removeItem(detailKeys[i].key)
-        }
-      }
-    } catch {}
-    syncDetailToTasksCache(targetTask)
-  } catch {}
-}
-
-function flushDetailCache() {
-  if (detailCacheTimer) {
-    clearTimeout(detailCacheTimer)
-    detailCacheTimer = null
-  }
-  if (pendingDetailCacheTask) {
-    const t = pendingDetailCacheTask
-    pendingDetailCacheTask = null
-    writeDetailCacheNow(t)
-  }
-}
-
-function saveDetailCache(targetTask: AgentTask, immediate = false) {
-  pendingDetailCacheTask = targetTask
-  if (immediate) {
-    flushDetailCache()
-    return
-  }
-  if (detailCacheTimer) return
-  detailCacheTimer = setTimeout(() => {
-    detailCacheTimer = null
-    if (pendingDetailCacheTask) {
-      const t = pendingDetailCacheTask
-      pendingDetailCacheTask = null
-      writeDetailCacheNow(t)
-    }
-  }, 1500)
-}
-
-function loadDetailCache(targetId: string): AgentTask | null {
-  if (!targetId || !routeDeviceId.value || !getCacheSessionId()) return null
-  try {
-    const cacheKey = getDetailCacheKey(targetId, routeDeviceId.value)
-    const raw = sessionStorage.getItem(cacheKey) || localStorage.getItem(cacheKey)
-    if (raw) {
-      return JSON.parse(raw) as AgentTask
-    }
-  } catch {}
-  return null
-}
+const {
+  getCacheSessionId,
+  getTasksCacheKey,
+  syncDetailToTasksCache,
+  flushDetailCache,
+  saveDetailCache,
+  loadDetailCache,
+} = useDetailCache({
+  getSessionId: () => agentAuth.sessionId || agentAuth.cachedSessionId || '',
+  routeDeviceId,
+  detailDeviceId: computed(() => routeDeviceId.value || task.value?.deviceId || ''),
+})
 
 const orchChildren = ref<AgentTask[]>([])
 let lastOrchChildrenFetchAt = 0
@@ -752,29 +630,11 @@ watch(
 const hasInitialHistory = Boolean(initialTask?.chatHistory && initialTask.chatHistory.length > 0)
 const loading = ref(!hasInitialHistory) // 顶部导航与项目 title 已知，秒开直出；当未装载历史时平滑展示骨架屏
 
-const DRAFT_DETAIL_KEY_PREFIX = 'airhelm_draft_detail_'
-function getDetailDraftKey(id: string): string {
-  return DRAFT_DETAIL_KEY_PREFIX + (id || 'default')
-}
-function loadDetailDraft(id: string): string {
-  if (typeof window === 'undefined' || !id) return ''
-  try {
-    return localStorage.getItem(getDetailDraftKey(id)) || ''
-  } catch {}
-  return ''
-}
-
 const userPrompt = ref(loadDetailDraft(taskId.value))
 
 watch(userPrompt, (val) => {
-  if (typeof window !== 'undefined' && taskId.value) {
-    try {
-      if (val && val.trim()) {
-        localStorage.setItem(getDetailDraftKey(taskId.value), val)
-      } else {
-        localStorage.removeItem(getDetailDraftKey(taskId.value))
-      }
-    } catch {}
+  if (taskId.value) {
+    saveDetailDraft(taskId.value, val)
   }
 })
 
@@ -921,6 +781,10 @@ const detailFiles = ref<AttachedFile[]>([])
 let pollTimer: number | null = null
 let sseSource: EventSource | null = null
 const taskSseConnected = ref(false)
+const taskSseReconnecting = ref(false)
+const sseConnectionState = computed<'connected' | 'reconnecting'>(() =>
+  agentAuth.authenticated && taskSseReconnecting.value && !taskSseConnected.value ? 'reconnecting' : 'connected'
+)
 let activeFetchPromise: Promise<void> | null = null
 let activeFetchKey = ''
 let activeFetchToken = 0
@@ -954,6 +818,7 @@ function connectTaskSSE() {
   if (!taskId.value || !agentAuth.authenticated) return
   if (sseSource) {
     taskSseConnected.value = false
+    taskSseReconnecting.value = false
     sseSource.close()
     sseSource = null
   }
@@ -969,11 +834,13 @@ function connectTaskSSE() {
 
     sseSource.onopen = () => {
       taskSseConnected.value = true
+      taskSseReconnecting.value = false
       scheduleAdaptivePoll()
     }
 
     sseSource.addEventListener('task', (e: MessageEvent) => {
       taskSseConnected.value = true
+      taskSseReconnecting.value = false
       try {
         const prevStatus = (task.value?.status || '').toLowerCase()
         const rawTask = JSON.parse(e.data)
@@ -1026,6 +893,7 @@ function connectTaskSSE() {
 
     sseSource.onerror = () => {
       taskSseConnected.value = false
+      taskSseReconnecting.value = true
       scheduleAdaptivePoll()
       // 网络波动时 EventSource 内部会自动重连，此时保留静默兜底轮询保障数据一致性
     }
@@ -1582,7 +1450,7 @@ function handleUrgentSend() {
 function clearInputAfterSend() {
   userPrompt.value = ''
   if (taskId.value) {
-    try { localStorage.removeItem(getDetailDraftKey(taskId.value)) } catch {}
+    clearDetailDraft(taskId.value)
   }
   detailFiles.value = []
   isInputFocused.value = false
@@ -2587,8 +2455,13 @@ onUnmounted(() => {
   } catch {}
   if (sseSource) {
     taskSseConnected.value = false
+    taskSseReconnecting.value = false
     sseSource.close()
     sseSource = null
+  }
+  if (runningElapsedTimer) {
+    clearInterval(runningElapsedTimer)
+    runningElapsedTimer = null
   }
   if (pollTimer) {
     clearTimeout(pollTimer)
@@ -2673,94 +2546,99 @@ const isStatusEffectivelyRunning = computed(() => Boolean(
   displayQueuedPrompts.value.length > 0 ||
   (task.value?.actionPending && ['prompt', 'correct', 'chat', 'resume', 'approve_gate', 'approve_readonly'].includes(task.value.actionPending))
 ))
-const pendingApproval = computed(() => task.value?.pendingApproval || null)
-const detailTargetDeviceId = computed(() => detailDeviceId.value || task.value?.deviceId || agentAuth.selectedDeviceId || '')
-const detailApprovalCeiling = computed<'auto' | 'ask' | 'read-only'>(() =>
-  agentAuth.deviceApprovalCeiling(detailTargetDeviceId.value)
-)
-const isDetailDeviceOwner = computed(() => agentAuth.isDeviceOwner(detailTargetDeviceId.value))
 
-const effectiveApprovalMode = computed<'auto' | 'ask' | 'read-only'>(() => {
-  const m = (task.value?.approvalMode || '').toLowerCase()
-  const raw: 'auto' | 'ask' | 'read-only' = (m === 'ask' || m === 'read-only') ? m : 'auto'
-  if (detailApprovalCeiling.value === 'read-only') return 'read-only'
-  if (detailApprovalCeiling.value === 'ask' && raw === 'auto') return 'ask'
-  return raw
+// P0.1: 透明化运行指标（本轮实时耗时、工具步数、同仓排队、空闲超时检测）
+const runningElapsedSec = ref(0)
+let runningStartedAtMs = 0
+let runningElapsedTimer: ReturnType<typeof setInterval> | null = null
+
+watch(isStatusEffectivelyRunning, (running) => {
+  if (running) {
+    if (!runningStartedAtMs) {
+      const lastMsg = chatMessages.value[chatMessages.value.length - 1]
+      const ts = lastMsg?.timestamp ? new Date(lastMsg.timestamp).getTime() : 0
+      const now = Date.now()
+      runningStartedAtMs = ts > 0 && now - ts < 30 * 60 * 1000 && now >= ts ? ts : now
+    }
+    runningElapsedSec.value = Math.max(0, Math.floor((Date.now() - runningStartedAtMs) / 1000))
+    if (!runningElapsedTimer) {
+      runningElapsedTimer = setInterval(() => {
+        runningElapsedSec.value = Math.max(0, Math.floor((Date.now() - runningStartedAtMs) / 1000))
+      }, 1000)
+    }
+  } else {
+    runningStartedAtMs = 0
+    runningElapsedSec.value = 0
+    if (runningElapsedTimer) {
+      clearInterval(runningElapsedTimer)
+      runningElapsedTimer = null
+    }
+  }
+}, { immediate: true })
+
+const currentRoundToolSteps = computed(() => {
+  const msgs = chatMessages.value
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (msgs[i].role === 'assistant') {
+      const parts = msgs[i].parts || []
+      return parts.filter((p) => p.kind === 'tool').length
+    }
+    if (msgs[i].role === 'user') break
+  }
+  return 0
 })
-const approvalModeLabel = computed(() => {
-  if (effectiveApprovalMode.value === 'ask') return 'Ask'
-  if (effectiveApprovalMode.value === 'read-only') return 'Read-only'
-  return 'Auto'
+
+const isRepoQueued = computed(() => {
+  const st = (task.value?.status || '').toUpperCase()
+  const stage = task.value?.currentStage || ''
+  return st === 'QUEUED' || /同仓库.*排队|等待.*写锁|queued/i.test(stage)
 })
 
-async function approveGate() {
-  if (!task.value || actionSubmitting.value) return
-  actionSubmitting.value = true
-  try {
-    await sendTaskAction(task.value.id, 'approve_gate')
-    task.value.status = 'RUNNING'
-    task.value.pendingApproval = undefined
-    toast.success('已确认放行，继续执行')
-    fetchTask()
-  } catch (err: any) {
-    toast.error(err?.message || '放行操作失败')
-  } finally {
-    actionSubmitting.value = false
-  }
-}
+const isIdleTimedOut = computed(() => {
+  const st = (task.value?.status || '').toUpperCase()
+  if (st === 'RUNNING' || st === 'WAITING_APPROVAL') return false
+  const text = `${task.value?.errorMessage || ''} ${task.value?.currentStage || ''}`
+  return /idle\s*timeout|空闲超时|无输出超时|长时间无响应/i.test(text)
+})
 
-async function approveReadOnly() {
-  if (!task.value || actionSubmitting.value) return
-  actionSubmitting.value = true
-  try {
-    await sendTaskAction(task.value.id, 'approve_readonly')
-    task.value.status = 'RUNNING'
-    task.value.approvalMode = 'read-only'
-    task.value.pendingApproval = undefined
-    toast.success('已切换只读模式继续执行')
-    fetchTask()
-  } catch (err: any) {
-    toast.error(err?.message || '切换只读执行失败')
-  } finally {
-    actionSubmitting.value = false
-  }
-}
+const {
+  pendingApproval,
+  approvalRules,
+  detailApprovalCeiling,
+  isDetailDeviceOwner,
+  effectiveApprovalMode,
+  approvalModeLabel,
+  approveGate,
+  approveReadOnly,
+  rejectGate,
+  cycleApprovalMode,
+  clearApprovalRules,
+} = useDetailApproval({
+  task,
+  actionSubmitting,
+  detailDeviceId,
+  selectedDeviceId: computed(() => agentAuth.selectedDeviceId || ''),
+  deviceApprovalCeiling: (id) => agentAuth.deviceApprovalCeiling(id),
+  isDeviceOwner: (id) => agentAuth.isDeviceOwner(id),
+  sendTaskAction,
+  fetchTask,
+})
 
-async function rejectGate() {
-  if (!task.value || actionSubmitting.value) return
-  actionSubmitting.value = true
-  try {
-    await sendTaskAction(task.value.id, 'reject_gate')
-    task.value.status = 'PAUSED'
-    task.value.pendingApproval = undefined
-    toast.info('已拒绝写入并暂停任务')
-    fetchTask()
-  } catch (err: any) {
-    toast.error(err?.message || '拒绝操作失败')
-  } finally {
-    actionSubmitting.value = false
-  }
-}
-
-async function cycleApprovalMode() {
-  if (!task.value || actionSubmitting.value) return
-  if (detailApprovalCeiling.value === 'read-only') {
-    toast.info('当前分享会话为只读权限，不可切换写入模式')
-    return
-  }
-  const order: Array<'auto' | 'ask' | 'read-only'> = detailApprovalCeiling.value === 'ask' ? ['ask', 'read-only'] : ['auto', 'ask', 'read-only']
-  const next = order[(order.indexOf(effectiveApprovalMode.value) + 1) % order.length]
-  actionSubmitting.value = true
-  try {
-    await sendTaskAction(task.value.id, 'set_approval_mode', { approval_mode: next, approvalMode: next })
-    task.value.approvalMode = next
-    toast.success(`安全模式已切换为 ${next}`)
-  } catch (err: any) {
-    toast.error(err?.message || '切换安全模式失败')
-  } finally {
-    actionSubmitting.value = false
-  }
-}
+const {
+  canMutateDiff,
+  revertingFile,
+  rollingBack,
+  revertDiffFile,
+  rollbackRoundDiff,
+} = useDetailDiffActions({
+  task,
+  nativeMirror,
+  detailApprovalCeiling,
+  isStatusEffectivelyRunning,
+  actionSubmitting,
+  sendTaskAction,
+  fetchTask,
+})
 const selectedFiles = detailFiles
 const showImagePreview = computed(() => previewImageUrl.value !== null)
 const previewImageAlt = previewImageTitle
@@ -2824,7 +2702,13 @@ async function doMountRepo(repoName: string) {
     loading,
     isWorking,
     isStatusEffectivelyRunning,
+    sseConnectionState,
+    runningElapsedSec,
+    currentRoundToolSteps,
+    isRepoQueued,
+    isIdleTimedOut,
     pendingApproval,
+    approvalRules,
     effectiveApprovalMode,
     detailApprovalCeiling,
     isDetailDeviceOwner,
@@ -2833,6 +2717,12 @@ async function doMountRepo(repoName: string) {
     approveReadOnly,
     rejectGate,
     cycleApprovalMode,
+    clearApprovalRules,
+    canMutateDiff,
+    revertingFile,
+    rollingBack,
+    revertDiffFile,
+    rollbackRoundDiff,
     isPinned,
     isClientOnline,
     lastSyncTime,

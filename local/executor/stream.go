@@ -55,6 +55,69 @@ func value(m map[string]any, keys ...string) string {
 	}
 	return ""
 }
+func intVal(m map[string]any, keys ...string) int {
+	for _, k := range keys {
+		if v, ok := m[k]; ok && v != nil {
+			switch x := v.(type) {
+			case float64:
+				if x > 0 {
+					return int(x)
+				}
+			case int:
+				if x > 0 {
+					return x
+				}
+			}
+		}
+	}
+	return 0
+}
+func floatVal(m map[string]any, keys ...string) float64 {
+	for _, k := range keys {
+		if v, ok := m[k]; ok && v != nil {
+			if x, ok := v.(float64); ok && x > 0 {
+				return x
+			}
+		}
+	}
+	return 0
+}
+func (s *streamTranscript) mergeUsage(u map[string]any, costUSD float64) {
+	if u == nil && costUSD <= 0 {
+		return
+	}
+	inTok := intVal(u, "input_tokens", "inputTokens", "prompt_tokens", "promptTokens")
+	outTok := intVal(u, "output_tokens", "outputTokens", "completion_tokens", "completionTokens")
+	cacheTok := intVal(u, "cache_read_input_tokens", "cached_input_tokens", "cacheReadTokens", "cachedTokens")
+	totTok := intVal(u, "total_tokens", "totalTokens")
+	if costUSD <= 0 && u != nil {
+		costUSD = floatVal(u, "cost_usd", "costUsd", "total_cost_usd")
+	}
+	if inTok == 0 && outTok == 0 && cacheTok == 0 && totTok == 0 && costUSD <= 0 {
+		return
+	}
+	if s.message.Usage == nil {
+		s.message.Usage = &model.TokenUsage{}
+	}
+	if inTok > s.message.Usage.InputTokens {
+		s.message.Usage.InputTokens = inTok
+	}
+	if outTok > s.message.Usage.OutputTokens {
+		s.message.Usage.OutputTokens = outTok
+	}
+	if cacheTok > s.message.Usage.CacheReadTokens {
+		s.message.Usage.CacheReadTokens = cacheTok
+	}
+	if totTok > s.message.Usage.TotalTokens {
+		s.message.Usage.TotalTokens = totTok
+	}
+	if s.message.Usage.TotalTokens == 0 {
+		s.message.Usage.TotalTokens = s.message.Usage.InputTokens + s.message.Usage.OutputTokens + s.message.Usage.CacheReadTokens
+	}
+	if costUSD > s.message.Usage.CostUSD {
+		s.message.Usage.CostUSD = costUSD
+	}
+}
 func displayValue(v any) string {
 	if v == nil {
 		return ""
@@ -316,6 +379,7 @@ func (s *streamTranscript) consume(line string, now time.Time) {
 	}
 	if value(e, "event") == "result" {
 		res := object(e["result"])
+		s.mergeUsage(object(res["usage"]), floatVal(res, "total_cost_usd", "cost_usd", "costUsd"))
 		resp := value(res, "response")
 		if resp != "" {
 			s.result(resp, now)
@@ -333,7 +397,9 @@ func (s *streamTranscript) consume(line string, now time.Time) {
 	}
 	switch typ {
 	case "message_start":
-		s.activeMessage = value(object(e["message"]), "id")
+		msgObj := object(e["message"])
+		s.mergeUsage(object(msgObj["usage"]), 0)
+		s.activeMessage = value(msgObj, "id")
 		if s.activeMessage == "" {
 			s.activeMessage = fmt.Sprintf("message:%d", s.sequence)
 		}
@@ -456,6 +522,7 @@ func (s *streamTranscript) consume(line string, now time.Time) {
 			s.result(txt, now)
 		}
 	case "result":
+		s.mergeUsage(object(e["usage"]), floatVal(e, "total_cost_usd", "cost_usd", "costUsd"))
 		if e["is_error"] == true {
 			s.fail(e["result"], now)
 		} else {
@@ -507,7 +574,12 @@ func (s *streamTranscript) consume(line string, now time.Time) {
 			err = e["message"]
 		}
 		s.fail(err, now)
-	case "system", "init", "session", "status", "message_delta", "message_stop", "content_block_stop", "thread.started", "turn.started", "turn.completed", "ai-title", "summary", "turn-metrics", "file-history-snapshot":
+	case "message_delta", "turn.completed", "turn-metrics":
+		s.mergeUsage(object(e["usage"]), floatVal(e, "total_cost_usd", "cost_usd", "costUsd"))
+		if metrics := object(e["metrics"]); metrics != nil {
+			s.mergeUsage(metrics, floatVal(metrics, "total_cost_usd", "cost_usd", "costUsd"))
+		}
+	case "system", "init", "session", "status", "message_stop", "content_block_stop", "thread.started", "turn.started", "ai-title", "summary", "file-history-snapshot":
 		// Lifecycle metadata has no chat content.
 	default:
 		if strings.HasPrefix(strings.TrimSpace(line), "{") {
@@ -535,22 +607,46 @@ func finishMessage(m *model.ChatMessage, status string, now time.Time) {
 	}
 }
 
+// ErrIdleTimeout 表示模型子进程在设定时间内无任何输出
+var ErrIdleTimeout = fmt.Errorf("模型输出空闲超时")
+
 // Publish snapshots at a bounded rate even when the CLI pauses between chunks.
 // The scanner has one owner; cmd.Wait remains the executor's responsibility.
 func readTranscript(r io.Reader, s *streamTranscript, publish func(model.ChatMessage)) error {
+	return readTranscriptWithIdleTimeout(r, s, 0, publish)
+}
+
+func readTranscriptWithIdleTimeout(r io.Reader, s *streamTranscript, idleTimeout time.Duration, publish func(model.ChatMessage)) error {
 	lines := make(chan string, 32)
-	errors := make(chan error, 1)
+	scanErrCh := make(chan error, 1)
+	done := make(chan struct{})
+	defer close(done)
+
 	safego.Go(func() {
 		defer close(lines)
 		scanner := bufio.NewScanner(r)
 		scanner.Buffer(make([]byte, 64*1024), 10*1024*1024)
 		for scanner.Scan() {
-			lines <- scanner.Text()
+			select {
+			case lines <- scanner.Text():
+			case <-done:
+				return
+			}
 		}
-		errors <- scanner.Err()
+		scanErrCh <- scanner.Err()
 	})
+
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
+
+	var idleTimer *time.Timer
+	var idleCh <-chan time.Time
+	if idleTimeout > 0 {
+		idleTimer = time.NewTimer(idleTimeout)
+		defer idleTimer.Stop()
+		idleCh = idleTimer.C
+	}
+
 	dirty := false
 	for {
 		select {
@@ -559,7 +655,16 @@ func readTranscript(r io.Reader, s *streamTranscript, publish func(model.ChatMes
 				if dirty {
 					publish(s.snapshot())
 				}
-				return <-errors
+				return <-scanErrCh
+			}
+			if idleTimer != nil {
+				if !idleTimer.Stop() {
+					select {
+					case <-idleTimer.C:
+					default:
+					}
+				}
+				idleTimer.Reset(idleTimeout)
 			}
 			if strings.TrimSpace(line) == "" {
 				continue
@@ -571,6 +676,11 @@ func readTranscript(r io.Reader, s *streamTranscript, publish func(model.ChatMes
 				publish(s.snapshot())
 				dirty = false
 			}
+		case <-idleCh:
+			if dirty {
+				publish(s.snapshot())
+			}
+			return fmt.Errorf("%w (%s 无新输出，已自动终止子进程)", ErrIdleTimeout, idleTimeout.Round(time.Second))
 		}
 	}
 }

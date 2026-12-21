@@ -18,8 +18,54 @@
       <div v-if="!agentAuth.initialized" class="rooms-empty">Checking session...</div>
 
       <div v-else-if="!agentAuth.authenticated" class="rooms-pair-wrap">
-        <p class="rooms-pair-tip">请先配对你的本地 Airhelm 设备，再创建或加入多 Agent 群聊。</p>
+        <div v-if="joinCode.trim()" class="rooms-invite-banner">
+          <div class="invite-banner-head">
+            <span class="invite-banner-icon">🎉</span>
+            <span class="invite-banner-title">收到群聊邀请</span>
+            <code class="invite-banner-code">{{ joinCode.trim() }}</code>
+          </div>
+          <p class="invite-banner-desc">
+            先将此浏览器与你本机的 Airhelm 配对，配对完成后将自动为你打开该群聊的加入确认。
+          </p>
+        </div>
+        <p v-else class="rooms-pair-tip">请先配对你的本地 Airhelm 设备，再创建或加入多 Agent 群聊。</p>
+
         <AgentPairCard @paired="onPaired" />
+
+        <section class="rooms-install-card">
+          <div class="install-card-head">
+            <span class="install-card-title">💻 还没在电脑上安装 Airhelm？</span>
+            <span v-if="isInviteMode" class="install-invite-tag">🔐 邀请制准入</span>
+          </div>
+          <ol class="install-steps-list">
+            <li>在开发机终端运行下方命令安装并拉起本地守护（终端会展示配对二维码与 8 位短码）。</li>
+            <li>手机扫码或在上方输入 8 位短码完成绑定，系统会自动回到此处加入群聊。</li>
+          </ol>
+
+          <div v-if="isInviteMode" class="install-token-box">
+            <label class="install-token-label">Enroll Token（可选，首次接入邀请制服务需提供）</label>
+            <input
+              v-model="enrollToken"
+              type="text"
+              class="install-token-input"
+              placeholder="粘贴管理员提供的 Enroll Token（留空则终端交互提示）"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </div>
+
+          <div class="install-cmd-box">
+            <code class="install-cmd-text">{{ quickInstallCommand }}</code>
+            <button type="button" class="btn-copy-install" @click="copyInstallCmd">
+              {{ copiedInstall ? '已复制 ✓' : '复制命令' }}
+            </button>
+          </div>
+          <div class="install-card-footer">
+            <button type="button" class="btn-link-guide" @click="router.push('/about')">
+              查看完整安装与配置指引 →
+            </button>
+          </div>
+        </section>
       </div>
 
       <div v-else class="rooms-content">
@@ -188,10 +234,12 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAgentAuthStore } from '@agent/stores/agentAuth'
 import { createRoom, getRooms, joinRoom, type RoomSummary } from '@agent/api/rooms'
+import { buildInstallCommand } from '@agent/utils/installCommand'
+import { clearPendingRoomJoin, getPendingRoomJoin, normalizeRoomJoinCode, savePendingRoomJoin } from '@agent/utils/pendingRoomJoin'
 import { toast } from '@agent/utils/toast'
 import AgentThemeToggle from '@agent/components/common/AgentThemeToggle.vue'
 import AgentPairCard from '@agent/components/common/AgentPairCard.vue'
@@ -209,8 +257,23 @@ const actionModalMode = ref<ActionModalMode>(null)
 
 const createName = ref('')
 const createDisplayName = ref('')
-const joinCode = ref(typeof route.query.join === 'string' ? route.query.join : '')
+const initialJoinFromQuery = normalizeRoomJoinCode(typeof route.query.join === 'string' ? route.query.join : '')
+if (initialJoinFromQuery) {
+  savePendingRoomJoin(initialJoinFromQuery)
+}
+const joinCode = ref(initialJoinFromQuery || getPendingRoomJoin())
 const joinDisplayName = ref('')
+const enrollToken = ref('')
+const copiedInstall = ref(false)
+
+const isInviteMode = computed(() => agentAuth.enrollMode === 'invite')
+const quickInstallCommand = computed(() =>
+  buildInstallCommand({
+    enrollToken: enrollToken.value,
+    enrollMode: agentAuth.enrollMode,
+    daemon: true
+  })
+)
 
 const createInputRef = ref<HTMLInputElement | null>(null)
 const joinInputRef = ref<HTMLInputElement | null>(null)
@@ -222,6 +285,29 @@ function openActionModal(mode: 'create' | 'join') {
 function closeActionModal() {
   if (submitting.value) return
   actionModalMode.value = null
+}
+
+async function copyInstallCmd() {
+  const text = quickInstallCommand.value
+  try {
+    if (navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+    } else {
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      document.body.removeChild(ta)
+    }
+    copiedInstall.value = true
+    toast.success('已复制安装命令')
+    setTimeout(() => { copiedInstall.value = false }, 2000)
+  } catch {
+    toast.error('复制失败，请手动选中复制')
+  }
 }
 
 watch(actionModalMode, (mode) => {
@@ -274,6 +360,7 @@ async function handleJoin() {
   submitting.value = true
   try {
     const snap = await joinRoom(joinCode.value.trim(), joinDisplayName.value.trim() || undefined)
+    clearPendingRoomJoin()
     actionModalMode.value = null
     toast.success(`已加入「${snap.room.name}」`)
     router.push(`/rooms/${snap.room.id}`)
@@ -754,5 +841,181 @@ onUnmounted(() => {
   .rooms-sheet-leave-to .rooms-sheet-panel {
     transform: translateY(16px) scale(0.98);
   }
+}
+
+.rooms-invite-banner {
+  margin-bottom: 14px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--agent-blue-surface, #eff6ff);
+  border: 1px solid var(--agent-blue-border, #bfdbfe);
+}
+
+.invite-banner-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.invite-banner-icon {
+  font-size: 16px;
+}
+
+.invite-banner-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--agent-blue-text, #1d4ed8);
+}
+
+.invite-banner-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--agent-surface, #ffffff);
+  color: var(--agent-blue-text, #1d4ed8);
+  border: 1px solid var(--agent-blue-border, #93c5fd);
+}
+
+.invite-banner-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--agent-text-secondary, #334155);
+}
+
+.rooms-install-card {
+  margin-top: 16px;
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--agent-surface, #ffffff);
+  border: 1px solid var(--agent-border, #e5e7eb);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.install-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.install-card-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--agent-text, #111827);
+}
+
+.install-invite-tag {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--agent-amber-surface, #fffbeb);
+  color: var(--agent-amber-text, #92400e);
+  border: 1px solid var(--agent-amber-border, #fcd34d);
+}
+
+.install-steps-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--agent-text-secondary, #4b5563);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.install-token-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.install-token-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--agent-amber-text, #92400e);
+}
+
+.install-token-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--agent-amber-border, #fcd34d);
+  background: var(--agent-canvas, #f9fafb);
+  color: var(--agent-text, #111827);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  outline: none;
+}
+
+.install-token-input:focus {
+  border-color: var(--theme-primary, #4f46e5);
+}
+
+.install-cmd-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: #0f172a;
+  border: 1px solid #1e293b;
+}
+
+.install-cmd-text {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #38bdf8;
+  word-break: break-all;
+}
+
+.btn-copy-install {
+  flex-shrink: 0;
+  border: 1px solid #475569;
+  background: #1e293b;
+  color: #f8fafc;
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn-copy-install:hover {
+  background: #334155;
+}
+
+.install-card-footer {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.btn-link-guide {
+  border: none;
+  background: transparent;
+  color: var(--theme-primary, #4f46e5);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 2px 0;
+  cursor: pointer;
+}
+
+.btn-link-guide:hover {
+  text-decoration: underline;
 }
 </style>

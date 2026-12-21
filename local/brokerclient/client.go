@@ -174,7 +174,7 @@ type BrokerClient struct {
 
 	// 单会话严格 FIFO 顺序处理队列与安全关闭防并发崩溃
 	taskQueuesMu   sync.Mutex
-	taskQueues     map[string]chan *model.ActionCommand
+	taskQueues     map[string]*taskActionQueue
 	deletedTaskIDs map[string]bool
 
 	// 模型流式输出与状态变动节流触发通道
@@ -453,6 +453,18 @@ func (c *BrokerClient) invalidateNativeScanCache() {
 	c.nativeScanMu.Unlock()
 }
 
+type taskActionQueue struct {
+	ch        chan *model.ActionCommand
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func (q *taskActionQueue) close() {
+	if q != nil {
+		q.closeOnce.Do(func() { close(q.done) })
+	}
+}
+
 func (c *BrokerClient) enqueueTaskAction(taskID string, act *model.ActionCommand) bool {
 	c.taskQueuesMu.Lock()
 	if c.deletedTaskIDs != nil && (c.deletedTaskIDs[taskID] || c.deletedTaskIDs[model.StripEnginePrefix(taskID)]) {
@@ -463,20 +475,33 @@ func (c *BrokerClient) enqueueTaskAction(taskID string, act *model.ActionCommand
 		c.taskQueuesMu.Unlock()
 		return false
 	}
-	ch, ok := c.taskQueues[taskID]
+	if c.taskQueues == nil {
+		c.taskQueues = make(map[string]*taskActionQueue)
+	}
+	q, ok := c.taskQueues[taskID]
 	if !ok {
-		ch = make(chan *model.ActionCommand, 200)
-		c.taskQueues[taskID] = ch
-		go c.runTaskQueueWorker(taskID, ch)
+		q = &taskActionQueue{
+			ch:   make(chan *model.ActionCommand, 200),
+			done: make(chan struct{}),
+		}
+		c.taskQueues[taskID] = q
+		go c.runTaskQueueWorker(taskID, q)
 	}
 	select {
-	case ch <- act:
+	case q.ch <- act:
 		c.taskQueuesMu.Unlock()
 		return true
+	case <-q.done:
+		c.taskQueuesMu.Unlock()
+		return false
 	default:
 		c.taskQueuesMu.Unlock()
-		ch <- act
-		return true
+		select {
+		case q.ch <- act:
+			return true
+		case <-q.done:
+			return false
+		}
 	}
 }
 
@@ -492,15 +517,12 @@ func (c *BrokerClient) closeTaskQueue(taskID string) {
 	}
 	if q, ok := c.taskQueues[taskID]; ok {
 		delete(c.taskQueues, taskID)
-		// 消费排队中的残留指令并回执，避免指令悬空
+		q.close()
+		// 消费排队中的残留指令并回执，避免指令悬空（不关闭 q.ch，彻底杜绝并发 send on closed channel）
 		drained := false
 		for !drained {
 			select {
-			case act, open := <-q:
-				if !open {
-					drained = true
-					break
-				}
+			case act := <-q.ch:
 				if act != nil {
 					c.recordACK(act.ID, act.TaskID, act.Action, "FAILED", "任务已被删除")
 					c.inFlightMu.Lock()
@@ -511,18 +533,21 @@ func (c *BrokerClient) closeTaskQueue(taskID string) {
 				drained = true
 			}
 		}
-		close(q)
 	}
 }
 
-func (c *BrokerClient) runTaskQueueWorker(taskID string, ch chan *model.ActionCommand) {
+func (c *BrokerClient) runTaskQueueWorker(taskID string, q *taskActionQueue) {
 	idleTimer := time.NewTimer(2 * time.Minute)
 	defer idleTimer.Stop()
 	for {
 		select {
-		case act, open := <-ch:
-			if !open {
+		case <-q.done:
+			return
+		case act := <-q.ch:
+			select {
+			case <-q.done:
 				return
+			default:
 			}
 			c.executeActionSerialized(act)
 			if !idleTimer.Stop() {
@@ -534,8 +559,9 @@ func (c *BrokerClient) runTaskQueueWorker(taskID string, ch chan *model.ActionCo
 			idleTimer.Reset(2 * time.Minute)
 		case <-idleTimer.C:
 			c.taskQueuesMu.Lock()
-			if cur, ok := c.taskQueues[taskID]; ok && cur == ch && len(ch) == 0 {
+			if cur, ok := c.taskQueues[taskID]; ok && cur == q && len(q.ch) == 0 {
 				delete(c.taskQueues, taskID)
+				q.close()
 				c.taskQueuesMu.Unlock()
 				return
 			}
@@ -628,7 +654,7 @@ func NewBrokerClient(cfg *config.AgentConfig) *BrokerClient {
 		ackQueue:       make([]model.ActionACK, 0),
 		inFlightActs:   make(map[string]bool),
 		completedACKs:  make(map[string]model.ActionACK),
-		taskQueues:     make(map[string]chan *model.ActionCommand),
+		taskQueues:     make(map[string]*taskActionQueue),
 		deletedTaskIDs: make(map[string]bool),
 		notifySyncCh:   make(chan struct{}, 1),
 		urgentSyncCh:   make(chan struct{}, 1),
@@ -1357,12 +1383,47 @@ func (c *BrokerClient) executeActionAsync(act *model.ActionCommand) {
 
 	if act.Action == "init_project" {
 		projName, _ := act.Payload["name"].(string)
-		if _, err := c.cfg.InitWorkspaceProject(projName); err != nil {
+		projPath, _ := act.Payload["path"].(string)
+		if _, err := c.cfg.InitWorkspaceProject(projName, projPath); err != nil {
 			c.recordACK(act.ID, "", act.Action, "FAILED", err.Error())
 		} else {
 			c.recordACK(act.ID, "", act.Action, "ACKED", "")
 			c.TriggerFastSync()
 		}
+		return
+	}
+
+	if act.Action == "list_dirs" {
+		reqPath, _ := act.Payload["path"].(string)
+		showHidden, _ := act.Payload["showHidden"].(bool)
+		res, err := c.listLocalDirs(reqPath, showHidden)
+		if err != nil {
+			c.recordEphemeralACK(act.ID, act.Action, "FAILED", err.Error(), nil)
+		} else {
+			raw, _ := json.Marshal(res)
+			c.recordEphemeralACK(act.ID, act.Action, "ACKED", "", raw)
+		}
+		c.TriggerImmediateSync()
+		return
+	}
+
+	if act.Action == "get_config" {
+		snap := c.getDeviceConfigSnapshot()
+		raw, _ := json.Marshal(snap)
+		c.recordEphemeralACK(act.ID, act.Action, "ACKED", "", raw)
+		c.TriggerImmediateSync()
+		return
+	}
+
+	if act.Action == "update_config" {
+		snap, err := c.updateDeviceConfig(act.Payload)
+		if err != nil {
+			c.recordEphemeralACK(act.ID, act.Action, "FAILED", err.Error(), nil)
+		} else {
+			raw, _ := json.Marshal(snap)
+			c.recordEphemeralACK(act.ID, act.Action, "ACKED", "", raw)
+		}
+		c.TriggerImmediateSync()
 		return
 	}
 
@@ -1670,7 +1731,23 @@ func (c *BrokerClient) executeActionAsync(act *model.ActionCommand) {
 
 	case "approve_gate":
 		approvalID, _ := act.Payload["approvalId"].(string)
-		_, actionErr = c.ingressMgr.ApproveAndResumeTask(task.ID, approvalID, false)
+		var rulePtr *model.ApprovalRule
+		if rawRule, ok := act.Payload["rememberRule"].(map[string]any); ok && rawRule != nil {
+			kind, _ := rawRule["kind"].(string)
+			pattern, _ := rawRule["pattern"].(string)
+			label, _ := rawRule["label"].(string)
+			if normRule, valid := executor.NormalizeApprovalRule(kind, pattern, label); valid {
+				rulePtr = &normRule
+			}
+		}
+		_, actionErr = c.ingressMgr.ApproveAndResumeTask(task.ID, approvalID, false, rulePtr)
+		if actionErr == nil {
+			c.TriggerFastSync()
+		}
+
+	case "clear_approval_rules":
+		ruleID, _ := act.Payload["ruleId"].(string)
+		_, actionErr = c.ingressMgr.ClearApprovalRules(task.ID, ruleID)
 		if actionErr == nil {
 			c.TriggerFastSync()
 		}
@@ -1701,6 +1778,74 @@ func (c *BrokerClient) executeActionAsync(act *model.ActionCommand) {
 				}
 			}
 		}
+
+	case "revert_file":
+		if executor.GetManager().IsRunning(task.ID) {
+			actionErr = fmt.Errorf("任务正在运行中，请先暂停再丢弃文件改动")
+			break
+		}
+		relPath, _ := act.Payload["filePath"].(string)
+		if strings.TrimSpace(relPath) == "" {
+			relPath, _ = act.Payload["path"].(string)
+		}
+		targetDir := task.WorktreePath
+		if targetDir == "" {
+			targetDir = task.RepoPath
+		}
+		if targetDir == "" {
+			actionErr = fmt.Errorf("任务未关联本地工作区，无法回滚文件")
+			break
+		}
+		if err := worktree.RevertFile(targetDir, relPath, task.BaseCommitSHA); err != nil {
+			actionErr = err
+			break
+		}
+		newDiff, _ := worktree.GetDiff(targetDir, task.BaseCommitSHA)
+		_ = store.GetStore().UpdateTask(task.ID, func(t *model.Task) {
+			t.DiffSummary = newDiff
+			t.ActionPending = ""
+			t.CurrentStage = fmt.Sprintf("↩️ 已丢弃文件改动: %s", relPath)
+			t.LogSummary = append(t.LogSummary, fmt.Sprintf("↩️ [%s] Diff 页丢弃单文件改动: %s", time.Now().Format("15:04:05"), relPath))
+			for idx := len(t.ChatHistory) - 1; idx >= 0; idx-- {
+				if t.ChatHistory[idx].Role == "assistant" {
+					t.ChatHistory[idx].DiffSummary = newDiff
+					break
+				}
+			}
+		})
+		c.TriggerImmediateSync()
+
+	case "rollback_round":
+		if executor.GetManager().IsRunning(task.ID) {
+			actionErr = fmt.Errorf("任务正在运行中，请先暂停再回滚本轮改动")
+			break
+		}
+		targetDir := task.WorktreePath
+		if targetDir == "" {
+			targetDir = task.RepoPath
+		}
+		if targetDir == "" {
+			actionErr = fmt.Errorf("任务未关联本地工作区，无法回滚改动")
+			break
+		}
+		if err := worktree.RollbackToBaseline(targetDir, task.BaseCommitSHA); err != nil {
+			actionErr = err
+			break
+		}
+		newDiff, _ := worktree.GetDiff(targetDir, task.BaseCommitSHA)
+		_ = store.GetStore().UpdateTask(task.ID, func(t *model.Task) {
+			t.DiffSummary = newDiff
+			t.ActionPending = ""
+			t.CurrentStage = "↩️ 已一键回滚本轮工作区改动"
+			t.LogSummary = append(t.LogSummary, fmt.Sprintf("↩️ [%s] Diff 页一键回滚工作区至基线", time.Now().Format("15:04:05")))
+			for idx := len(t.ChatHistory) - 1; idx >= 0; idx-- {
+				if t.ChatHistory[idx].Role == "assistant" {
+					t.ChatHistory[idx].DiffSummary = newDiff
+					break
+				}
+			}
+		})
+		c.TriggerImmediateSync()
 
 	case "mount_repo":
 		targetRepo, _ := act.Payload["repo"].(string)

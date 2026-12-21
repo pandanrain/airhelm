@@ -348,4 +348,37 @@ func TestInitWorkspaceProject(t *testing.T) {
 	if !found {
 		t.Fatalf("DiscoverAllRepos did not return newly initialized project")
 	}
+
+	// Register an existing local folder via custom path (must not clobber existing files).
+	existingDir := filepath.Join(tmpHome, "custom-projects", "legacy-app")
+	if err := os.MkdirAll(existingDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	markerFile := filepath.Join(existingDir, "keep.txt")
+	if err := os.WriteFile(markerFile, []byte("keep-me"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	existingRC, err := cfg.InitWorkspaceProject("legacy-app", existingDir)
+	if err != nil {
+		t.Fatalf("InitWorkspaceProject existing custom path failed: %v", err)
+	}
+	if existingRC.Path != existingDir {
+		t.Fatalf("existingRC.Path = %q, want %q", existingRC.Path, existingDir)
+	}
+	if data, err := os.ReadFile(markerFile); err != nil || string(data) != "keep-me" {
+		t.Fatalf("expected existing file untouched, got data=%q err=%v", string(data), err)
+	}
+
+	// Initialize a brand-new folder at a custom ~/ path.
+	newCustomRC, err := cfg.InitWorkspaceProject("custom-new-app", "~/custom-projects/custom-new-app")
+	if err != nil {
+		t.Fatalf("InitWorkspaceProject new custom path failed: %v", err)
+	}
+	wantCustomDir := filepath.Join(tmpHome, "custom-projects", "custom-new-app")
+	if newCustomRC.Path != wantCustomDir || newCustomRC.BaseBranch != "main" {
+		t.Fatalf("unexpected custom new repo config: %+v", newCustomRC)
+	}
+	if _, err := os.Stat(filepath.Join(wantCustomDir, ".git")); err != nil {
+		t.Fatalf("expected initialized .git in custom new dir: %v", err)
+	}
 }

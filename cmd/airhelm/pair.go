@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -194,6 +195,113 @@ func doDeviceRequestWithTrustedOrigins(method, rawURL string, trustedOrigins []s
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	return resp.StatusCode, data, err
+}
+
+var (
+	doDeviceRequestFunc       = doDeviceRequest
+	fetchServerEnrollModeFunc = fetchServerEnrollMode
+	promptEnrollTokenFunc     = promptEnrollTokenInteractive
+)
+
+func isInteractiveStdin() bool {
+	fi, err := os.Stdin.Stat()
+	if err != nil {
+		return false
+	}
+	return (fi.Mode() & os.ModeCharDevice) != 0
+}
+
+func fetchServerEnrollMode(serverURL string) string {
+	base := strings.TrimRight(strings.TrimSpace(serverURL), "/")
+	if base == "" {
+		return ""
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(base + "/api/agent/session")
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	var out struct {
+		Data struct {
+			EnrollMode string `json:"enrollMode"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&out); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(strings.ToLower(out.Data.EnrollMode))
+}
+
+func promptEnrollTokenInteractive(out io.Writer, serverURL string, attempt int) (string, bool) {
+	if !isInteractiveStdin() {
+		return "", false
+	}
+	if out == nil {
+		out = os.Stderr
+	}
+	if attempt == 1 {
+		fmt.Fprintf(out, "\n🔐 服务器 %s 开启了邀请制准入（invite），首次接入需输入管理员签发的一次性 Enroll Token。\n", serverURL)
+		fmt.Fprintln(out, "   （可联系管理员在控制台「管理设备 → 准入码」生成，留空直接回车可取消）")
+	} else {
+		fmt.Fprintln(out, "⚠️  Enroll Token 无效或已过期，请重新输入（留空直接回车取消）：")
+	}
+	fmt.Fprint(out, "👉 请输入 Enroll Token: ")
+	reader := bufio.NewReader(os.Stdin)
+	line, err := reader.ReadString('\n')
+	if err != nil && len(strings.TrimSpace(line)) == 0 {
+		return "", false
+	}
+	tok := strings.TrimSpace(line)
+	if tok == "" {
+		return "", false
+	}
+	return tok, true
+}
+
+func requestPairStartWithEnrollPrompt(out io.Writer, serverURL string, dc *creds.DeviceCreds, req proto.PairStartRequest) (int, []byte, error) {
+	endpoint := strings.TrimRight(strings.TrimSpace(serverURL), "/") + "/api/agent/pair/start"
+	code, data, err := doDeviceRequestFunc(http.MethodPost, endpoint, dc.DeviceID, dc.DeviceSecret, req)
+	if err != nil {
+		return code, data, err
+	}
+	if code == http.StatusOK {
+		_ = os.Unsetenv("AIRHELM_ENROLL_TOKEN")
+		return code, data, nil
+	}
+	if code != http.StatusUnauthorized && code != http.StatusForbidden {
+		return code, data, nil
+	}
+	bodyLower := strings.ToLower(string(data))
+	isInvite := fetchServerEnrollModeFunc(serverURL) == "invite" ||
+		strings.Contains(bodyLower, "invite") ||
+		strings.Contains(bodyLower, "enroll") ||
+		strings.Contains(string(data), "准入")
+	if !isInvite {
+		return code, data, nil
+	}
+	for attempt := 1; attempt <= 2; attempt++ {
+		tok, ok := promptEnrollTokenFunc(out, serverURL, attempt)
+		if !ok || strings.TrimSpace(tok) == "" {
+			break
+		}
+		_ = os.Setenv("AIRHELM_ENROLL_TOKEN", strings.TrimSpace(tok))
+		code, data, err = doDeviceRequestFunc(http.MethodPost, endpoint, dc.DeviceID, dc.DeviceSecret, req)
+		if err != nil {
+			return code, data, err
+		}
+		if code == http.StatusOK {
+			_ = os.Unsetenv("AIRHELM_ENROLL_TOKEN")
+			return code, data, nil
+		}
+		if code != http.StatusUnauthorized && code != http.StatusForbidden {
+			return code, data, nil
+		}
+	}
+	return code, data, nil
 }
 
 func printPairUsage() {
@@ -488,11 +596,10 @@ func handleAgentPair(args []string) error {
 		}
 	}
 
-	code, data, err := doDeviceRequest(
-		http.MethodPost,
-		serverURL+"/api/agent/pair/start",
-		dc.DeviceID,
-		dc.DeviceSecret,
+	code, data, err := requestPairStartWithEnrollPrompt(
+		os.Stdout,
+		serverURL,
+		dc,
 		proto.PairStartRequest{
 			DeviceID:   dc.DeviceID,
 			Hostname:   dc.Hostname,

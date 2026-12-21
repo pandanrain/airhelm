@@ -31,6 +31,12 @@
               <span class="sub-status-dot"></span>
               <span>{{ hasRunningChild && effectiveStatusClass !== 'running' ? 'Collaborating' : effectiveStatusLabel }}</span>
             </span>
+            <span v-if="isRepoQueued" class="sub-queued-pill" title="同一仓库存在活跃写入任务，当前排队等待中">
+              排队中
+            </span>
+            <span v-else-if="liveMetricsLabel" class="sub-metrics-pill font-mono" title="本轮实时耗时与工具执行步数">
+              {{ liveMetricsLabel }}
+            </span>
           </template>
         </div>
       </div>
@@ -156,6 +162,9 @@ const props = defineProps<{
   hasRunningChild?: boolean
   isBusy?: boolean
   canDelete?: boolean
+  runningElapsedSec?: number
+  currentRoundToolSteps?: number
+  isRepoQueued?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -249,6 +258,22 @@ const effectiveStatusLabel = computed(() => {
     return 'Running'
   }
   return formatTaskStatus(props.task?.status)
+})
+
+const liveMetricsLabel = computed(() => {
+  if (!props.isBusy && effectiveStatusClass.value !== 'running') return ''
+  const parts: string[] = []
+  const sec = props.runningElapsedSec || 0
+  if (sec > 0) {
+    const mm = Math.floor(sec / 60)
+    const ss = sec % 60
+    parts.push(`${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`)
+  }
+  const steps = props.currentRoundToolSteps || 0
+  if (steps > 0) {
+    parts.push(`${steps}步`)
+  }
+  return parts.join(' · ')
 })
 
 function triggerAction(actionName: 'togglePin' | 'rename' | 'copyThreadId' | 'openChanges' | 'openFiles' | 'toggleArchive' | 'promptDelete') {
@@ -560,5 +585,29 @@ function triggerAction(actionName: 'togglePin' | 'rename' | 'copyThreadId' | 'op
   height: 1px;
   background: var(--agent-soft, #f3f4f6);
   margin: 4px 0;
+}
+
+.sub-metrics-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--agent-text-muted, #64748b);
+  background: var(--agent-soft, #f1f5f9);
+  flex-shrink: 0;
+}
+
+.sub-queued-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--agent-amber-text, #b45309);
+  background: var(--agent-amber-surface, #fef3c7);
+  flex-shrink: 0;
 }
 </style>

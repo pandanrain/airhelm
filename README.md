@@ -4,7 +4,7 @@
 
 **Self-hosted mobile & Web PWA control plane for your local coding agents.**
 
-Steer **Claude Code**, **OpenAI Codex**, **Antigravity**, **DeepSeek**, and **CodeBuddy** from your phone or browser — with isolated Git worktrees, mobile write-approval gates, native session mirroring, and durable SQLite persistence.
+Steer **Claude Code**, **OpenAI Codex**, **Antigravity**, **DeepSeek**, and **CodeBuddy** from your phone or browser — with per-repo write serialization, mobile write-approval gates, native session mirroring, and durable SQLite persistence.
 
 [![CI](https://github.com/pandanrain/airhelm/actions/workflows/ci.yml/badge.svg)](https://github.com/pandanrain/airhelm/actions/workflows/ci.yml)
 [![Release](https://github.com/pandanrain/airhelm/actions/workflows/release.yml/badge.svg)](https://github.com/pandanrain/airhelm/actions/workflows/release.yml)
@@ -45,7 +45,7 @@ https://github.com/user-attachments/assets/c6cd5a76-5ef3-4184-b602-6e39d590deae
 - **Multi-Engine Unified Console**: Switch between `Claude Code`, `Codex`, `Antigravity`, `DeepSeek`, `CodeBuddy`, and external YAML engine plugins (`airhelm engine`) from one mobile-first PWA (`web/`), including live mirroring and resumption of native desktop sessions.
 - **Mobile Approval Gate & Restricted Share Pairing**: Run in `ask` mode for runtime tool-level approval (**Approve & Run**, **Read-only**, or **Reject**), or share read-only/scoped repo access to teammates via `airhelm pair --share` with instant revocation.
 - **Multi-User & Multi-Agent Group Rooms (`Rooms`)**: Collaborate in shared rooms where teammates bind their local agents (`@name` or `@all`), upload image attachments, and enforce reply quotas.
-- **Zero-Polluting Git Worktrees**: Every task executes inside an isolated worktree instead of mutating your primary checkout.
+- **Native Workspace Execution + Per-Repo Write Serialization**: Tasks run directly in your real repository root (zero extra directory overhead, aligned with native desktop apps) while the slot scheduler serializes concurrent write tasks on the same repository to prevent clobbering, alongside baseline Git diff tracking (`local/worktree`).
 - **Durable Pure-Go SQLite Persistence (`CGO_ENABLED=0`)**: Both the relay (`airhelm-server.db`) and local daemon (`tasks.db`) use WAL-mode SQLite so offline machines, history, PWA Web Push subscriptions, and queued actions survive restarts.
 - **Cross-Platform Ops**: Interactive onboarding (`airhelm init`), invite-only TOFU enrollment (`enroll_mode: "invite"`), macOS `launchd` & Linux `systemd --user` background services, non-root `Dockerfile` + `docker-compose.yml`, and static binaries for `darwin`/`linux` (`amd64`/`arm64`).
 
@@ -64,7 +64,7 @@ https://github.com/user-attachments/assets/c6cd5a76-5ef3-4184-b602-6e39d590deae
                                             & Action Long-Poll   v
 +----------------------------------------------------------------------------+
 |  Your Workstation (`airhelm` daemon)                                       |
-|  - Git Worktree Isolation (`local/worktree`)                               |
+|  - Per-Repo Write Serialization & Git Diff Tracking (`local/executor`)     |
 |  - Approval Gate (`auto` / `ask` / `read-only`)                            |
 |  - Engine Adapters: Claude Code, Codex, Antigravity, DeepSeek, CodeBuddy   |
 |  - Multi-Agent Helper Orchestration (`airhelm orch`)                       |
@@ -93,7 +93,7 @@ Control how much autonomy an agent has before running a turn:
 | --- | --- |
 | `ask` | Default in `airhelm up` / `airhelm init`. Pauses each new/unapproved turn in `WAITING_APPROVAL`, classifies write/push/shell intent, and waits for **Approve & Run**, **Read-only**, or **Reject** from your phone or browser. |
 | `read-only` | Forces the engine into non-destructive read-only/plan flags without pausing. |
-| `auto` | Executes directly inside the isolated task worktree without confirmation pauses. |
+| `auto` | Executes directly in the repository workspace without confirmation pauses (concurrent writes to the same repo are serialized). |
 
 You can set a global default in `~/.airhelm/config.yaml` (`approval_mode`) or toggle the mode per task in the Web/mobile console.
 

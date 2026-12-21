@@ -321,6 +321,7 @@ func (b *Broker) initSQLite(dataDir string) {
 		return
 	}
 	b.sqlite = st
+	b.startPersistLoop()
 	snaps, err := st.loadSnapshots(30 * 24 * time.Hour)
 	if err != nil {
 		log.Printf("[AgentServer] 加载 SQLite 设备快照失败: %v", err)
@@ -383,6 +384,125 @@ func (b *Broker) initSQLite(dataDir string) {
 	}
 }
 
+func clonePersistedSnapshotLocked(b *Broker, deviceID string, now time.Time) persistedDeviceSnapshot {
+	var lastSeenUnix int64
+	if t, ok := b.lastHeartbeat[deviceID]; ok && !t.IsZero() {
+		lastSeenUnix = t.Unix()
+	}
+	var rtPtr *proto.AgentRuntimeInfo
+	if rt, ok := b.agentRuntimes[deviceID]; ok {
+		rtCopy := rt
+		rtPtr = &rtCopy
+	}
+	var tasksCopy []*proto.Task
+	if src := b.clientTasks[deviceID]; len(src) > 0 {
+		tasksCopy = make([]*proto.Task, 0, len(src))
+		for _, t := range src {
+			if t != nil {
+				tasksCopy = append(tasksCopy, copyAgentTaskSnapshot(t))
+			}
+		}
+	}
+	var reposCopy []string
+	if src := b.clientRepos[deviceID]; len(src) > 0 {
+		reposCopy = append([]string(nil), src...)
+	}
+	var repoDetailsCopy map[string]proto.RepoSummary
+	if src := b.clientRepoDetails[deviceID]; len(src) > 0 {
+		repoDetailsCopy = make(map[string]proto.RepoSummary, len(src))
+		for k, v := range src {
+			repoDetailsCopy[k] = v
+		}
+	}
+	var enginesCopy []proto.EngineInfo
+	if src := b.clientEngines[deviceID]; len(src) > 0 {
+		enginesCopy = make([]proto.EngineInfo, len(src))
+		copy(enginesCopy, src)
+	}
+	var doctorCopy *proto.DoctorReport
+	if src := b.clientDoctor[deviceID]; src != nil {
+		d := *src
+		doctorCopy = &d
+	}
+	var pendingCopy []*proto.ActionCommand
+	if src := b.pendingActions[deviceID]; len(src) > 0 {
+		pendingCopy = make([]*proto.ActionCommand, 0, len(src))
+		for _, act := range src {
+			if act != nil {
+				a := *act
+				pendingCopy = append(pendingCopy, &a)
+			}
+		}
+	}
+	return persistedDeviceSnapshot{
+		DeviceID:       deviceID,
+		Hostname:       b.clientHostname[deviceID],
+		LastSeenUnix:   lastSeenUnix,
+		Tasks:          tasksCopy,
+		Repos:          reposCopy,
+		RepoDetails:    repoDetailsCopy,
+		Engines:        enginesCopy,
+		Doctor:         doctorCopy,
+		Runtime:        rtPtr,
+		PendingActions: pendingCopy,
+		UpdatedAtUnix:  now.Unix(),
+	}
+}
+
+func (b *Broker) startPersistLoop() {
+	b.persistMu.Lock()
+	if b.persistQueue != nil {
+		b.persistMu.Unlock()
+		return
+	}
+	b.persistQueue = make(map[string]persistedDeviceSnapshot)
+	b.persistWake = make(chan struct{}, 1)
+	b.persistStop = make(chan struct{})
+	b.persistDone = make(chan struct{})
+	b.persistClosed = false
+	b.persistMu.Unlock()
+
+	go func() {
+		defer close(b.persistDone)
+		flushAll := func() {
+			b.persistMu.Lock()
+			if len(b.persistQueue) == 0 {
+				b.persistMu.Unlock()
+				return
+			}
+			batch := make([]persistedDeviceSnapshot, 0, len(b.persistQueue))
+			for id, snap := range b.persistQueue {
+				batch = append(batch, snap)
+				delete(b.persistQueue, id)
+			}
+			b.persistMu.Unlock()
+			for _, snap := range batch {
+				if err := b.sqlite.saveSnapshot(snap); err != nil {
+					log.Printf("[AgentServer] 持久化设备快照失败 (%s): %v", snap.DeviceID, err)
+				}
+			}
+		}
+		for {
+			select {
+			case <-b.persistWake:
+				flushAll()
+			case <-b.persistStop:
+				flushAll()
+				return
+			}
+		}
+	}()
+}
+
+func (b *Broker) cancelPendingPersist(deviceID string) {
+	if b == nil || deviceID == "" {
+		return
+	}
+	b.persistMu.Lock()
+	delete(b.persistQueue, deviceID)
+	b.persistMu.Unlock()
+}
+
 func (b *Broker) persistDeviceLocked(deviceID string, force bool) {
 	if b == nil || b.sqlite == nil || deviceID == "" {
 		return
@@ -393,38 +513,47 @@ func (b *Broker) persistDeviceLocked(deviceID string, force bool) {
 			return
 		}
 	}
-	var lastSeenUnix int64
-	if t, ok := b.lastHeartbeat[deviceID]; ok && !t.IsZero() {
-		lastSeenUnix = t.Unix()
-	}
-	var rtPtr *proto.AgentRuntimeInfo
-	if rt, ok := b.agentRuntimes[deviceID]; ok {
-		rtCopy := rt
-		rtPtr = &rtCopy
-	}
-	snap := persistedDeviceSnapshot{
-		DeviceID:       deviceID,
-		Hostname:       b.clientHostname[deviceID],
-		LastSeenUnix:   lastSeenUnix,
-		Tasks:          b.clientTasks[deviceID],
-		Repos:          b.clientRepos[deviceID],
-		RepoDetails:    b.clientRepoDetails[deviceID],
-		Engines:        b.clientEngines[deviceID],
-		Doctor:         b.clientDoctor[deviceID],
-		Runtime:        rtPtr,
-		PendingActions: b.pendingActions[deviceID],
-		UpdatedAtUnix:  now.Unix(),
-	}
-	if err := b.sqlite.saveSnapshot(snap); err != nil {
-		log.Printf("[AgentServer] 持久化设备快照失败 (%s): %v", deviceID, err)
+	snap := clonePersistedSnapshotLocked(b, deviceID, now)
+	b.lastPersistAt[deviceID] = now
+
+	b.persistMu.Lock()
+	if b.persistClosed || b.persistQueue == nil {
+		b.persistMu.Unlock()
 		return
 	}
-	b.lastPersistAt[deviceID] = now
+	b.persistQueue[deviceID] = snap
+	wake := b.persistWake
+	b.persistMu.Unlock()
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+}
+
+func (b *Broker) closeSQLite() error {
+	if b == nil {
+		return nil
+	}
+	b.persistMu.Lock()
+	var doneCh chan struct{}
+	if !b.persistClosed && b.persistStop != nil {
+		b.persistClosed = true
+		doneCh = b.persistDone
+		close(b.persistStop)
+	}
+	b.persistMu.Unlock()
+	if doneCh != nil {
+		<-doneCh
+	}
+	if b.sqlite == nil {
+		return nil
+	}
+	return b.sqlite.Close()
 }
 
 func (s *Server) Close() error {
-	if s == nil || s.broker == nil || s.broker.sqlite == nil {
+	if s == nil || s.broker == nil {
 		return nil
 	}
-	return s.broker.sqlite.Close()
+	return s.broker.closeSQLite()
 }

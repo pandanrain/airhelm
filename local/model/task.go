@@ -13,6 +13,7 @@ func GenerateTaskID() string {
 }
 
 type TaskAttachment = proto.TaskAttachment
+type TokenUsage = proto.TokenUsage
 type ChatMessage = proto.ChatMessage
 type ChatPart = proto.ChatPart
 type TaskStatus = proto.TaskStatus
@@ -23,6 +24,7 @@ type ActionSummary = proto.ActionSummary
 type ActionCommand = proto.ActionCommand
 type ActionACK = proto.ActionACK
 type ApprovalRequest = proto.ApprovalRequest
+type ApprovalRule = proto.ApprovalRule
 type SourcePluginDescriptor = proto.SourcePluginDescriptor
 type SourceItem = proto.SourceItem
 type SourceQueryResult = proto.SourceQueryResult

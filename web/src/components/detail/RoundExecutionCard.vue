@@ -1,15 +1,15 @@
 <template>
   <div
-    v-if="!msg.isWorking && msg.diffStats && msg.diffStats.files > 0"
+    v-if="!msg.isWorking && (hasDiff || hasMetrics)"
     class="round-summary-wrap"
   >
-    <!-- 有代码变更 (极简 Codex 卡片) -->
-    <div class="round-compact-card">
+    <!-- 情况 A: 有代码变更 (极简 Codex 卡片 + 轻量执行指标) -->
+    <div v-if="hasDiff" class="round-compact-card">
       <div class="rc-main-row" @click="$emit('openDiff')">
         <div class="rc-left">
-          <span class="rc-stat font-mono">{{ msg.diffStats.files }} files changed</span>
-          <span class="rc-delta rc-add font-mono">+{{ msg.diffStats.add }}</span>
-          <span class="rc-delta rc-del font-mono">-{{ msg.diffStats.del }}</span>
+          <span class="rc-stat font-mono">{{ msg.diffStats!.files }} files changed</span>
+          <span class="rc-delta rc-add font-mono">+{{ msg.diffStats!.add }}</span>
+          <span class="rc-delta rc-del font-mono">-{{ msg.diffStats!.del }}</span>
           <span class="rc-chevron">›</span>
         </div>
         <button
@@ -27,20 +27,68 @@
           <span class="rc-review-text">Review</span>
         </button>
       </div>
+      <div v-if="hasMetrics" class="rc-metrics-row font-mono">
+        <span v-if="toolStepsCount > 0" class="rc-metric-chip">{{ toolStepsCount }} steps</span>
+        <span v-if="formattedTokens" class="rc-metric-chip" :title="tokenTooltip">{{ formattedTokens }}</span>
+        <span v-if="formattedCost" class="rc-metric-chip is-cost">{{ formattedCost }}</span>
+      </div>
+    </div>
+
+    <!-- 情况 B: 无代码改动但有 Token/步数消耗时，展示单行极简指标胶囊 -->
+    <div v-else class="round-readonly-pill font-mono">
+      <span v-if="toolStepsCount > 0" class="rc-metric-chip">{{ toolStepsCount }} steps</span>
+      <span v-if="formattedTokens" class="rc-metric-chip" :title="tokenTooltip">{{ formattedTokens }}</span>
+      <span v-if="formattedCost" class="rc-metric-chip is-cost">{{ formattedCost }}</span>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { ChatMessage } from '@agent/utils/agentChat'
 
-defineProps<{
+const props = defineProps<{
   msg: ChatMessage
 }>()
 
 defineEmits<{
   (e: 'openDiff'): void
 }>()
+
+const hasDiff = computed(() => Boolean(props.msg.diffStats && props.msg.diffStats.files > 0))
+
+const toolStepsCount = computed(() => {
+  if (!Array.isArray(props.msg.parts)) return 0
+  return props.msg.parts.filter((p) => p.kind === 'tool').length
+})
+
+const formattedTokens = computed(() => {
+  const u = props.msg.usage
+  if (!u) return ''
+  const total = u.totalTokens || ((u.inputTokens || 0) + (u.outputTokens || 0) + (u.cacheReadTokens || 0))
+  if (!total || total <= 0) return ''
+  if (total >= 1000000) return `${(total / 1000000).toFixed(2)}M tok`
+  if (total >= 1000) return `${(total / 1000).toFixed(1)}k tok`
+  return `${total} tok`
+})
+
+const tokenTooltip = computed(() => {
+  const u = props.msg.usage
+  if (!u) return ''
+  const parts: string[] = []
+  if (u.inputTokens) parts.push(`In: ${u.inputTokens.toLocaleString()}`)
+  if (u.outputTokens) parts.push(`Out: ${u.outputTokens.toLocaleString()}`)
+  if (u.cacheReadTokens) parts.push(`Cache: ${u.cacheReadTokens.toLocaleString()}`)
+  return parts.join(' · ')
+})
+
+const formattedCost = computed(() => {
+  const cost = props.msg.usage?.costUsd
+  if (!cost || cost <= 0) return ''
+  return cost < 0.01 ? `$${cost.toFixed(4)}` : `$${cost.toFixed(2)}`
+})
+
+const hasMetrics = computed(() => Boolean(formattedTokens.value || formattedCost.value || (hasDiff.value && toolStepsCount.value > 0)))
 </script>
 
 <style scoped>
@@ -51,7 +99,6 @@ defineEmits<{
   box-sizing: border-box;
 }
 
-/* 情况 A: 有代码变更紧凑卡片 */
 .round-compact-card {
   background: var(--agent-surface, #ffffff);
   border: 1px solid var(--agent-border, #e2e8f0);
@@ -60,7 +107,7 @@ defineEmits<{
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
 }
 
 .rc-main-row {
@@ -77,10 +124,6 @@ defineEmits<{
   align-items: center;
   gap: 6px;
   font-size: 12px;
-}
-
-.rc-icon {
-  font-size: 13px;
 }
 
 .rc-stat {
@@ -140,80 +183,38 @@ defineEmits<{
   line-height: 1;
 }
 
-.rc-test-row {
+.rc-metrics-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--agent-border, #e2e8f0);
 }
 
-.rc-test-chip {
+.rc-metric-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 11px;
-  padding: 1px 6px;
+  font-size: 10.5px;
+  color: var(--agent-text-muted, #64748b);
+  background: var(--agent-canvas, #f8fafc);
+  border: 1px solid var(--agent-border, #e2e8f0);
   border-radius: 4px;
+  padding: 1px 6px;
+  line-height: 1.4;
 }
 
-.rc-test-chip.is-pass {
-  background: var(--agent-green-surface, #f0fdf4);
-  color: var(--agent-green-text, #166534);
-  border: 1px solid var(--agent-green-border, #bbf7d0);
+.rc-metric-chip.is-cost {
+  color: var(--agent-blue-text, #2563eb);
+  background: var(--agent-blue-surface, #eff6ff);
+  border-color: var(--agent-blue-border, #bfdbfe);
 }
 
-.rc-test-chip.is-fail {
-  background: var(--agent-red-surface, #fef2f2);
-  color: var(--agent-red-text, #991b1b);
-  border: 1px solid var(--agent-red-border, #fecaca);
-}
-
-.rc-test-icon {
-  font-weight: bold;
-}
-
-/* 情况 B: 无代码修改极简微胶囊 (高度仅 24px) */
 .round-readonly-pill {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
-  background: var(--agent-canvas, #f8fafc);
-  border: 1px solid var(--agent-border, #edf2f7);
-  border-radius: 6px;
-  padding: 3px 8px;
-  font-size: 11px;
-  color: var(--agent-text-muted, #64748b);
-}
-
-.round-readonly-pill.has-code-evidence {
-  background: var(--agent-green-surface, #f0fdf4);
-  border-color: var(--agent-green-border, #dcfce7);
-  color: var(--agent-green-text, #166534);
-}
-
-.ro-icon {
-  font-size: 11px;
-}
-
-.ro-text {
-  font-weight: 400;
-}
-
-.ro-test-badge {
-  font-size: 10px;
-  padding: 0 5px;
-  border-radius: 3px;
-  font-weight: 500;
-}
-
-.ro-test-badge.is-pass {
-  background: var(--agent-green-surface, #f0fdf4);
-  color: var(--agent-green-text, #166534);
-  border: 1px solid var(--agent-green-border, #bbf7d0);
-}
-
-.ro-test-badge.is-fail {
-  background: var(--agent-red-surface, #fef2f2);
-  color: var(--agent-red-text, #991b1b);
-  border: 1px solid var(--agent-red-border, #fecaca);
 }
 
 .font-mono {

@@ -49,6 +49,7 @@ export const useAgentAuthStore = defineStore('agentAuth', () => {
   const authenticated = ref(false)
   const sessionId = ref('')
   const isAdmin = ref(false)
+  const enrollMode = ref<'open' | 'invite'>('open')
   const cachedSessionId = ref(readLastSessionId())
   const hasSessionHint = computed(() =>
     authenticated.value || (!initialized.value && Boolean(cachedSessionId.value || getStoredAgentSessionToken()))
@@ -145,6 +146,7 @@ export const useAgentAuthStore = defineStore('agentAuth', () => {
       try {
         const res = await getAgentSession()
         if (revision === sessionRevision) {
+          enrollMode.value = res?.enrollMode === 'invite' ? 'invite' : 'open'
           updateSession(res?.sessionId || '', res?.authenticated && Array.isArray(res.devices) ? res.devices : [], Boolean(res?.isAdmin))
         }
       } catch {
@@ -235,6 +237,7 @@ export const useAgentAuthStore = defineStore('agentAuth', () => {
     authenticated,
     sessionId,
     isAdmin,
+    enrollMode,
     cachedSessionId,
     hasSessionHint,
     devices,

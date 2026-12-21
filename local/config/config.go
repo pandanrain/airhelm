@@ -308,8 +308,13 @@ func (c *AgentConfig) GetOrDiscoverRepo(repoName string) (*RepoConfig, error) {
 	return nil, fmt.Errorf("未在工作区或配置中找到仓库 %s (当前可用仓库: %s)", cleanName, strings.Join(available, ", "))
 }
 
-// InitWorkspaceProject 在工作区根目录下安全创建空项目目录，初始化 Git（含首个提交以便创建 worktree），并写入 config.yaml。
-func (c *AgentConfig) InitWorkspaceProject(name string) (RepoConfig, error) {
+// InitWorkspaceProject 在指定路径或工作区根目录下创建/绑定项目并写入 config.yaml。
+// 若传入自定义路径：
+//   - 目录已存在：直接注册为托管项目（不破坏现有文件与 Git 历史）；
+//   - 目录不存在：创建目录并初始化 Git 仓库（main 分支 + 初始提交）。
+//
+// 若未传入路径：默认在 workspace_root/<name> 下新建并初始化空 Git 项目。
+func (c *AgentConfig) InitWorkspaceProject(name string, customPath ...string) (RepoConfig, error) {
 	if c == nil {
 		return RepoConfig{}, fmt.Errorf("配置未初始化")
 	}
@@ -321,28 +326,76 @@ func (c *AgentConfig) InitWorkspaceProject(name string) (RepoConfig, error) {
 	if cleanName == "." || cleanName == ".." || strings.Contains(cleanName, "..") || !validRepoName.MatchString(cleanName) {
 		return RepoConfig{}, fmt.Errorf("项目名称仅支持字母、数字、下划线、点与中划线")
 	}
-	cleanRoot := strings.TrimSpace(c.WorkspaceRoot)
-	if cleanRoot == "" {
-		return RepoConfig{}, fmt.Errorf("本地未配置 workspace_root，无法初始化空项目")
-	}
-	cleanRoot = filepath.Clean(cleanRoot)
-	if err := os.MkdirAll(cleanRoot, 0755); err != nil {
-		return RepoConfig{}, fmt.Errorf("工作区根目录不可访问: %w", err)
-	}
-	targetDir := filepath.Join(cleanRoot, cleanName)
-	if !strings.HasPrefix(targetDir, cleanRoot+string(filepath.Separator)) || model.IsProtectedUserPath(targetDir) {
-		return RepoConfig{}, fmt.Errorf("目标路径越界或属于受保护目录")
-	}
-	if _, err := os.Stat(targetDir); err == nil {
-		return RepoConfig{}, fmt.Errorf("工作区目录下已存在同名文件夹【%s】", cleanName)
-	} else if !os.IsNotExist(err) {
-		return RepoConfig{}, fmt.Errorf("检查目录失败: %w", err)
-	}
 	if c.Repos == nil {
 		c.Repos = make(map[string]RepoConfig)
 	}
 	if _, exists := c.Repos[cleanName]; exists {
 		return RepoConfig{}, fmt.Errorf("项目【%s】已在配置中存在", cleanName)
+	}
+
+	rawCustomPath := ""
+	if len(customPath) > 0 {
+		rawCustomPath = strings.TrimSpace(customPath[0])
+	}
+
+	var targetDir string
+	if rawCustomPath != "" {
+		if strings.ContainsAny(rawCustomPath, "\r\n\t\x00") {
+			return RepoConfig{}, fmt.Errorf("项目路径包含非法字符")
+		}
+		expanded := rawCustomPath
+		if expanded == "~" || strings.HasPrefix(expanded, "~/") || strings.HasPrefix(expanded, `~\`) {
+			home, err := os.UserHomeDir()
+			if err != nil || strings.TrimSpace(home) == "" {
+				return RepoConfig{}, fmt.Errorf("无法解析用户主目录路径")
+			}
+			if expanded == "~" {
+				expanded = home
+			} else {
+				expanded = filepath.Join(home, expanded[2:])
+			}
+		}
+		if !filepath.IsAbs(expanded) {
+			cleanRoot := strings.TrimSpace(c.WorkspaceRoot)
+			if cleanRoot == "" {
+				return RepoConfig{}, fmt.Errorf("请填写绝对路径（如 ~/workspace/%s 或 /Users/...）", cleanName)
+			}
+			expanded = filepath.Join(filepath.Clean(cleanRoot), expanded)
+		}
+		targetDir = filepath.Clean(expanded)
+		if model.IsProtectedUserPath(targetDir) {
+			return RepoConfig{}, fmt.Errorf("目标路径属于受保护目录，请选择具体项目文件夹")
+		}
+
+		if fi, err := os.Stat(targetDir); err == nil {
+			if !fi.IsDir() {
+				return RepoConfig{}, fmt.Errorf("指定路径不是文件夹: %s", targetDir)
+			}
+			newCfg := c.registerDiscoveredRepo(cleanName, targetDir)
+			c.InvalidateReposCache()
+			c.DiscoverRepoSummaries(true)
+			return newCfg, nil
+		} else if !os.IsNotExist(err) {
+			return RepoConfig{}, fmt.Errorf("检查目录失败: %w", err)
+		}
+	} else {
+		cleanRoot := strings.TrimSpace(c.WorkspaceRoot)
+		if cleanRoot == "" {
+			return RepoConfig{}, fmt.Errorf("本地未配置 workspace_root，请填写项目路径")
+		}
+		cleanRoot = filepath.Clean(cleanRoot)
+		if err := os.MkdirAll(cleanRoot, 0755); err != nil {
+			return RepoConfig{}, fmt.Errorf("工作区根目录不可访问: %w", err)
+		}
+		targetDir = filepath.Join(cleanRoot, cleanName)
+		if !strings.HasPrefix(targetDir, cleanRoot+string(filepath.Separator)) || model.IsProtectedUserPath(targetDir) {
+			return RepoConfig{}, fmt.Errorf("目标路径越界或属于受保护目录")
+		}
+		if _, err := os.Stat(targetDir); err == nil {
+			return RepoConfig{}, fmt.Errorf("工作区目录下已存在同名文件夹【%s】", cleanName)
+		} else if !os.IsNotExist(err) {
+			return RepoConfig{}, fmt.Errorf("检查目录失败: %w", err)
+		}
 	}
 
 	if err := os.MkdirAll(targetDir, 0755); err != nil {

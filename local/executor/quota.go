@@ -50,8 +50,8 @@ func (m *ExecutorManager) canAcquireEngineLocked(engine string, maxEngineConc in
 	return m.runningCountForEngineLocked(engine) < maxEngineConc
 }
 
-func (m *ExecutorManager) hasQueuedTaskForEngineLocked(engine string) bool {
-	if engine == "" {
+func (m *ExecutorManager) hasQueuedTaskForEngineLocked(engine string, maxEngineConc int) bool {
+	if engine == "" || maxEngineConc <= 0 {
 		return false
 	}
 	for _, id := range m.slotQueue {
@@ -62,13 +62,63 @@ func (m *ExecutorManager) hasQueuedTaskForEngineLocked(engine string) bool {
 	return false
 }
 
+func normalizeWorkspaceKey(workspacePath string) string {
+	trimmed := strings.TrimSpace(workspacePath)
+	if trimmed == "" {
+		return ""
+	}
+	return filepath.Clean(trimmed)
+}
+
+func (m *ExecutorManager) hasWorkspaceConflictLocked(workspacePath string, readOnly bool) bool {
+	if readOnly {
+		return false
+	}
+	key := normalizeWorkspaceKey(workspacePath)
+	if key == "" {
+		return false
+	}
+	for _, inst := range m.processes {
+		if inst == nil || inst.ReadOnly {
+			continue
+		}
+		if normalizeWorkspaceKey(inst.WorkspacePath) == key {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *ExecutorManager) hasQueuedTaskForWorkspaceLocked(workspacePath string, readOnly bool) bool {
+	if readOnly {
+		return false
+	}
+	key := normalizeWorkspaceKey(workspacePath)
+	if key == "" {
+		return false
+	}
+	for _, id := range m.slotQueue {
+		meta, ok := m.pendingMeta[id]
+		if ok && !meta.ReadOnly && normalizeWorkspaceKey(meta.WorkspacePath) == key {
+			return true
+		}
+	}
+	return false
+}
+
 // TryAcquireSlotForEngine 尝试获取设备执行槽，同时尊重外部引擎声明的单引擎并发上限（maxEngineConc > 0）。
 func (m *ExecutorManager) TryAcquireSlotForEngine(taskID, engine string, maxEngineConc int, runner func() error) (granted bool, queuePos int) {
+	return m.TryAcquireSlotForExecution(taskID, engine, maxEngineConc, "", false, runner)
+}
+
+// TryAcquireSlotForExecution 尝试获取设备执行槽，同时尊重单引擎并发上限与同仓库写入互斥。
+func (m *ExecutorManager) TryAcquireSlotForExecution(taskID, engine string, maxEngineConc int, workspacePath string, readOnly bool, runner func() error) (granted bool, queuePos int) {
 	cfg, err := config.LoadConfig()
 	if err != nil {
 		cfg = config.DefaultConfig()
 	}
 	maxSlots := cfg.GetMaxConcurrentSlots()
+	wsKey := normalizeWorkspaceKey(workspacePath)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -80,19 +130,22 @@ func (m *ExecutorManager) TryAcquireSlotForEngine(taskID, engine string, maxEngi
 		m.pendingMeta = make(map[string]slotMeta)
 	}
 
-	// 1. 若全局槽位未满，且该引擎未达自身并发上限且无同类任务在排队：
+	// 1. 若全局槽位未满、引擎未达单实例并发上限且同仓库无写入冲突：
 	//    - 若队列全空，直接授予；
-	//    - 若队列非空但只堵着别的受限引擎任务，也允许无冲突任务直接运行避免队头阻塞。
-	canRunNow := len(m.processes) < maxSlots && m.canAcquireEngineLocked(engine, maxEngineConc)
+	//    - 若队列非空但只堵着别的受限引擎或别的仓库任务，也允许无冲突任务直接运行避免队头阻塞。
+	canRunNow := len(m.processes) < maxSlots &&
+		m.canAcquireEngineLocked(engine, maxEngineConc) &&
+		!m.hasWorkspaceConflictLocked(wsKey, readOnly)
 	if canRunNow {
 		if len(m.slotQueue) == 0 {
 			return true, 0
 		}
-		if !m.hasQueuedTaskForEngineLocked(engine) {
+		if !m.hasQueuedTaskForEngineLocked(engine, maxEngineConc) && !m.hasQueuedTaskForWorkspaceLocked(wsKey, readOnly) {
 			noRunnableQueued := true
 			for _, id := range m.slotQueue {
 				meta := m.pendingMeta[id]
-				if m.canAcquireEngineLocked(meta.Engine, meta.MaxEngineConcurrency) {
+				if m.canAcquireEngineLocked(meta.Engine, meta.MaxEngineConcurrency) &&
+					!m.hasWorkspaceConflictLocked(meta.WorkspacePath, meta.ReadOnly) {
 					noRunnableQueued = false
 					break
 				}
@@ -103,7 +156,7 @@ func (m *ExecutorManager) TryAcquireSlotForEngine(taskID, engine string, maxEngi
 		}
 	}
 
-	// 2. 槽位已满或引擎并发受限：进入排队队列
+	// 2. 槽位已满、引擎并发受限或同仓库写入互斥：进入排队队列
 	inQueue := false
 	for _, id := range m.slotQueue {
 		if id == taskID {
@@ -120,6 +173,8 @@ func (m *ExecutorManager) TryAcquireSlotForEngine(taskID, engine string, maxEngi
 	m.pendingMeta[taskID] = slotMeta{
 		Engine:               engine,
 		MaxEngineConcurrency: maxEngineConc,
+		WorkspacePath:        wsKey,
+		ReadOnly:             readOnly,
 	}
 
 	// 计算当前任务在队列中的位置 (1-based)
@@ -147,12 +202,13 @@ func (m *ExecutorManager) ReleaseSlot(taskID string) {
 		return
 	}
 
-	// 检查是否有排队等待执行槽且当前引擎并发允许的任务
+	// 检查是否有排队等待执行槽且当前引擎并发及同仓库写入均允许的任务
 	var nextTaskID string
 	var nextRunner func() error
 	for idx, queuedID := range m.slotQueue {
 		meta := m.pendingMeta[queuedID]
-		if !m.canAcquireEngineLocked(meta.Engine, meta.MaxEngineConcurrency) {
+		if !m.canAcquireEngineLocked(meta.Engine, meta.MaxEngineConcurrency) ||
+			m.hasWorkspaceConflictLocked(meta.WorkspacePath, meta.ReadOnly) {
 			continue
 		}
 		nextTaskID = queuedID

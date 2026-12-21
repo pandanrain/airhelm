@@ -479,6 +479,36 @@ func TestRoomAgentMaxRepliesQuota(t *testing.T) {
 	_ = json.Unmarshal(bindRec.Body.Bytes(), &bindResp)
 	agentID := bindResp.Data.Agents[0].ID
 
+	// Owner A sees their own MaxReplies; join system message must NOT leak the personal limit.
+	if bindResp.Data.Agents[0].MaxReplies != 2 {
+		t.Fatalf("expected owner to see maxReplies=2, got %d", bindResp.Data.Agents[0].MaxReplies)
+	}
+	for _, m := range bindResp.Data.Messages {
+		if m.Kind == "system" && strings.Contains(m.Content, "限回复") {
+			t.Fatalf("system join message must not expose personal reply limit, got %q", m.Content)
+		}
+	}
+
+	getDetail := func(token string) proto.RoomSnapshot {
+		req := httptest.NewRequest(http.MethodGet, "/api/agent/rooms/detail?id="+roomID, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("get room detail failed: %d %s", rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Data proto.RoomSnapshot `json:"data"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out.Data
+	}
+
+	// Non-owner B must NOT see A's personal MaxReplies or ReplyCount.
+	if bSnap := getDetail(tokenB); bSnap.Agents[0].MaxReplies != 0 || bSnap.Agents[0].ReplyCount != 0 {
+		t.Fatalf("expected non-owner to see redacted quota (0/0), got %d/%d", bSnap.Agents[0].ReplyCount, bSnap.Agents[0].MaxReplies)
+	}
+
 	sendMention := func(text string) proto.RoomSnapshot {
 		body, _ := json.Marshal(proto.SendRoomMessageRequest{Content: text})
 		req := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/messages?roomId="+roomID, bytes.NewReader(body))
@@ -518,21 +548,27 @@ func TestRoomAgentMaxRepliesQuota(t *testing.T) {
 	}
 
 	snap1 := sendMention("@devA 第1次")
-	if snap1.Agents[0].ReplyCount != 1 {
-		t.Fatalf("expected replyCount=1, got %d", snap1.Agents[0].ReplyCount)
+	if snap1.Agents[0].ReplyCount != 0 || snap1.Agents[0].MaxReplies != 0 {
+		t.Fatalf("expected non-owner snapshot to hide quota, got %d/%d", snap1.Agents[0].ReplyCount, snap1.Agents[0].MaxReplies)
+	}
+	if aSnap := getDetail(tokenA); aSnap.Agents[0].ReplyCount != 1 {
+		t.Fatalf("expected owner to see replyCount=1, got %d", aSnap.Agents[0].ReplyCount)
 	}
 	snap2 := sendMention("@devA 第2次")
-	if snap2.Agents[0].ReplyCount != 2 {
-		t.Fatalf("expected replyCount=2, got %d", snap2.Agents[0].ReplyCount)
+	if snap2.Agents[0].ReplyCount != 0 || snap2.Agents[0].MaxReplies != 0 {
+		t.Fatalf("expected non-owner snapshot to hide quota, got %d/%d", snap2.Agents[0].ReplyCount, snap2.Agents[0].MaxReplies)
+	}
+	if aSnap := getDetail(tokenA); aSnap.Agents[0].ReplyCount != 2 {
+		t.Fatalf("expected owner to see replyCount=2, got %d", aSnap.Agents[0].ReplyCount)
 	}
 	if got := pullActions(); len(got) != 2 {
 		t.Fatalf("expected 2 dispatched actions, got %d", len(got))
 	}
 
-	// 3rd request exceeds MaxReplies=2 -> must NOT dispatch to devA
+	// 3rd request exceeds MaxReplies=2 -> must NOT dispatch to devA and returns expected error
 	snap3 := sendMention("@devA 第3次")
-	if snap3.Agents[0].ReplyCount != 2 {
-		t.Fatalf("expected replyCount to remain capped at 2, got %d", snap3.Agents[0].ReplyCount)
+	if aSnap := getDetail(tokenA); aSnap.Agents[0].ReplyCount != 2 {
+		t.Fatalf("expected owner replyCount to remain capped at 2, got %d", aSnap.Agents[0].ReplyCount)
 	}
 	lastMsg := snap3.Messages[len(snap3.Messages)-1]
 	if lastMsg.Status != "failed" || lastMsg.Error == "" {
@@ -561,9 +597,9 @@ func TestRoomAgentMaxRepliesQuota(t *testing.T) {
 	if resetRec.Code != http.StatusOK {
 		t.Fatalf("owner reset failed: %d %s", resetRec.Code, resetRec.Body.String())
 	}
-	snap4 := sendMention("@devA 第4次")
-	if snap4.Agents[0].ReplyCount != 1 {
-		t.Fatalf("expected replyCount=1 after reset + 1st new reply, got %d", snap4.Agents[0].ReplyCount)
+	_ = sendMention("@devA 第4次")
+	if aSnap := getDetail(tokenA); aSnap.Agents[0].ReplyCount != 1 {
+		t.Fatalf("expected owner replyCount=1 after reset + 1st new reply, got %d", aSnap.Agents[0].ReplyCount)
 	}
 	if got := pullActions(); len(got) != 1 {
 		t.Fatalf("expected 1 dispatched action after reset, got %d", len(got))

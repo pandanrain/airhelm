@@ -101,6 +101,13 @@ export interface ChatMessage {
   isTestingReady?: boolean
   isFailed?: boolean
   errorMessage?: string
+  usage?: {
+    inputTokens?: number
+    outputTokens?: number
+    cacheReadTokens?: number
+    totalTokens?: number
+    costUsd?: number
+  }
   timestamp?: string
   messageKind?: string
   senderTaskId?: string
@@ -720,6 +727,7 @@ export function buildChatMessagesFromTask(task: any): ChatMessage[] {
           isFailed: isMsgFailed,
           errorMessage: msgErrorMessage,
           mrInfo: msgMrInfo,
+          usage: item.usage,
           timestamp: item.createdAt || task.updatedAt,
         })
       }

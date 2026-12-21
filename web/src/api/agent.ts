@@ -102,6 +102,7 @@ export interface AgentSessionStatusResponse {
   authenticated: boolean
   sessionId?: string
   isAdmin?: boolean
+  enrollMode?: 'invite' | 'open' | string
   devices: PairedDeviceInfo[]
 }
 
@@ -255,6 +256,22 @@ export interface NativeCapabilities {
   reason?: string
 }
 
+export interface TokenUsage {
+  inputTokens?: number
+  outputTokens?: number
+  cacheReadTokens?: number
+  totalTokens?: number
+  costUsd?: number
+}
+
+export interface ApprovalRule {
+  id: string
+  kind: 'readonly_test' | 'write_dir' | string
+  pattern?: string
+  label?: string
+  createdAt?: string
+}
+
 export interface ApprovalRequest {
   id: string
   kind?: string
@@ -264,6 +281,7 @@ export interface ApprovalRequest {
   summary: string
   toolName?: string
   command?: string
+  suggestedDir?: string
   runtime?: boolean
   prompt?: string
   promptPreview?: string
@@ -329,6 +347,7 @@ export interface AgentTask {
   approvalMode?: 'auto' | 'ask' | 'read-only' | string
   approvedVersion?: number
   pendingApproval?: ApprovalRequest
+  approvalRules?: ApprovalRule[]
   deviceId?: string
   clientHostname?: string
   parentTaskId?: string
@@ -379,8 +398,64 @@ export const deleteAgentTask = (id: string, deviceId?: string): Promise<{ id: st
 export const getAgentProjects = (): Promise<{ projects: string[] }> => agentApi.get('/agent/projects')
 export const postAgentProject = (project: string, action: 'add' | 'remove', deviceId?: string): Promise<{ projects: string[] }> =>
   agentApi.post('/agent/projects', { project, action }, { params: { deviceId } })
-export const initAgentProject = (name: string, deviceId?: string): Promise<{ project: string; deviceId: string; projects: string[] }> =>
-  agentApi.post('/agent/projects/init', { name, deviceId })
+export const initAgentProject = (name: string, deviceId?: string, path?: string): Promise<{ project: string; path?: string; deviceId: string; projects: string[] }> =>
+  agentApi.post('/agent/projects/init', { name, deviceId, path: path?.trim() || undefined })
+
+export interface BrowseDirEntry {
+  name: string
+  path: string
+  isGit?: boolean
+}
+
+export interface BrowseDirsResponse {
+  deviceId: string
+  path: string
+  parent?: string
+  home?: string
+  workspaceRoot?: string
+  entries: BrowseDirEntry[]
+}
+
+export const browseAgentDirs = (deviceId?: string, path?: string, showHidden = false): Promise<BrowseDirsResponse> =>
+  agentApi.get('/agent/projects/browse', {
+    params: {
+      deviceId: deviceId || undefined,
+      path: path?.trim() || undefined,
+      showHidden: showHidden ? '1' : undefined,
+    }
+  })
+
+export interface DeviceWebhookConfig {
+  name?: string
+  url: string
+  type?: '' | 'feishu' | 'slack' | 'discord' | 'webhook' | string
+  events?: string[]
+  secret?: string
+  hasSecret?: boolean
+  enabled: boolean
+}
+
+export interface DeviceConfig {
+  workspaceRoot: string
+  defaultEngine: string
+  approvalMode: '' | 'auto' | 'ask' | 'read-only' | string
+  headlessTimeoutSec: number
+  maxConcurrentSlots: number
+  maxWorktrees: number
+  worktreeIdleTtlHours: number
+  webhooks: DeviceWebhookConfig[]
+}
+
+export const getAgentDeviceConfig = (deviceId?: string): Promise<{ deviceId: string; config: DeviceConfig }> =>
+  agentApi.get('/agent/config', { params: { deviceId: deviceId || undefined } })
+
+export const updateAgentDeviceConfig = (
+  config: DeviceConfig,
+  deviceId?: string
+): Promise<{ deviceId: string; config: DeviceConfig }> =>
+  agentApi.post('/agent/config', { ...config, deviceId: deviceId || undefined }, {
+    params: { deviceId: deviceId || undefined }
+  })
 export const getAgentEngines = (refresh = false, engine?: string, deviceId?: string): Promise<{ engines: EngineInfo[]; refreshing?: boolean; online?: boolean }> =>
   agentApi.get('/agent/engines', { params: { refresh: refresh ? 'true' : undefined, engine, deviceId } })
 

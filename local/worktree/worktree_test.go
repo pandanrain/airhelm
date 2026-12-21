@@ -247,3 +247,62 @@ func TestSaveAttachmentsToWorktree_BlocksOutsidePathRead(t *testing.T) {
 		t.Fatal("secret file outside worktree was copied into worktree")
 	}
 }
+
+func TestRevertFileAndRollbackToBaseline(t *testing.T) {
+	tempBase := t.TempDir()
+	repo := initTestGitRepo(t, filepath.Join(tempBase, "repo"))
+	worktreeDir := filepath.Join(tempBase, "worktrees", "task-revert")
+	baseSHA, err := EnsureWorktree(repo, "fix/revert-test", worktreeDir, "main")
+	if err != nil {
+		t.Fatalf("EnsureWorktree failed: %v", err)
+	}
+
+	taskMd := filepath.Join(worktreeDir, ".agent_task.md")
+	_ = os.WriteFile(taskMd, []byte("# Task Context\n"), 0644)
+
+	readmePath := filepath.Join(worktreeDir, "README.md")
+	_ = os.WriteFile(readmePath, []byte("# Modified Readme\n"), 0644)
+	untrackedPath := filepath.Join(worktreeDir, "sub", "new_file.go")
+	_ = os.MkdirAll(filepath.Dir(untrackedPath), 0755)
+	_ = os.WriteFile(untrackedPath, []byte("package sub\n"), 0644)
+
+	if err := RevertFile(worktreeDir, "../outside.txt", baseSHA); err == nil {
+		t.Fatal("expected path traversal to be rejected")
+	}
+	if err := RevertFile(worktreeDir, ".agent_task.md", baseSHA); err == nil {
+		t.Fatal("expected .agent_task.md revert to be rejected")
+	}
+
+	if err := RevertFile(worktreeDir, "README.md", baseSHA); err != nil {
+		t.Fatalf("RevertFile tracked failed: %v", err)
+	}
+	readmeData, _ := os.ReadFile(readmePath)
+	if string(readmeData) != "# Test Repo\n" {
+		t.Fatalf("expected README.md restored to baseline, got %q", string(readmeData))
+	}
+	if _, err := os.Stat(untrackedPath); err != nil {
+		t.Fatalf("untracked file should remain after reverting README.md: %v", err)
+	}
+
+	if err := RevertFile(worktreeDir, "sub/new_file.go", baseSHA); err != nil {
+		t.Fatalf("RevertFile untracked failed: %v", err)
+	}
+	if _, err := os.Stat(untrackedPath); !os.IsNotExist(err) {
+		t.Fatalf("expected untracked file removed after RevertFile")
+	}
+
+	_ = os.WriteFile(readmePath, []byte("# Dirty Again\n"), 0644)
+	_ = os.WriteFile(filepath.Join(worktreeDir, "extra.go"), []byte("package main\n"), 0644)
+	if !HasRealChanges(worktreeDir, baseSHA) {
+		t.Fatal("expected HasRealChanges true before rollback")
+	}
+	if err := RollbackToBaseline(worktreeDir, baseSHA); err != nil {
+		t.Fatalf("RollbackToBaseline failed: %v", err)
+	}
+	if HasRealChanges(worktreeDir, baseSHA) {
+		t.Fatal("expected HasRealChanges false after RollbackToBaseline")
+	}
+	if _, err := os.Stat(taskMd); err != nil {
+		t.Fatalf("expected .agent_task.md preserved after RollbackToBaseline: %v", err)
+	}
+}

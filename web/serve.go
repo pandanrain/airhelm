@@ -225,6 +225,14 @@ func spa(dist fs.FS) http.Handler {
 
 func pagePath(path string) bool {
 	path = strings.TrimSuffix(path, "/")
-	id, task := strings.CutPrefix(path, "tasks/")
-	return path == "" || path == "about" || (task && id != "" && !strings.Contains(id, "/"))
+	if path == "" || path == "about" || path == "rooms" {
+		return true
+	}
+	if id, ok := strings.CutPrefix(path, "tasks/"); ok && id != "" && !strings.Contains(id, "/") {
+		return true
+	}
+	if id, ok := strings.CutPrefix(path, "rooms/"); ok && id != "" && !strings.Contains(id, "/") {
+		return true
+	}
+	return false
 }

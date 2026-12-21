@@ -30,6 +30,7 @@ import {
   useEngineStatus
 } from '@agent/composables/useAgentEngines'
 import { devicePrefScopeKey, hydrateSessionPrefs, syncSessionPrefsPatch } from '@agent/utils/sessionPrefs'
+import { getPendingRoomJoin } from '@agent/utils/pendingRoomJoin'
 import { applyTaskAlertsPref, isTerminalTaskStatus, notifyTaskFinished, syncWebPushSubscriptionIfEnabled } from '@agent/utils/notifications'
 import {
   agentDeviceStorageKey,
@@ -42,6 +43,30 @@ import {
   TASK_UPDATED_EVENT,
   TASK_DELETED_EVENT
 } from '@agent/utils/tasksCache'
+import {
+  PLATFORM_OPTIONS,
+  BUILTIN_PLATFORMS,
+  DRAFT_CLAIM_KEY,
+  PINNED_TASKS_KEY,
+  HIDDEN_PROJECTS_KEY,
+  USER_REPO_CONFIGS_KEY,
+  PREFERRED_REPO_KEY,
+  mapEngineToPlatform,
+  loadInitialPlatformFilter,
+  loadSavedExpandedProjects,
+  loadSavedEmptyProjectsExpanded,
+  loadClaimDraft,
+  saveClaimDraft,
+  loadPinnedTaskIds,
+  loadDevicePreferenceValue,
+  saveDevicePreferenceValue,
+  stripEnginePrefix,
+  loadLastReadMap,
+  taskLastReadMap,
+  markTaskAsRead,
+  type PlatformFilterType,
+  type PlatformOption,
+} from '@agent/composables/tasks/useTasksStorage'
 
 export interface AttachedFile {
   id?: string
@@ -82,137 +107,21 @@ export interface ProjectGroup {
   runningCount: number
 }
 
-export type PlatformFilterType = string
-
-export interface PlatformOption {
-  value: PlatformFilterType
-  label: string
-  desc: string
-  icon?: string
-}
-
-export const PLATFORM_OPTIONS: PlatformOption[] = [
-  { value: 'claude', label: 'Claude Code', desc: 'Anthropic Claude Code CLI' },
-  { value: 'codex', label: 'Codex', desc: 'OpenAI Codex Framework' },
-  { value: 'antigravity', label: 'Antigravity', desc: 'Google DeepMind Agent' },
-  { value: 'deepseek', label: 'DeepSeek', desc: 'DeepSeek AI Agent' },
-  { value: 'codebuddy', label: 'CodeBuddy', desc: 'Tencent CodeBuddy CLI' }
-]
-
-const BUILTIN_PLATFORMS = new Set(['claude', 'codex', 'antigravity', 'deepseek', 'codebuddy'])
-
-export function mapEngineToPlatform(engine?: string): PlatformFilterType {
-  const eng = (engine || '').trim().toLowerCase()
-  if (!eng) return 'codex'
-  if (eng.includes('claude') || eng === 'cc' || eng.startsWith('claude:')) {
-    return 'claude'
-  }
-  if (eng === 'antigravity' || eng === 'agy' || eng === 'gemini') {
-    return 'antigravity'
-  }
-  if (eng.includes('deepseek') || eng === 'ds' || eng.startsWith('ds:')) {
-    return 'deepseek'
-  }
-  if (eng.includes('codebuddy') || eng === 'cbc' || eng === 'cb') {
-    return 'codebuddy'
-  }
-  if (eng === 'codex' || eng === 'cdx') {
-    return 'codex'
-  }
-  return eng
-}
-
-
-export { agentDeviceStorageKey }
-
-function loadInitialPlatformFilter(): PlatformFilterType {
-  if (typeof window !== 'undefined') {
-    const saved = (localStorage.getItem('airhelm_platform_filter') || '').trim().toLowerCase()
-    if (saved) {
-      return saved
-    }
-    const preferredEng = localStorage.getItem('airhelm_preferred_engine')
-    if (preferredEng) {
-      const p = mapEngineToPlatform(preferredEng)
-      if (p) return p
-    }
-  }
-  return 'antigravity'
-}
-
-function loadSavedExpandedProjects(): Record<string, boolean> {
-  if (typeof window === 'undefined') return {}
-  try {
-    const raw = localStorage.getItem('airhelm_expanded_projects')
-    if (raw) return JSON.parse(raw)
-  } catch {}
-  return {}
-}
-
-function loadSavedEmptyProjectsExpanded(): boolean {
-  if (typeof window === 'undefined') return false
-  try {
-    return localStorage.getItem('airhelm_empty_projects_expanded') === 'true'
-  } catch {}
-  return false
+export {
+  agentDeviceStorageKey,
+  PLATFORM_OPTIONS,
+  mapEngineToPlatform,
+  taskLastReadMap,
+  stripEnginePrefix,
+  loadLastReadMap,
+  markTaskAsRead,
+  type PlatformFilterType,
+  type PlatformOption,
 }
 
 const platformFilter = ref<PlatformFilterType>(loadInitialPlatformFilter())
 const globalExpandedProjects = ref<Record<string, boolean>>(loadSavedExpandedProjects())
 const globalEmptyProjectsExpanded = ref<boolean>(loadSavedEmptyProjectsExpanded())
-
-export const taskLastReadMap = ref<Record<string, number>>({})
-
-export function stripEnginePrefix(id: string): string {
-  if (!id) return ''
-  const idx = id.indexOf(':')
-  return idx >= 0 ? id.slice(idx + 1) : id
-}
-
-export function loadLastReadMap(): Record<string, number> {
-  if (typeof window === 'undefined') return {}
-  try {
-    return JSON.parse(localStorage.getItem('airhelm_task_last_read_map') || '{}')
-  } catch {
-    return {}
-  }
-}
-
-taskLastReadMap.value = loadLastReadMap()
-
-export function markTaskAsRead(taskId: string, updatedAt?: string) {
-  if (!taskId) return
-  const currentMap = loadLastReadMap()
-  const taskUpTime = updatedAt ? new Date(updatedAt).getTime() : 0
-  const readTime = Math.max(Date.now(), taskUpTime)
-  const bareId = stripEnginePrefix(taskId)
-
-  // 双向记录：带前缀与原生 ID 均记录已读时间戳，杜绝不同视图 ID 格式差异导致漏标
-  currentMap[taskId] = readTime
-  if (bareId && bareId !== taskId) {
-    currentMap[bareId] = readTime
-  }
-  taskLastReadMap.value = currentMap
-
-  if (typeof window !== 'undefined') {
-    try {
-      localStorage.setItem('airhelm_task_last_read_map', JSON.stringify(currentMap))
-      syncSessionPrefsPatch({ taskLastReadMap: currentMap })
-      window.dispatchEvent(new CustomEvent('airhelm-task-read', { detail: { taskId, readTime } }))
-    } catch {}
-  }
-}
-
-if (typeof window !== 'undefined') {
-  window.addEventListener('airhelm-task-read', (e: any) => {
-    if (e?.detail?.taskId && e?.detail?.readTime) {
-      taskLastReadMap.value = {
-        ...taskLastReadMap.value,
-        [e.detail.taskId]: e.detail.readTime
-      }
-    }
-  })
-}
 
 export function useAgentTasksPage() {
 const agentAuth = useAgentAuthStore()
@@ -243,6 +152,11 @@ function closePairModal() {
 function onPairedSuccess() {
   showPairModal.value = false
   pendingPairCode.value = ''
+  const pendingRoomJoin = getPendingRoomJoin()
+  if (pendingRoomJoin) {
+    void router.replace({ path: '/rooms', query: { join: pendingRoomJoin } })
+    return
+  }
   if (route.query.pair) {
     const nextQuery = { ...route.query }
     delete nextQuery.pair
@@ -286,60 +200,28 @@ function selectDevice(deviceId: string) {
   prevTaskStatusMap.clear()
 }
 
-function deviceStorageKey(base: string) {
-  return agentDeviceStorageKey(base, agentAuth.sessionId, selectedDeviceId.value)
-}
-
 function loadDevicePreference<T>(base: string, fallback: T): T {
-  if (!selectedDeviceId.value) return fallback
-  try {
-    const value = localStorage.getItem(deviceStorageKey(base))
-    if (value !== null) return JSON.parse(value) as T
-  } catch {}
-  return fallback
+  return loadDevicePreferenceValue(agentAuth.sessionId, selectedDeviceId.value, base, fallback)
 }
 
 function saveDevicePreference(base: string, value: unknown) {
-  if (!selectedDeviceId.value) return
-  try { localStorage.setItem(deviceStorageKey(base), JSON.stringify(value)) } catch {}
+  saveDevicePreferenceValue(agentAuth.sessionId, selectedDeviceId.value, base, value)
 }
 
 function toggleArchivedView() {
   viewMode.value = viewMode.value === 'archived' ? 'active' : 'archived'
 }
 
-const DRAFT_CLAIM_KEY = 'airhelm_draft_claim'
-
-function loadClaimDraft(): string {
-  if (typeof window === 'undefined') return ''
-  try {
-    return localStorage.getItem(DRAFT_CLAIM_KEY) || ''
-  } catch {}
-  return ''
-}
-
 const claimInput = ref(loadClaimDraft())
 
 watch(claimInput, (val) => {
-  if (typeof window !== 'undefined') {
-    try {
-      if (val && val.trim()) {
-        localStorage.setItem(DRAFT_CLAIM_KEY, val)
-      } else {
-        localStorage.removeItem(DRAFT_CLAIM_KEY)
-      }
-    } catch {}
-  }
+  saveClaimDraft(val)
 })
 const submitting = ref(false)
 const pinnedExpanded = ref(true)
 const selectedRepo = ref('')
 const collapsedProjects = ref<Record<string, boolean>>({})
 const hiddenProjects = ref<string[]>([])
-
-const HIDDEN_PROJECTS_KEY = 'agent_hidden_projects'
-const USER_REPO_CONFIGS_KEY = 'airhelm_custom_repo_configs'
-const PREFERRED_REPO_KEY = 'airhelm_preferred_repo'
 
 function syncCurrentDevicePrefs() {
   const devId = selectedDeviceId.value
@@ -829,19 +711,7 @@ let disposed = false
 let taskRequestId = 0
 let appliedTaskRequestId = 0
 
-const PINNED_TASKS_KEY = 'airhelm_pinned_task_ids'
 
-function loadPinnedTaskIds(): string[] {
-  if (typeof window === 'undefined') return []
-  try {
-    const raw = localStorage.getItem(PINNED_TASKS_KEY)
-    if (raw) {
-      const list = JSON.parse(raw)
-      if (Array.isArray(list)) return list
-    }
-  } catch {}
-  return []
-}
 
 const viewMode = ref<'active' | 'archived'>('active')
 const activeProjectFilter = ref('')
@@ -1692,7 +1562,46 @@ function selectSuggestedRepo(repo: string) {
   void confirmAddProject()
 }
 
-async function confirmAddProject(explicitName?: string) {
+async function onProjectCreated(payload: { project: string; path?: string; deviceId: string; projects?: string[] }) {
+  const name = (payload.project || '').trim()
+  if (!name) return
+  if (payload.deviceId && payload.deviceId !== selectedDeviceId.value) {
+    selectDevice(payload.deviceId)
+  }
+  if (Array.isArray(payload.projects)) {
+    savedProjects.value = payload.projects
+  } else if (!savedProjects.value.includes(name)) {
+    savedProjects.value.push(name)
+  }
+  unhideProject(name)
+  if (!suggestedRepos.value.includes(name)) {
+    suggestedRepos.value = [...suggestedRepos.value, name].sort((a, b) => a.localeCompare(b))
+  }
+  if (payload.path) {
+    repoDetails.value = {
+      ...repoDetails.value,
+      [name]: {
+        name,
+        path: payload.path,
+        baseBranch: repoDetails.value[name]?.baseBranch || 'main',
+      },
+    }
+  }
+  await fetchTasks(false)
+
+  chooseRepo(name)
+  activeProjectFilter.value = name
+  emptyProjectsExpanded.value = true
+  collapsedProjects.value[name] = false
+  toast.success(payload.path ? `已添加项目 ${name}` : `已初始化项目 ${name}`)
+
+  isInputFocused.value = true
+  nextTick(() => {
+    claimTextareaRef.value?.focus()
+  })
+}
+
+async function confirmAddProject(explicitName?: string, explicitPath?: string) {
   const name = (explicitName || newProjectInput.value).trim()
   if (!name || addingProject.value) return
   if (!/^[a-zA-Z0-9_.\-]+$/.test(name) || name === '.' || name === '..' || name.includes('..')) {
@@ -1702,31 +1611,14 @@ async function confirmAddProject(explicitName?: string) {
   addingProject.value = true
   addProjectError.value = ''
   try {
-    const res = await initAgentProject(name, selectedDeviceId.value || undefined)
-    if (Array.isArray(res?.projects)) {
-      savedProjects.value = res.projects
-    } else if (!savedProjects.value.includes(name)) {
-      savedProjects.value.push(name)
-    }
-    unhideProject(name)
-    if (!suggestedRepos.value.includes(name)) {
-      suggestedRepos.value = [...suggestedRepos.value, name].sort((a, b) => a.localeCompare(b))
-    }
-    await fetchTasks(false)
-
-    // 自动选定该仓库，并切换至该项目过滤
-    chooseRepo(name)
-    activeProjectFilter.value = name
-    emptyProjectsExpanded.value = true
-    collapsedProjects.value[name] = false
+    const res = await initAgentProject(name, selectedDeviceId.value || undefined, explicitPath)
     showAddProjectModal.value = false
     newProjectInput.value = ''
-    toast.success(`已初始化项目 ${name}`)
-
-    // 聚焦底部会话输入框
-    isInputFocused.value = true
-    nextTick(() => {
-      claimTextareaRef.value?.focus()
+    await onProjectCreated({
+      project: res?.project || name,
+      path: res?.path || explicitPath,
+      deviceId: res?.deviceId || selectedDeviceId.value || '',
+      projects: Array.isArray(res?.projects) ? res.projects : undefined,
     })
   } catch (err: any) {
     addProjectError.value = err?.message || '初始化项目失败'
@@ -2524,7 +2416,7 @@ onUnmounted(() => {
     isTaskRunning, isTaskUnread, markTaskAsRead,
     activeProjectFilter, setProjectFilter, startChatForProject, projectFilterList, allProjectsList,
     getProjectBaseBranch, getProjectWorkspacePath, getRepoBaseBranch, repoDetails, allRepos, chooseRepo,
-    showAddProjectModal, newProjectInput, projectInputRef, addingProject, addProjectError, openAddProjectModal, selectSuggestedRepo, confirmAddProject, removeProject, toggleFollowProject, unaddedSuggestedRepos,
+    showAddProjectModal, newProjectInput, projectInputRef, addingProject, addProjectError, openAddProjectModal, onProjectCreated, selectSuggestedRepo, confirmAddProject, removeProject, toggleFollowProject, unaddedSuggestedRepos,
     showProjectSettingModal, settingProjectName, openProjectSetting, saveProjectConfig,
     claimInput, claimInputRef, claimTextareaRef, isInputFocused, onInputFocus, onInputBlur, handleClaim, submitting,
     selectedRepo, selectedEnv, toggleSelectedEnv, setSelectedEnv, selectedApprovalMode, composerApprovalCeiling, cycleApprovalMode, selectedFiles, pendingTaskId, fileInputRef, triggerFileInput, onFilesSelected, onClaimPaste, removeFile, retryUploadClaimFile,

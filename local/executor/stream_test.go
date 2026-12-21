@@ -1,6 +1,8 @@
 package executor
 
 import (
+	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -129,5 +131,88 @@ func TestStreamTranscriptMarksEmptyDeniedResultAsError(t *testing.T) {
 	s.consume(`{"event":"result","result":{"status":"SUCCESS","response":"","denied_actions":[{"action":"command","display_name":"Bash"}]}}`, now)
 	if s.err == "" {
 		t.Fatal("expected stream error when antigravity result has denied_actions and empty response")
+	}
+}
+
+func TestReadTranscriptWithIdleTimeout(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+
+	s := newStreamTranscript("idle-1", time.Now())
+	go func() {
+		_, _ = pw.Write([]byte("hello line 1\n"))
+		time.Sleep(40 * time.Millisecond)
+		_, _ = pw.Write([]byte("hello line 2\n"))
+		// Then hang without closing pw
+	}()
+
+	err := readTranscriptWithIdleTimeout(pr, s, 120*time.Millisecond, func(model.ChatMessage) {})
+	if !errors.Is(err, ErrIdleTimeout) {
+		t.Fatalf("expected ErrIdleTimeout, got %v", err)
+	}
+}
+
+func TestBuildExecutionPrompt_BoundedLength(t *testing.T) {
+	task := &model.Task{
+		ID:             "TASK-BOUND-1",
+		RepoName:       "airhelm",
+		Title:          "Long session",
+		RawContent:     "ROOT_CONSTRAINT_KEEP_ME",
+		CurrentPrompt:  "LATEST_INSTRUCTION_KEEP_ME",
+		CurrentVersion: 30,
+	}
+	for i := 0; i < 40; i++ {
+		task.ChatHistory = append(task.ChatHistory, model.ChatMessage{
+			Role:    "assistant",
+			Content: strings.Repeat("X", 4096),
+		})
+	}
+	got := buildExecutionPrompt(task)
+	if len(got) > 64*1024+512 {
+		t.Fatalf("prompt length = %d, expected bounded near 64KiB", len(got))
+	}
+	if !strings.Contains(got, "ROOT_CONSTRAINT_KEEP_ME") {
+		t.Fatal("expected root requirement preserved")
+	}
+	if !strings.Contains(got, "LATEST_INSTRUCTION_KEEP_ME") {
+		t.Fatal("expected latest prompt preserved")
+	}
+	if !strings.Contains(got, "已省略更早的") {
+		t.Fatal("expected truncation notice for omitted history")
+	}
+}
+
+func TestStreamTranscript_TokenUsageParsing(t *testing.T) {
+	now := time.Now()
+
+	// 1. Claude Code result event with usage + total_cost_usd
+	sClaude := newStreamTranscript("usage-claude", now)
+	sClaude.consume(`{"type":"result","result":"done","total_cost_usd":0.0425,"usage":{"input_tokens":1200,"output_tokens":450,"cache_read_input_tokens":800}}`, now)
+	if sClaude.message.Usage == nil {
+		t.Fatal("expected Claude usage to be populated")
+	}
+	if sClaude.message.Usage.InputTokens != 1200 || sClaude.message.Usage.OutputTokens != 450 || sClaude.message.Usage.CacheReadTokens != 800 {
+		t.Fatalf("unexpected Claude usage: %+v", sClaude.message.Usage)
+	}
+	if sClaude.message.Usage.TotalTokens != 2450 {
+		t.Fatalf("expected TotalTokens=2450, got %d", sClaude.message.Usage.TotalTokens)
+	}
+	if sClaude.message.Usage.CostUSD < 0.042 || sClaude.message.Usage.CostUSD > 0.043 {
+		t.Fatalf("unexpected CostUSD: %f", sClaude.message.Usage.CostUSD)
+	}
+
+	// 2. Codex turn.completed event
+	sCodex := newStreamTranscript("usage-codex", now)
+	sCodex.consume(`{"type":"turn.completed","usage":{"input_tokens":3000,"cached_input_tokens":1500,"output_tokens":600}}`, now)
+	if sCodex.message.Usage == nil || sCodex.message.Usage.TotalTokens != 5100 || sCodex.message.Usage.CacheReadTokens != 1500 {
+		t.Fatalf("unexpected Codex usage: %+v", sCodex.message.Usage)
+	}
+
+	// 3. Antigravity result event
+	sAgy := newStreamTranscript("usage-agy", now)
+	sAgy.consume(`{"event":"result","result":{"status":"SUCCESS","response":"ok","usage":{"input_tokens":500,"output_tokens":200,"total_tokens":700}}}`, now)
+	if sAgy.message.Usage == nil || sAgy.message.Usage.TotalTokens != 700 {
+		t.Fatalf("unexpected Antigravity usage: %+v", sAgy.message.Usage)
 	}
 }

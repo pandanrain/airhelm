@@ -289,3 +289,49 @@ func TestQuota_PerEngineConcurrencyLimit(t *testing.T) {
 		t.Fatal("expected G2 to run after G1 released slot")
 	}
 }
+
+func TestQuota_SameWorkspaceWriteSerialization(t *testing.T) {
+	mgr := &ExecutorManager{
+		processes:      make(map[string]*ProcessInstance),
+		slotQueue:      make([]string, 0),
+		pendingRunners: make(map[string]func() error),
+		pendingMeta:    make(map[string]slotMeta),
+	}
+	repoA := filepath.Join(t.TempDir(), "repo-a")
+	repoB := filepath.Join(t.TempDir(), "repo-b")
+
+	mgr.processes["W1"] = &ProcessInstance{
+		TaskID:        "W1",
+		Engine:        "claude",
+		WorkspacePath: repoA,
+		ReadOnly:      false,
+	}
+
+	// Second write task on the same repo must queue
+	var ranW2 atomic.Bool
+	grantedW2, posW2 := mgr.TryAcquireSlotForExecution("W2", "claude", 0, repoA, false, func() error {
+		ranW2.Store(true)
+		return nil
+	})
+	if grantedW2 || posW2 != 1 {
+		t.Fatalf("expected W2 to queue for same repo write, got granted=%v pos=%d", grantedW2, posW2)
+	}
+
+	// Read-only task on the same repo should not be blocked
+	grantedRO, _ := mgr.TryAcquireSlotForExecution("RO1", "claude", 0, repoA, true, func() error { return nil })
+	if !grantedRO {
+		t.Fatal("expected read-only task on same repo to acquire slot immediately")
+	}
+
+	// Write task on a different repo should not be blocked
+	grantedOther, _ := mgr.TryAcquireSlotForExecution("W-OTHER", "claude", 0, repoB, false, func() error { return nil })
+	if !grantedOther {
+		t.Fatal("expected write task on different repo to acquire slot immediately")
+	}
+
+	mgr.ReleaseSlot("W1")
+	time.Sleep(100 * time.Millisecond)
+	if !ranW2.Load() {
+		t.Fatal("expected W2 to start after W1 released repoA")
+	}
+}

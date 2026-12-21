@@ -81,9 +81,102 @@ func (s *LocalStore) Close() error {
 	if s.db == nil {
 		return nil
 	}
+	_ = s.flushDirtyStreamingTasksLocked()
 	err := s.db.Close()
 	s.db = nil
 	return err
+}
+
+func (s *LocalStore) upsertSQLiteTaskLocked(db *sql.DB, t *model.Task) error {
+	if db == nil || t == nil || t.ID == "" {
+		return nil
+	}
+	data, err := json.Marshal(t)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(`
+		INSERT INTO tasks (id, created_at_ns, payload_json)
+		VALUES (?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			created_at_ns = excluded.created_at_ns,
+			payload_json = excluded.payload_json
+	`, t.ID, t.CreatedAt.UnixNano(), string(data))
+	return err
+}
+
+func (s *LocalStore) deleteSQLiteTasksLocked(db *sql.DB, ids ...string) error {
+	if db == nil || len(ids) == 0 {
+		return nil
+	}
+	if len(ids) == 1 {
+		if ids[0] == "" {
+			return nil
+		}
+		_, err := db.Exec(`DELETE FROM tasks WHERE id = ?`, ids[0])
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	stmt, err := tx.Prepare(`DELETE FROM tasks WHERE id = ?`)
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	defer stmt.Close()
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, err := stmt.Exec(id); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *LocalStore) upsertSQLiteDeletedLocked(db *sql.DB, entries map[string]int64) error {
+	if db == nil {
+		return nil
+	}
+	cutoff := time.Now().Add(-60 * 24 * time.Hour).Unix()
+	for id, ts := range s.deletedTaskIDs {
+		if ts < cutoff {
+			delete(s.deletedTaskIDs, id)
+		}
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM deleted_tasks WHERE deleted_at < ?`, cutoff); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	stmt, err := tx.Prepare(`
+		INSERT INTO deleted_tasks (id, deleted_at)
+		VALUES (?, ?)
+		ON CONFLICT(id) DO UPDATE SET deleted_at = excluded.deleted_at
+	`)
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	defer stmt.Close()
+	for id, ts := range entries {
+		if id == "" {
+			continue
+		}
+		if _, err := stmt.Exec(id, ts); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *LocalStore) loadFromSQLiteLocked() (loaded bool, err error) {

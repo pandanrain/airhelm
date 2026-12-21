@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -263,6 +264,8 @@ type ProcessInstance struct {
 	ExecutionID          string
 	Engine               string
 	MaxEngineConcurrency int
+	WorkspacePath        string
+	ReadOnly             bool
 	Cmd                  *exec.Cmd
 	Dir                  string
 	PGID                 int
@@ -276,6 +279,8 @@ type ProcessInstance struct {
 type slotMeta struct {
 	Engine               string
 	MaxEngineConcurrency int
+	WorkspacePath        string
+	ReadOnly             bool
 }
 
 type ExecutorManager struct {
@@ -286,6 +291,7 @@ type ExecutorManager struct {
 	pendingMeta         map[string]slotMeta
 	toolApprovals       map[string]*pendingToolApproval
 	toolApprovalTimeout time.Duration
+	idleTimeoutOverride time.Duration
 	codexThreadTasks    map[string]string
 }
 
@@ -366,6 +372,22 @@ func buildExecutionPrompt(task *model.Task) string {
 	}
 	b.WriteString("\n")
 
+	const (
+		maxExecutionPromptBytes = 64 * 1024
+		maxRootRequirementBytes = 12 * 1024
+		maxLatestPromptBytes    = 24 * 1024
+	)
+	truncateUTF8 := func(s string, maxBytes int, suffix string) string {
+		if len(s) <= maxBytes {
+			return s
+		}
+		cut := maxBytes
+		for cut > 0 && (s[cut]&0xc0) == 0x80 {
+			cut--
+		}
+		return s[:cut] + suffix
+	}
+
 	// 1. 始终锁定并保留用户初始诉求与核心约束 (全程严格生效，无论后续多轮对话如何追加都不丢失)
 	rootRequirement := task.RawContent
 	if rootRequirement == "" && len(task.ChatHistory) > 0 && task.ChatHistory[0].Role == "user" {
@@ -373,13 +395,19 @@ func buildExecutionPrompt(task *model.Task) string {
 	}
 	if rootRequirement != "" {
 		b.WriteString("【用户初始诉求与核心约束 (全程严格遵守)】\n")
-		b.WriteString(rootRequirement)
+		b.WriteString(truncateUTF8(rootRequirement, maxRootRequirementBytes, "\n... (初始诉求过长已截断)"))
 		b.WriteString("\n\n")
 	}
 
-	// 2. 忠实呈现前序多轮历史交互
-	b.WriteString("【此前多轮交互与排查记录】\n")
-	for i := 0; i < len(task.ChatHistory); i++ {
+	latestSection := "【用户最新指令】\n" + truncateUTF8(latestPrompt, maxLatestPromptBytes, "\n... (指令过长已截断)")
+	historyHeader := "【此前多轮交互与排查记录】\n"
+	budget := maxExecutionPromptBytes - b.Len() - len(historyHeader) - len(latestSection) - 160
+
+	// 2. 按滑动窗口从最新往最早挑选前序多轮历史，避免命令行参数超长触发 E2BIG
+	var selected []string
+	omitted := 0
+	used := 0
+	for i := len(task.ChatHistory) - 1; i >= 0; i-- {
 		msg := task.ChatHistory[i]
 		if i == len(task.ChatHistory)-1 && msg.Role == "user" && msg.Content == latestPrompt {
 			continue
@@ -390,12 +418,37 @@ func buildExecutionPrompt(task *model.Task) string {
 		} else if msg.Role == "system" {
 			roleName = "系统信息"
 		}
-		b.WriteString(fmt.Sprintf("--- %s ---\n%s\n\n", roleName, msg.Content))
+		entry := fmt.Sprintf("--- %s ---\n%s\n\n", roleName, msg.Content)
+		if budget <= 0 {
+			omitted++
+			continue
+		}
+		if used+len(entry) > budget {
+			if len(selected) == 0 && budget > 128 {
+				entry = truncateUTF8(entry, budget-64, "\n... (历史消息已截断)\n\n")
+				selected = append(selected, entry)
+				used += len(entry)
+			} else {
+				omitted++
+			}
+			for j := i - 1; j >= 0; j-- {
+				omitted++
+			}
+			break
+		}
+		selected = append(selected, entry)
+		used += len(entry)
 	}
 
-	b.WriteString("【用户最新指令】\n")
-	b.WriteString(latestPrompt)
+	b.WriteString(historyHeader)
+	if omitted > 0 {
+		b.WriteString(fmt.Sprintf("...（已省略更早的 %d 条历史消息，以避免超出命令行参数长度上限）...\n\n", omitted))
+	}
+	for i := len(selected) - 1; i >= 0; i-- {
+		b.WriteString(selected[i])
+	}
 
+	b.WriteString(latestSection)
 	return b.String()
 }
 
@@ -437,13 +490,18 @@ func (m *ExecutorManager) StartExecution(task *model.Task, interactive bool) err
 		return nil
 	}
 
-	// 1. 先拿设备的执行槽：槽位已满或引擎达单实例并发上限时进入队列排队
+	// 1. 先拿设备的执行槽：槽位已满、引擎达单实例并发上限或同仓库已有写入任务运行时进入队列排队
 	resolvedEngine := model.ResolveEngine(task.ID, task.Engine)
 	maxEngineConc := 0
 	if mf, extErr := engines.NewManager(cfg.WorkspaceRoot).FindManifest(resolvedEngine); extErr == nil {
 		maxEngineConc = mf.MaxConcurrency
 	}
-	granted, queuePos := m.TryAcquireSlotForEngine(task.ID, resolvedEngine, maxEngineConc, func() error {
+	lockWorkspace := ""
+	if (task.RepoName != "" && task.RepoName != "none" && task.RepoName != "未指定仓库") || task.RepoPath != "" {
+		lockWorkspace = resolveWorkspacePath(task, cfg)
+	}
+	readOnly := ResolveApprovalMode(task, cfg) == ApprovalModeReadOnly
+	granted, queuePos := m.TryAcquireSlotForExecution(task.ID, resolvedEngine, maxEngineConc, lockWorkspace, readOnly, func() error {
 		latestTask, err := store.GetStore().GetTask(task.ID)
 		if err != nil || latestTask == nil {
 			latestTask = task
@@ -456,10 +514,16 @@ func (m *ExecutorManager) StartExecution(task *model.Task, interactive bool) err
 			t.Status = model.StatusQueued
 			m.mu.RLock()
 			runningCount := len(m.processes)
+			wsConflict := m.hasWorkspaceConflictLocked(lockWorkspace, readOnly)
 			m.mu.RUnlock()
 			maxSlots := cfg.GetMaxConcurrentSlots()
-			t.CurrentStage = fmt.Sprintf("⏳ 设备执行槽已满 (当前并发 %d/%d)，排队等待中 (第 %d 位)...", runningCount, maxSlots, queuePos)
-			t.LogSummary = append(t.LogSummary, fmt.Sprintf("⏳ [%s] 并发槽位已满 (%d/%d)，任务进入执行队列 (第 %d 位)", time.Now().Format("15:04:05"), runningCount, maxSlots, queuePos))
+			if wsConflict {
+				t.CurrentStage = fmt.Sprintf("⏳ 同仓库已有写入任务执行中，排队等待中 (第 %d 位)...", queuePos)
+				t.LogSummary = append(t.LogSummary, fmt.Sprintf("⏳ [%s] 同仓库写入互斥，任务进入执行队列 (第 %d 位)", time.Now().Format("15:04:05"), queuePos))
+			} else {
+				t.CurrentStage = fmt.Sprintf("⏳ 设备执行槽已满 (当前并发 %d/%d)，排队等待中 (第 %d 位)...", runningCount, maxSlots, queuePos)
+				t.LogSummary = append(t.LogSummary, fmt.Sprintf("⏳ [%s] 并发槽位已满 (%d/%d)，任务进入执行队列 (第 %d 位)", time.Now().Format("15:04:05"), runningCount, maxSlots, queuePos))
+			}
 		})
 		log.Printf("⏳ [ExecutionSlot] 任务 %s 进入排队队列 (排在第 %d 位)", task.ID, queuePos)
 		return nil
@@ -876,12 +940,23 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 
 	executionID := fmt.Sprintf("%s-%d", task.ID, time.Now().UnixNano())
 	doneCh := make(chan error, 1)
+	trackedWorkspace := ""
+	if (task.RepoName != "" && task.RepoName != "none" && task.RepoName != "未指定仓库") || task.RepoPath != "" {
+		trackedWorkspace = workspacePath
+	}
+	idleTimeout := m.idleTimeoutOverride
+	if idleTimeout <= 0 && cfg != nil && cfg.HeadlessTimeoutSec > 0 {
+		idleTimeout = time.Duration(cfg.HeadlessTimeoutSec) * time.Second
+	}
 	instance := &ProcessInstance{
 		TaskID:               task.ID,
 		ExecutionID:          executionID,
 		Engine:               engine,
 		MaxEngineConcurrency: instanceEngineMaxConc,
+		WorkspacePath:        trackedWorkspace,
+		ReadOnly:             readOnly,
 		Cmd:                  cmd,
+		Dir:                  cmd.Dir,
 		PGID:                 pgid,
 		StartTime:            time.Now(),
 		CancelCh:             make(chan struct{}),
@@ -925,15 +1000,29 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 
 	// 异步监听输出并维护生命周期 (唯一的 cmd.Wait 调用者)
 	safego.Go(func() {
-		readErr := readTranscript(stdoutPipe, transcript, func(message model.ChatMessage) {
+		readErr := readTranscriptWithIdleTimeout(stdoutPipe, transcript, idleTimeout, func(message model.ChatMessage) {
 			m.publishExecutionProgress(task.ID, executionID, message)
 		})
+		var waitErr error
 		if readErr != nil {
-			_ = syscall.Kill(-pgid, syscall.SIGKILL)
-		}
-		waitErr := cmd.Wait()
-		if readErr != nil {
-			waitErr = fmt.Errorf("读取模型输出失败: %w", readErr)
+			_ = syscall.Kill(-pgid, syscall.SIGTERM)
+			killDone := make(chan struct{})
+			go func() {
+				select {
+				case <-killDone:
+				case <-time.After(1500 * time.Millisecond):
+					_ = syscall.Kill(-pgid, syscall.SIGKILL)
+				}
+			}()
+			waitErr = cmd.Wait()
+			close(killDone)
+			if errors.Is(readErr, ErrIdleTimeout) {
+				waitErr = readErr
+			} else {
+				waitErr = fmt.Errorf("读取模型输出失败: %w", readErr)
+			}
+		} else {
+			waitErr = cmd.Wait()
 		}
 		if transcript.err != "" && waitErr == nil {
 			waitErr = fmt.Errorf("%s", transcript.err)
@@ -945,7 +1034,7 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 }
 
 func (m *ExecutorManager) publishExecutionProgress(taskID, executionID string, message model.ChatMessage) {
-	_ = store.GetStore().UpdateTask(taskID, func(t *model.Task) {
+	_ = store.GetStore().UpdateTaskStreaming(taskID, func(t *model.Task) {
 		if t.CurrentExecutionID != executionID {
 			return
 		}

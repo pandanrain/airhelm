@@ -31,6 +31,11 @@ func copyAgentTaskSnapshot(task *proto.Task) *proto.Task {
 		caps := *task.NativeCapabilities
 		snapshot.NativeCapabilities = &caps
 	}
+	if task.PendingApproval != nil {
+		apr := *task.PendingApproval
+		snapshot.PendingApproval = &apr
+	}
+	snapshot.ApprovalRules = slices.Clone(task.ApprovalRules)
 	return &snapshot
 }
 

@@ -102,7 +102,16 @@
           </button>
         </div>
 
-        <!-- 3. 底部操作工具栏 (左侧：加号、模型选择，右侧：发送/停止按钮) -->
+        <!-- 语音实时转写预览条 (仅在录音识别中显示) -->
+        <div v-if="voice.isListening.value" class="voice-live-strip" role="status" aria-live="polite">
+          <span class="voice-live-dot"></span>
+          <span class="voice-live-text">
+            {{ voice.interimTranscript.value || '正在聆听语音，说完自动填入输入框…' }}
+          </span>
+          <button type="button" class="voice-live-stop" @click="voice.stop()">完成</button>
+        </div>
+
+        <!-- 3. 底部操作工具栏 (左侧：加号、模型选择，右侧：Steer、语音、发送/停止按钮) -->
         <div class="compose-bottom-toolbar">
           <div class="toolbar-left">
             <button
@@ -132,6 +141,23 @@
               :disabled="actionSubmitting || blocked"
               @click="$emit('steer')"
             >Steer</button>
+            <button
+              v-if="voice.isSupported.value"
+              type="button"
+              class="btn-compose-voice"
+              :class="{ 'is-listening': voice.isListening.value }"
+              :title="voice.isListening.value ? '停止语音输入' : '语音输入 (Voice-to-Prompt)'"
+              :aria-pressed="voice.isListening.value"
+              :disabled="blocked"
+              @click="voice.toggle()"
+            >
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+                <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                <line x1="12" y1="19" x2="12" y2="23"></line>
+                <line x1="8" y1="23" x2="16" y2="23"></line>
+              </svg>
+            </button>
             <!-- 统一动作圆钮: 执行中且无输入时为 [■ 停止]，有输入且上传完毕时为 [↑ 发送/排队]，空闲无输入或图片上传中时为置灰 [↑] -->
             <button
               type="button"
@@ -178,6 +204,7 @@
 import { ref, reactive, computed, watch, onMounted, nextTick } from 'vue'
 import { uploadAgentAsset } from '@agent/api/agent'
 import { toast } from '@agent/utils/toast'
+import { useVoiceInput } from '@agent/composables/useVoiceInput'
 
 export interface AttachedFile {
   id?: string
@@ -239,6 +266,21 @@ const isFocused = ref(false)
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const isExpandedMode = ref(false)
+
+const voice = useVoiceInput({
+  onTranscript: (chunk) => {
+    const existing = props.modelValue || ''
+    const sep = existing && !/[\s\n]$/.test(existing) ? ' ' : ''
+    emit('update:modelValue', `${existing}${sep}${chunk}`)
+    nextTick(() => {
+      adjustTextareaHeight()
+      textareaRef.value?.focus()
+    })
+  },
+  onError: (msg) => {
+    if (msg) toast.warning(msg)
+  },
+})
 
 function adjustTextareaHeight() {
   const el = textareaRef.value
@@ -874,6 +916,79 @@ defineExpose({
   color: var(--agent-text, #0f172a);
 }
 
+.btn-compose-voice {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--agent-soft, #f1f5f9);
+  border: 1px solid var(--agent-border, #e2e8f0);
+  color: var(--agent-text-secondary, #475569);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  touch-action: manipulation;
+  transition: all 0.15s ease;
+}
+.btn-compose-voice:hover:not(:disabled) {
+  background: var(--agent-hover, #e2e8f0);
+  color: var(--agent-text, #0f172a);
+}
+.btn-compose-voice:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.btn-compose-voice.is-listening {
+  background: #fee2e2;
+  border-color: #ef4444;
+  color: #dc2626;
+  animation: voice-pulse 1.2s ease-in-out infinite;
+}
+
+.voice-live-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 10px;
+  background: rgba(239, 68, 68, 0.08);
+  border: 1px solid rgba(239, 68, 68, 0.22);
+  font-size: 12px;
+  color: var(--agent-text, #0f172a);
+}
+.voice-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ef4444;
+  flex-shrink: 0;
+  animation: voice-pulse 1s ease-in-out infinite;
+}
+.voice-live-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--agent-text-secondary, #334155);
+}
+.voice-live-stop {
+  border: none;
+  background: #ef4444;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+@keyframes voice-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.35); }
+  50% { box-shadow: 0 0 0 5px rgba(239, 68, 68, 0); }
+}
+
 /* 模型引擎切换胶囊 (居于底部) */
 .btn-compose-model-pill {
   display: inline-flex;
@@ -919,6 +1034,7 @@ defineExpose({
 .toolbar-right {
   display: flex;
   align-items: center;
+  gap: 6px;
   flex-shrink: 0;
 }
 

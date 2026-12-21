@@ -1,6 +1,7 @@
 package proto
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -19,6 +20,15 @@ type TaskAttachment struct {
 	URL        string `json:"url,omitempty"`
 }
 
+// TokenUsage 记录单轮执行的 Token 与费用消耗（由支持上报的引擎填充）
+type TokenUsage struct {
+	InputTokens     int     `json:"inputTokens,omitempty"`
+	OutputTokens    int     `json:"outputTokens,omitempty"`
+	CacheReadTokens int     `json:"cacheReadTokens,omitempty"`
+	TotalTokens     int     `json:"totalTokens,omitempty"`
+	CostUSD         float64 `json:"costUsd,omitempty"`
+}
+
 // ChatMessage 表示多轮交互中的一条消息
 type ChatMessage struct {
 	ID           string           `json:"id,omitempty"`
@@ -30,6 +40,7 @@ type ChatMessage struct {
 	EndedAt      *time.Time       `json:"endedAt,omitempty"`
 	Parts        []ChatPart       `json:"parts,omitempty"`
 	Attachments  []TaskAttachment `json:"attachments,omitempty"`
+	Usage        *TokenUsage      `json:"usage,omitempty"`
 	Error        string           `json:"error,omitempty"`
 	DiffSummary  string           `json:"diffSummary,omitempty"`
 	MRURL        string           `json:"mrUrl,omitempty"`
@@ -58,6 +69,10 @@ type ChatPart struct {
 func CloneChatMessage(m ChatMessage) ChatMessage {
 	m.Parts = append([]ChatPart(nil), m.Parts...)
 	m.Attachments = append([]TaskAttachment(nil), m.Attachments...)
+	if m.Usage != nil {
+		u := *m.Usage
+		m.Usage = &u
+	}
 	return m
 }
 
@@ -109,20 +124,30 @@ const (
 	StatusWaitingApproval TaskStatus = "WAITING_APPROVAL"
 )
 
+// ApprovalRule represents a fine-grained session-scoped approval memory rule.
+type ApprovalRule struct {
+	ID        string    `json:"id"`
+	Kind      string    `json:"kind"` // "readonly_test" | "write_dir"
+	Pattern   string    `json:"pattern,omitempty"`
+	Label     string    `json:"label,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
 // ApprovalRequest describes a pending human-in-the-loop gate confirmation shown on Web/Mobile.
 type ApprovalRequest struct {
-	ID          string    `json:"id"`
-	Kind        string    `json:"kind"` // "write_execution" | "push_mr" | "shell_command" | "tool_approval"
-	Title       string    `json:"title"`
-	Summary     string    `json:"summary"`
-	ToolName    string    `json:"toolName,omitempty"`
-	Command     string    `json:"command,omitempty"`
-	Runtime     bool      `json:"runtime,omitempty"`
-	RepoName    string    `json:"repoName,omitempty"`
-	BranchName  string    `json:"branchName,omitempty"`
-	Prompt      string    `json:"prompt,omitempty"`
-	Version     int       `json:"version"`
-	RequestedAt time.Time `json:"requestedAt"`
+	ID           string    `json:"id"`
+	Kind         string    `json:"kind"` // "write_execution" | "push_mr" | "shell_command" | "tool_approval"
+	Title        string    `json:"title"`
+	Summary      string    `json:"summary"`
+	ToolName     string    `json:"toolName,omitempty"`
+	Command      string    `json:"command,omitempty"`
+	SuggestedDir string    `json:"suggestedDir,omitempty"`
+	Runtime      bool      `json:"runtime,omitempty"`
+	RepoName     string    `json:"repoName,omitempty"`
+	BranchName   string    `json:"branchName,omitempty"`
+	Prompt       string    `json:"prompt,omitempty"`
+	Version      int       `json:"version"`
+	RequestedAt  time.Time `json:"requestedAt"`
 }
 
 // Task 表示一个研发排障/开发任务
@@ -197,6 +222,7 @@ type Task struct {
 	ApprovalMode         string              `json:"approvalMode,omitempty"` // "" | "auto" | "ask" | "read-only"
 	ApprovedVersion      int                 `json:"approvedVersion,omitempty"`
 	PendingApproval      *ApprovalRequest    `json:"pendingApproval,omitempty"`
+	ApprovalRules        []ApprovalRule      `json:"approvalRules,omitempty"`
 	RoomID               string              `json:"roomId,omitempty"`
 	RoomAgentID          string              `json:"roomAgentId,omitempty"`
 	RoomReplyMessageID   string              `json:"roomReplyMessageId,omitempty"`
@@ -297,12 +323,48 @@ type ActionCommand struct {
 }
 
 type ActionACK struct {
-	ID        string `json:"id"`
-	TaskID    string `json:"taskId"`
-	Action    string `json:"action"`
-	Status    string `json:"status"`
-	Error     string `json:"error,omitempty"`
-	Timestamp int64  `json:"timestamp"`
+	ID        string          `json:"id"`
+	TaskID    string          `json:"taskId"`
+	Action    string          `json:"action"`
+	Status    string          `json:"status"`
+	Error     string          `json:"error,omitempty"`
+	Result    json.RawMessage `json:"result,omitempty"`
+	Timestamp int64           `json:"timestamp"`
+}
+
+type DirEntry struct {
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	IsGit bool   `json:"isGit,omitempty"`
+}
+
+type ListDirsResponse struct {
+	Path          string     `json:"path"`
+	Parent        string     `json:"parent,omitempty"`
+	Home          string     `json:"home,omitempty"`
+	WorkspaceRoot string     `json:"workspaceRoot,omitempty"`
+	Entries       []DirEntry `json:"entries"`
+}
+
+type DeviceWebhookConfig struct {
+	Name      string   `json:"name,omitempty"`
+	URL       string   `json:"url"`
+	Type      string   `json:"type,omitempty"`
+	Events    []string `json:"events,omitempty"`
+	Secret    string   `json:"secret,omitempty"`
+	HasSecret bool     `json:"hasSecret,omitempty"`
+	Enabled   bool     `json:"enabled"`
+}
+
+type DeviceConfig struct {
+	WorkspaceRoot        string                `json:"workspaceRoot"`
+	DefaultEngine        string                `json:"defaultEngine"`
+	ApprovalMode         string                `json:"approvalMode"`
+	HeadlessTimeoutSec   int                   `json:"headlessTimeoutSec"`
+	MaxConcurrentSlots   int                   `json:"maxConcurrentSlots"`
+	MaxWorktrees         int                   `json:"maxWorktrees"`
+	WorktreeIdleTTLHours int                   `json:"worktreeIdleTtlHours"`
+	Webhooks             []DeviceWebhookConfig `json:"webhooks"`
 }
 
 func IsNativePromptAction(action string) bool {

@@ -2,6 +2,7 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import { agentPageBase, createAgentRouter } from '@agent/router'
 import '@agent/style.css'
+import '@agent/styles/agent-markdown.css'
 import { initializeAgentTheme } from '@agent/theme'
 import App from '@agent/App.vue'
 

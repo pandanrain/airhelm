@@ -492,10 +492,22 @@ func (m *IngressManager) CorrectAndResumeTask(taskID string, prompt string, repo
 
 // ApproveAndResumeTask approves a pending Approval Gate request (either a live runtime tool
 // callback or a pre-turn gate) and resumes execution.
-func (m *IngressManager) ApproveAndResumeTask(taskID, approvalID string, readOnly bool) (*model.Task, error) {
+func (m *IngressManager) ApproveAndResumeTask(taskID, approvalID string, readOnly bool, rememberRule ...*model.ApprovalRule) (*model.Task, error) {
 	task, err := store.GetStore().GetTask(taskID)
 	if err != nil || task == nil {
 		return nil, fmt.Errorf("任务 %s 不存在", taskID)
+	}
+	if !readOnly && len(rememberRule) > 0 && rememberRule[0] != nil {
+		rule := *rememberRule[0]
+		_ = store.GetStore().UpdateTask(task.ID, func(t *model.Task) {
+			for _, existing := range t.ApprovalRules {
+				if existing.Kind == rule.Kind && existing.Pattern == rule.Pattern {
+					return
+				}
+			}
+			t.ApprovalRules = append(t.ApprovalRules, rule)
+			t.LogSummary = append(t.LogSummary, fmt.Sprintf("🛡️ [%s] 已记住本会话审批规则: %s", time.Now().Format("15:04:05"), rule.Label))
+		})
 	}
 	if executor.GetManager().HasPendingToolApproval(task.ID) {
 		decision := executor.DecisionAllow
@@ -553,6 +565,32 @@ func (m *IngressManager) ApproveAndResumeTask(taskID, approvalID string, readOnl
 		return updated, err
 	}
 	return updated, nil
+}
+
+// ClearApprovalRules removes a specific rule (when ruleID != "") or all remembered approval rules for a task.
+func (m *IngressManager) ClearApprovalRules(taskID, ruleID string) (*model.Task, error) {
+	task, err := store.GetStore().GetTask(taskID)
+	if err != nil || task == nil {
+		return nil, fmt.Errorf("任务 %s 不存在", taskID)
+	}
+	var updated *model.Task
+	err = store.GetStore().UpdateTask(task.ID, func(t *model.Task) {
+		if strings.TrimSpace(ruleID) == "" {
+			t.ApprovalRules = nil
+			t.CurrentStage = "🛡️ 已清空本会话审批记忆规则"
+		} else {
+			var kept []model.ApprovalRule
+			for _, r := range t.ApprovalRules {
+				if r.ID != ruleID {
+					kept = append(kept, r)
+				}
+			}
+			t.ApprovalRules = kept
+			t.CurrentStage = "🛡️ 已移除指定审批记忆规则"
+		}
+		updated = t
+	})
+	return updated, err
 }
 
 // RejectApprovalGate rejects a pending Approval Gate request (runtime tool callback or pre-turn gate).

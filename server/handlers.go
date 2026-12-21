@@ -94,15 +94,24 @@ func (s *Server) VerifyRegisteredDevice(r *http.Request) (string, bool) {
 	return s.pairing.VerifyRegisteredDevice(r)
 }
 
+func (s *Server) currentEnrollMode() string {
+	if s != nil && s.pairing != nil && s.pairing.IsInviteOnly() {
+		return "invite"
+	}
+	return "open"
+}
+
 func (s *Server) HandleGetSession(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	enrollMode := s.currentEnrollMode()
 	sess, ok := s.pairing.AuthenticateSession(r)
 	if !ok || sess == nil {
 		writeSuccess(w, proto.SessionStatusResponse{
 			Authenticated: false,
+			EnrollMode:    enrollMode,
 			Devices:       []proto.PairedDeviceInfo{},
 		})
 		return
@@ -112,6 +121,7 @@ func (s *Server) HandleGetSession(w http.ResponseWriter, r *http.Request) {
 		Authenticated: len(devices) > 0,
 		SessionID:     sess.SessionID,
 		IsAdmin:       s.pairing.IsAdminSession(sess.SessionID),
+		EnrollMode:    enrollMode,
 		Devices:       devices,
 	})
 }
@@ -186,6 +196,10 @@ func (s *Server) HandlePairStart(w http.ResponseWriter, r *http.Request) {
 		// 也允许设备拥有者的已配对浏览器直接为自有设备生成受限分享码（强制 share，不可签发 owner 码）
 		sess, sessOK := s.pairing.AuthenticateSession(r)
 		if !sessOK || sess == nil {
+			if s.pairing.IsInviteOnly() {
+				writeError(w, http.StatusUnauthorized, "未授权的设备请求: 当前服务器已开启邀请制准入（invite），首次接入请提供有效的 Enroll Token（--enroll-token）")
+				return
+			}
 			writeError(w, http.StatusUnauthorized, "未授权的设备请求: 缺少有效的设备密钥")
 			return
 		}
@@ -1628,6 +1642,7 @@ func (s *Server) HandleInitProject(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Name     string `json:"name"`
+		Path     string `json:"path,omitempty"`
 		DeviceID string `json:"deviceId,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
@@ -1637,6 +1652,11 @@ func (s *Server) HandleInitProject(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(req.Name)
 	if name == "" || len(name) > 64 || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
 		writeError(w, http.StatusBadRequest, "项目名称不合法（1-64位，不可含路径分隔符）")
+		return
+	}
+	projPath := strings.TrimSpace(req.Path)
+	if len(projPath) > 512 || strings.ContainsAny(projPath, "\r\n\t\x00") {
+		writeError(w, http.StatusBadRequest, "项目路径不合法（最多 512 字符，不可含控制字符）")
 		return
 	}
 
@@ -1679,11 +1699,15 @@ func (s *Server) HandleInitProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	payload := map[string]any{"name": name}
+	if projPath != "" {
+		payload["path"] = projPath
+	}
 	waiter := make(chan proto.ActionACK, 1)
 	cmd := &proto.ActionCommand{
 		ID:        fmt.Sprintf("act-initproj-%d", time.Now().UnixNano()),
 		Action:    "init_project",
-		Payload:   map[string]any{"name": name},
+		Payload:   payload,
 		Status:    "pending",
 		CreatedAt: time.Now(),
 	}
@@ -1727,15 +1751,271 @@ func (s *Server) HandleInitProject(w http.ResponseWriter, r *http.Request) {
 	if !slices.Contains(b.clientRepos[targetDevice], name) {
 		b.clientRepos[targetDevice] = append(b.clientRepos[targetDevice], name)
 	}
+	if projPath != "" {
+		if b.clientRepoDetails[targetDevice] == nil {
+			b.clientRepoDetails[targetDevice] = make(map[string]proto.RepoSummary)
+		}
+		if existing, exists := b.clientRepoDetails[targetDevice][name]; !exists || existing.Path == "" {
+			b.clientRepoDetails[targetDevice][name] = proto.RepoSummary{
+				Name:       name,
+				Path:       projPath,
+				BaseBranch: "main",
+			}
+		}
+	}
 	b.InvalidateDeviceCachesLocked(targetDevice)
 	b.mu.Unlock()
 	b.NotifyHomeEvent(targetDevice, "tasks")
 
-	writeSuccess(w, map[string]any{
+	respData := map[string]any{
 		"project":  name,
 		"deviceId": targetDevice,
 		"projects": updatedProjects,
-	})
+	}
+	if projPath != "" {
+		respData["path"] = projPath
+	}
+	writeSuccess(w, respData)
+}
+
+func (s *Server) HandleBrowseDirs(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	sess, ok := s.requireSession(w, r)
+	if !ok {
+		return
+	}
+
+	reqDev := strings.TrimSpace(r.URL.Query().Get("deviceId"))
+	reqPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	showHiddenRaw := strings.TrimSpace(r.URL.Query().Get("showHidden"))
+	showHidden := showHiddenRaw == "1" || strings.EqualFold(showHiddenRaw, "true")
+
+	if len(reqPath) > 512 || strings.ContainsAny(reqPath, "\r\n\t\x00") {
+		writeError(w, http.StatusBadRequest, "目录路径格式不合法")
+		return
+	}
+
+	if reqDev != "" {
+		if !sess.OwnsDevice(reqDev) {
+			writeError(w, http.StatusNotFound, "设备未绑定")
+			return
+		}
+		if !sess.IsDeviceOwner(reqDev) {
+			writeError(w, http.StatusForbidden, "受限分享会话禁止浏览本机目录")
+			return
+		}
+	} else if !sess.HasAnyOwnedDevice() {
+		writeError(w, http.StatusForbidden, "受限分享会话禁止浏览本机目录")
+		return
+	}
+
+	b := s.broker
+	b.mu.Lock()
+	targetDevice := ""
+	if reqDev != "" {
+		if online, _, _ := b.deviceStatusLocked(reqDev); online {
+			targetDevice = reqDev
+		}
+	} else {
+		for _, devID := range sess.ActiveDeviceIDs() {
+			if !sess.IsDeviceOwner(devID) {
+				continue
+			}
+			if online, _, _ := b.deviceStatusLocked(devID); online {
+				targetDevice = devID
+				break
+			}
+		}
+	}
+	if targetDevice == "" {
+		b.mu.Unlock()
+		writeError(w, http.StatusServiceUnavailable, "目标设备当前离线，无法浏览本机目录")
+		return
+	}
+
+	payload := map[string]any{
+		"path":       reqPath,
+		"showHidden": showHidden,
+	}
+	waiter := make(chan proto.ActionACK, 1)
+	cmd := &proto.ActionCommand{
+		ID:        fmt.Sprintf("act-lsdirs-%d", time.Now().UnixNano()),
+		Action:    "list_dirs",
+		Payload:   payload,
+		Status:    "pending",
+		CreatedAt: time.Now(),
+	}
+	b.actionWaiters[cmd.ID] = waiter
+	b.pendingActions[targetDevice] = append(b.pendingActions[targetDevice], cmd)
+	b.actionHistory[cmd.ID] = cmd
+	b.mu.Unlock()
+	b.NotifyDeviceAction(targetDevice)
+
+	cleanupWaiter := func() {
+		b.mu.Lock()
+		delete(b.actionWaiters, cmd.ID)
+		b.mu.Unlock()
+	}
+
+	timer := time.NewTimer(8 * time.Second)
+	defer timer.Stop()
+
+	select {
+	case ack := <-waiter:
+		if strings.EqualFold(ack.Status, "failed") {
+			msg := strings.TrimSpace(ack.Error)
+			if msg == "" {
+				msg = "读取目录失败"
+			}
+			writeError(w, http.StatusBadRequest, msg)
+			return
+		}
+		if len(ack.Result) == 0 {
+			writeError(w, http.StatusNotImplemented, "目标设备的 airhelm 版本暂不支持目录浏览，请升级并重启本机 airhelm 后重试")
+			return
+		}
+		var resp proto.ListDirsResponse
+		if err := json.Unmarshal(ack.Result, &resp); err != nil {
+			writeError(w, http.StatusInternalServerError, "解析目录列表失败")
+			return
+		}
+		writeSuccess(w, resp)
+	case <-timer.C:
+		cleanupWaiter()
+		writeError(w, http.StatusGatewayTimeout, "读取本地目录超时，请稍后重试或切换手动输入")
+	case <-r.Context().Done():
+		cleanupWaiter()
+	}
+}
+
+func (s *Server) HandleDeviceConfig(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost && r.Method != http.MethodPut {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	sess, ok := s.requireSession(w, r)
+	if !ok {
+		return
+	}
+
+	reqDev := strings.TrimSpace(r.URL.Query().Get("deviceId"))
+	var updatePayload map[string]any
+	if r.Method == http.MethodPost || r.Method == http.MethodPut {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&updatePayload); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		if reqDev == "" {
+			if bodyDev, _ := updatePayload["deviceId"].(string); strings.TrimSpace(bodyDev) != "" {
+				reqDev = strings.TrimSpace(bodyDev)
+			}
+		}
+		delete(updatePayload, "deviceId")
+	}
+
+	if reqDev != "" {
+		if !sess.OwnsDevice(reqDev) {
+			writeError(w, http.StatusNotFound, "设备未绑定")
+			return
+		}
+		if !sess.IsDeviceOwner(reqDev) {
+			writeError(w, http.StatusForbidden, "受限分享会话无权查看或修改设备配置")
+			return
+		}
+	} else if !sess.HasAnyOwnedDevice() {
+		writeError(w, http.StatusForbidden, "受限分享会话无权查看或修改设备配置")
+		return
+	}
+
+	b := s.broker
+	b.mu.Lock()
+	targetDevice := ""
+	if reqDev != "" {
+		if online, _, _ := b.deviceStatusLocked(reqDev); online {
+			targetDevice = reqDev
+		}
+	} else {
+		for _, devID := range sess.ActiveDeviceIDs() {
+			if !sess.IsDeviceOwner(devID) {
+				continue
+			}
+			if online, _, _ := b.deviceStatusLocked(devID); online {
+				targetDevice = devID
+				break
+			}
+		}
+	}
+	if targetDevice == "" {
+		b.mu.Unlock()
+		writeError(w, http.StatusServiceUnavailable, "目标设备当前离线，无法读取或更新设备配置")
+		return
+	}
+
+	actionName := "get_config"
+	if r.Method == http.MethodPost || r.Method == http.MethodPut {
+		actionName = "update_config"
+	}
+	waiter := make(chan proto.ActionACK, 1)
+	cmd := &proto.ActionCommand{
+		ID:        fmt.Sprintf("act-cfg-%d", time.Now().UnixNano()),
+		Action:    actionName,
+		Payload:   updatePayload,
+		Status:    "pending",
+		CreatedAt: time.Now(),
+	}
+	b.actionWaiters[cmd.ID] = waiter
+	b.pendingActions[targetDevice] = append(b.pendingActions[targetDevice], cmd)
+	b.actionHistory[cmd.ID] = cmd
+	b.mu.Unlock()
+	b.NotifyDeviceAction(targetDevice)
+
+	cleanupWaiter := func() {
+		b.mu.Lock()
+		delete(b.actionWaiters, cmd.ID)
+		b.mu.Unlock()
+	}
+
+	timer := time.NewTimer(8 * time.Second)
+	defer timer.Stop()
+
+	select {
+	case ack := <-waiter:
+		if strings.EqualFold(ack.Status, "failed") {
+			msg := strings.TrimSpace(ack.Error)
+			if msg == "" {
+				msg = "操作设备配置失败"
+			}
+			writeError(w, http.StatusBadRequest, msg)
+			return
+		}
+		if len(ack.Result) == 0 {
+			writeError(w, http.StatusNotImplemented, "目标设备的 airhelm 版本暂不支持远程配置，请升级并重启本机 airhelm 后重试")
+			return
+		}
+		var cfg proto.DeviceConfig
+		if err := json.Unmarshal(ack.Result, &cfg); err != nil {
+			writeError(w, http.StatusInternalServerError, "解析设备配置失败")
+			return
+		}
+		if actionName == "update_config" {
+			b.mu.Lock()
+			b.InvalidateDeviceCachesLocked(targetDevice)
+			b.mu.Unlock()
+			b.NotifyHomeEvent(targetDevice, "tasks")
+		}
+		writeSuccess(w, map[string]any{
+			"deviceId": targetDevice,
+			"config":   cfg,
+		})
+	case <-timer.C:
+		cleanupWaiter()
+		writeError(w, http.StatusGatewayTimeout, "等待本地设备响应超时，请稍后重试")
+	case <-r.Context().Done():
+		cleanupWaiter()
+	}
 }
 
 func extractTaskIDFromRequest(r *http.Request) string {
@@ -2072,7 +2352,9 @@ func (s *Server) HandlePostTaskAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	isExecAction := req.Action == "approve_gate" || req.Action == "approve_readonly" ||
-		req.Action == "set_approval_mode" || req.Action == "mount_repo" || req.Action == "prompt" ||
+		req.Action == "set_approval_mode" || req.Action == "clear_approval_rules" ||
+		req.Action == "revert_file" || req.Action == "rollback_round" ||
+		req.Action == "mount_repo" || req.Action == "prompt" ||
 		req.Action == "correct" || req.Action == "chat" || req.Action == "steer" ||
 		proto.IsNativePromptAction(req.Action)
 	if !sess.IsDeviceOwner(targetDevice) && isExecAction {
@@ -2091,9 +2373,14 @@ func (s *Server) HandlePostTaskAction(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusForbidden, "当前分享会话为只读权限，禁止切换挂载仓库并执行写入")
 				return
 			}
-		case "approve_gate":
+		case "approve_gate", "clear_approval_rules":
 			if ceiling == ApprovalCeilingReadOnly {
-				writeError(w, http.StatusForbidden, "当前分享会话为只读权限，禁止批准写入执行")
+				writeError(w, http.StatusForbidden, "当前分享会话为只读权限，禁止批准写入执行或修改审批规则")
+				return
+			}
+		case "revert_file", "rollback_round":
+			if ceiling == ApprovalCeilingReadOnly {
+				writeError(w, http.StatusForbidden, "当前分享会话为只读权限，禁止回滚或修改工作区文件")
 				return
 			}
 		case "set_approval_mode":
@@ -2141,6 +2428,19 @@ func (s *Server) HandlePostTaskAction(w http.ResponseWriter, r *http.Request) {
 	if native || targetTask.IsExternalMirror {
 		s.dispatchNativeActionLocked(w, targetDevice, targetTask, req)
 		return
+	}
+
+	if req.Action == "revert_file" {
+		fp, _ := req.Payload["filePath"].(string)
+		if strings.TrimSpace(fp) == "" {
+			fp, _ = req.Payload["path"].(string)
+		}
+		fp = strings.TrimSpace(fp)
+		if fp == "" {
+			writeError(w, http.StatusBadRequest, "缺少要还原的文件路径 filePath")
+			return
+		}
+		req.Payload["filePath"] = fp
 	}
 
 	prompt, _ := req.Payload["prompt"].(string)
@@ -2234,6 +2534,25 @@ func (s *Server) HandlePostTaskAction(w http.ResponseWriter, r *http.Request) {
 				targetTask.ApprovalMode = modeStr
 				targetTask.CurrentStage = fmt.Sprintf("执行权限已切换为 %s", modeStr)
 			}
+		case "clear_approval_rules":
+			ruleID, _ := req.Payload["ruleId"].(string)
+			if strings.TrimSpace(ruleID) == "" {
+				targetTask.ApprovalRules = nil
+			} else {
+				var kept []proto.ApprovalRule
+				for _, r := range targetTask.ApprovalRules {
+					if r.ID != ruleID {
+						kept = append(kept, r)
+					}
+				}
+				targetTask.ApprovalRules = kept
+			}
+			targetTask.CurrentStage = "🛡️ 已更新本会话审批记忆规则"
+		case "revert_file":
+			fp, _ := req.Payload["filePath"].(string)
+			targetTask.CurrentStage = fmt.Sprintf("↩️ 正在丢弃文件改动: %s...", fp)
+		case "rollback_round":
+			targetTask.CurrentStage = "↩️ 正在回滚本轮工作区改动..."
 		default:
 			isUrgent, _ := req.Payload["urgent"].(bool)
 			isSteer, _ := req.Payload["steer"].(bool)
@@ -2962,10 +3281,18 @@ func taskSnapshotChanged(prev, next *proto.Task) bool {
 		prev.OrchLabel != next.OrchLabel ||
 		prev.OrchRound != next.OrchRound ||
 		prev.OrchAutoReturn != next.OrchAutoReturn ||
+		prev.ApprovalMode != next.ApprovalMode ||
+		len(prev.ApprovalRules) != len(next.ApprovalRules) ||
 		len(prev.ChatHistory) != len(next.ChatHistory) ||
 		len(prev.QueuedPrompts) != len(next.QueuedPrompts) ||
 		len(prev.LogSummary) != len(next.LogSummary) ||
 		len(prev.Attachments) != len(next.Attachments) {
+		return true
+	}
+	if (prev.PendingApproval == nil) != (next.PendingApproval == nil) {
+		return true
+	}
+	if prev.PendingApproval != nil && prev.PendingApproval.ID != next.PendingApproval.ID {
 		return true
 	}
 	if (prev.LastAction == nil) != (next.LastAction == nil) {
@@ -2988,6 +3315,9 @@ func taskSnapshotChanged(prev, next *proto.Task) bool {
 	if n := len(next.ChatHistory); n > 0 {
 		pm, nm := prev.ChatHistory[n-1], next.ChatHistory[n-1]
 		if pm.ID != nm.ID || pm.Status != nm.Status || pm.Content != nm.Content || len(pm.Parts) != len(nm.Parts) {
+			return true
+		}
+		if (pm.Usage == nil) != (nm.Usage == nil) || (pm.Usage != nil && *pm.Usage != *nm.Usage) {
 			return true
 		}
 		if pn := len(nm.Parts); pn > 0 {

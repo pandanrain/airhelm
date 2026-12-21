@@ -232,6 +232,7 @@ import {
   type PairedDeviceInfo
 } from '@agent/api/agent'
 import { deviceDisplayName, useAgentAuthStore } from '@agent/stores/agentAuth'
+import { buildInstallCommand } from '@agent/utils/installCommand'
 
 const props = defineProps<{
   visible: boolean
@@ -254,9 +255,7 @@ let doctorRequestId = 0
 const isOnline = computed(() => props.device?.online ?? false)
 const currentHostname = computed(() => props.device ? deviceDisplayName(props.device) : '')
 const daemonInstallCommand = computed(() => {
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://airhelm.example.com'
-  const qOrigin = JSON.stringify(origin)
-  return `agent_bin="$(bash -o pipefail -c 'curl -fsSL "$1/install.sh" | bash -s -- "$1"' _ ${qOrigin})" && "$agent_bin" pair --server ${qOrigin} && "$agent_bin" restart`
+  return buildInstallCommand({ enrollMode: agentAuth.enrollMode, daemon: true })
 })
 
 const report = computed<DoctorReport | undefined>(() => {

@@ -134,6 +134,164 @@ func isSafeReadOnlyShellCommand(command string) bool {
 	return false
 }
 
+const (
+	ApprovalRuleReadOnlyTest = "readonly_test"
+	ApprovalRuleWriteDir     = "write_dir"
+)
+
+// NormalizeApprovalRule validates and normalizes a fine-grained session approval rule.
+func NormalizeApprovalRule(kind, pattern, label string) (model.ApprovalRule, bool) {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	p := strings.TrimSpace(pattern)
+	l := strings.TrimSpace(label)
+	switch k {
+	case ApprovalRuleReadOnlyTest:
+		if l == "" {
+			l = "允许测试/只读命令"
+		}
+		return model.ApprovalRule{
+			ID:        fmt.Sprintf("rule-rot-%d", time.Now().UnixNano()),
+			Kind:      ApprovalRuleReadOnlyTest,
+			Label:     l,
+			CreatedAt: time.Now(),
+		}, true
+	case ApprovalRuleWriteDir:
+		cleanDir := filepath.ToSlash(filepath.Clean(p))
+		cleanDir = strings.TrimPrefix(cleanDir, "./")
+		cleanDir = strings.TrimSuffix(cleanDir, "/")
+		if cleanDir == "" || cleanDir == "." || cleanDir == ".." || strings.HasPrefix(cleanDir, "../") || filepath.IsAbs(cleanDir) {
+			return model.ApprovalRule{}, false
+		}
+		if l == "" {
+			l = fmt.Sprintf("允许写入 %s/", cleanDir)
+		}
+		return model.ApprovalRule{
+			ID:        fmt.Sprintf("rule-dir-%d", time.Now().UnixNano()),
+			Kind:      ApprovalRuleWriteDir,
+			Pattern:   cleanDir,
+			Label:     l,
+			CreatedAt: time.Now(),
+		}, true
+	default:
+		return model.ApprovalRule{}, false
+	}
+}
+
+func isSessionReadOnlyOrTestCommand(toolName, command string) bool {
+	if isSafeReadOnlyTool(toolName, command) {
+		return true
+	}
+	norm := strings.ToLower(strings.TrimSpace(toolName))
+	if norm != "bash" && norm != "command_execution" && norm != "commandexecution" && norm != "run_command" && norm != "shell" {
+		return false
+	}
+	cmd := strings.TrimSpace(command)
+	if cmd == "" {
+		return false
+	}
+	for _, meta := range []string{">", ">>", ";", "&", "||", "`", "$(", "\n", "\r"} {
+		if strings.Contains(cmd, meta) {
+			return false
+		}
+	}
+	fields := strings.Fields(cmd)
+	if len(fields) == 0 {
+		return false
+	}
+	switch fields[0] {
+	case "make":
+		return len(fields) >= 2 && (fields[1] == "test" || fields[1] == "lint" || fields[1] == "check" || fields[1] == "vet")
+	case "npm", "pnpm", "yarn":
+		if len(fields) >= 2 && (fields[1] == "test" || fields[1] == "lint") {
+			return true
+		}
+		if len(fields) >= 3 && fields[1] == "run" && (fields[2] == "test" || fields[2] == "lint" || fields[2] == "typecheck" || fields[2] == "check") {
+			return true
+		}
+		if len(fields) >= 4 && fields[1] == "--prefix" && (fields[3] == "test" || fields[3] == "lint") {
+			return true
+		}
+	case "cargo":
+		return len(fields) >= 2 && (fields[1] == "test" || fields[1] == "check" || fields[1] == "clippy")
+	case "golangci-lint", "eslint", "tsc", "mypy", "ruff", "flake8", "vitest", "pytest", "jest":
+		return true
+	}
+	return false
+}
+
+func extractToolTargetPath(input ToolApprovalInput, workspaceRoot string) string {
+	var candidates []string
+	if raw := strings.TrimSpace(input.RawInput); raw != "" && strings.HasPrefix(raw, "{") {
+		var m map[string]any
+		if json.Unmarshal([]byte(raw), &m) == nil {
+			for _, k := range []string{"file_path", "filePath", "path", "TargetFile", "target_file", "filename"} {
+				if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
+					candidates = append(candidates, strings.TrimSpace(v))
+				}
+			}
+		}
+	}
+	for _, rawPath := range candidates {
+		if workspaceRoot != "" && filepath.IsAbs(rawPath) {
+			if rel, err := filepath.Rel(workspaceRoot, rawPath); err == nil && rel != "." && !strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel) {
+				return filepath.ToSlash(filepath.Clean(rel))
+			}
+		}
+		if !filepath.IsAbs(rawPath) {
+			clean := filepath.ToSlash(filepath.Clean(rawPath))
+			clean = strings.TrimPrefix(clean, "./")
+			if clean != "" && clean != "." && !strings.HasPrefix(clean, "..") {
+				return clean
+			}
+		}
+	}
+	return ""
+}
+
+func suggestApprovalDir(input ToolApprovalInput, workspaceRoot string) string {
+	rel := extractToolTargetPath(input, workspaceRoot)
+	if rel == "" {
+		return ""
+	}
+	dir := filepath.ToSlash(filepath.Dir(rel))
+	if dir == "." || dir == "/" || dir == "" {
+		return ""
+	}
+	return dir
+}
+
+func isWriteFileTool(toolName string) bool {
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "edit", "write", "write_file", "edit_file", "multi_edit", "multiedit", "replace_file_content", "multi_replace_file_content", "write_to_file", "apply_patch", "notebookedit":
+		return true
+	default:
+		return false
+	}
+}
+
+func matchesApprovalRules(rules []model.ApprovalRule, input ToolApprovalInput, workspaceRoot string) (bool, string) {
+	if len(rules) == 0 {
+		return false, ""
+	}
+	for _, rule := range rules {
+		switch rule.Kind {
+		case ApprovalRuleReadOnlyTest:
+			if isSessionReadOnlyOrTestCommand(input.ToolName, input.Command) {
+				return true, "matched session rule: readonly/test command"
+			}
+		case ApprovalRuleWriteDir:
+			if rule.Pattern != "" && isWriteFileTool(input.ToolName) {
+				if rel := extractToolTargetPath(input, workspaceRoot); rel != "" {
+					if rel == rule.Pattern || strings.HasPrefix(rel, rule.Pattern+"/") {
+						return true, fmt.Sprintf("matched session rule: write in %s/", rule.Pattern)
+					}
+				}
+			}
+		}
+	}
+	return false, ""
+}
+
 // RequestToolApproval evaluates a live tool invocation from an agent engine.
 // Read-only tools and auto-mode tasks pass immediately; write/shell tools in
 // ask mode pause the tool call and surface a mobile/Web confirmation card until
@@ -164,21 +322,30 @@ func (m *ExecutorManager) RequestToolApproval(ctx context.Context, input ToolApp
 		return DecisionDenyReadOnly, "task is in read-only mode", nil
 	}
 
+	workspaceRoot := task.WorktreePath
+	if workspaceRoot == "" {
+		workspaceRoot = task.RepoPath
+	}
+	if matched, reason := matchesApprovalRules(task.ApprovalRules, input, workspaceRoot); matched {
+		return DecisionAllow, reason, nil
+	}
+
 	reqID := fmt.Sprintf("tapr-%d", time.Now().UnixNano())
 	kind, title, summary := buildToolApprovalCopy(task, input)
 	req := &model.ApprovalRequest{
-		ID:          reqID,
-		Kind:        kind,
-		Title:       title,
-		Summary:     summary,
-		ToolName:    strings.TrimSpace(input.ToolName),
-		Command:     truncateRunes(strings.TrimSpace(input.Command), 400),
-		Runtime:     true,
-		RepoName:    task.RepoName,
-		BranchName:  task.BranchName,
-		Prompt:      truncateRunes(strings.TrimSpace(input.Command), 300),
-		Version:     task.CurrentVersion,
-		RequestedAt: time.Now(),
+		ID:           reqID,
+		Kind:         kind,
+		Title:        title,
+		Summary:      summary,
+		ToolName:     strings.TrimSpace(input.ToolName),
+		Command:      truncateRunes(strings.TrimSpace(input.Command), 400),
+		SuggestedDir: suggestApprovalDir(input, workspaceRoot),
+		Runtime:      true,
+		RepoName:     task.RepoName,
+		BranchName:   task.BranchName,
+		Prompt:       truncateRunes(strings.TrimSpace(input.Command), 300),
+		Version:      task.CurrentVersion,
+		RequestedAt:  time.Now(),
 	}
 	if req.Prompt == "" {
 		req.Prompt = truncateRunes(strings.TrimSpace(input.Summary), 300)

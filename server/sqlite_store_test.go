@@ -92,3 +92,35 @@ func TestBrokerSQLitePersistenceAcrossRestart(t *testing.T) {
 		t.Fatalf("restored pendingActions = %+v, want act-persist-1", pending)
 	}
 }
+
+func TestBrokerInvalidateDeviceCachesScoped(t *testing.T) {
+	dir := t.TempDir()
+	srv := New(Config{DataDir: dir, BinDir: dir})
+	defer srv.Close()
+
+	b := srv.broker
+	b.mu.Lock()
+	keyA := sessionDeviceKey{sessionID: "sess-a", deviceID: "dev-a"}
+	keyB := sessionDeviceKey{sessionID: "sess-b", deviceID: "dev-b"}
+	keyMulti := sessionDeviceKey{sessionID: "sess-multi", deviceID: ""}
+	b.sessionTasksCache[keyA] = &sessionTasksCacheEntry{deviceIDs: []string{"dev-a"}}
+	b.sessionTasksCache[keyB] = &sessionTasksCacheEntry{deviceIDs: []string{"dev-b"}}
+	b.sessionTasksCache[keyMulti] = &sessionTasksCacheEntry{deviceIDs: []string{"dev-a", "dev-b"}}
+
+	b.InvalidateDeviceCachesLocked("dev-a")
+
+	_, hasA := b.sessionTasksCache[keyA]
+	_, hasB := b.sessionTasksCache[keyB]
+	_, hasMulti := b.sessionTasksCache[keyMulti]
+	b.mu.Unlock()
+
+	if hasA {
+		t.Fatal("expected dev-a cache entry invalidated")
+	}
+	if hasMulti {
+		t.Fatal("expected multi-device cache entry containing dev-a invalidated")
+	}
+	if !hasB {
+		t.Fatal("expected unrelated dev-b cache entry preserved")
+	}
+}

@@ -15,14 +15,19 @@ import (
 	"github.com/pandanrain/airhelm/local/paths"
 )
 
+const defaultStreamingFlushInterval = 1500 * time.Millisecond
+
 type LocalStore struct {
-	mu             sync.RWMutex
-	filePath       string
-	dbPath         string
-	deletedPath    string
-	db             *sql.DB
-	tasks          map[string]*model.Task
-	deletedTaskIDs map[string]int64 // task ID / bareID -> deletedAt unix timestamp
+	mu                     sync.RWMutex
+	filePath               string
+	dbPath                 string
+	deletedPath            string
+	db                     *sql.DB
+	tasks                  map[string]*model.Task
+	deletedTaskIDs         map[string]int64 // task ID / bareID -> deletedAt unix timestamp
+	streamingDirty         map[string]bool
+	streamingLastFlushAt   map[string]time.Time
+	streamingFlushInterval time.Duration
 }
 
 var (
@@ -63,11 +68,14 @@ func SetDefaultStoreForTest(s *LocalStore) {
 func NewLocalStore(path string) *LocalStore {
 	dir := filepath.Dir(path)
 	return &LocalStore{
-		filePath:       path,
-		dbPath:         deriveSQLitePath(path),
-		deletedPath:    filepath.Join(dir, "deleted_tasks.json"),
-		tasks:          make(map[string]*model.Task),
-		deletedTaskIDs: make(map[string]int64),
+		filePath:               path,
+		dbPath:                 deriveSQLitePath(path),
+		deletedPath:            filepath.Join(dir, "deleted_tasks.json"),
+		tasks:                  make(map[string]*model.Task),
+		deletedTaskIDs:         make(map[string]int64),
+		streamingDirty:         make(map[string]bool),
+		streamingLastFlushAt:   make(map[string]time.Time),
+		streamingFlushInterval: defaultStreamingFlushInterval,
 	}
 }
 
@@ -193,27 +201,29 @@ func (s *LocalStore) MarkTaskDeleted(id string) error {
 		s.deletedTaskIDs = make(map[string]int64)
 	}
 	now := time.Now().Unix()
+	added := map[string]int64{id: now}
 	s.deletedTaskIDs[id] = now
 	bare := model.StripEnginePrefix(id)
 	if bare != "" {
 		s.deletedTaskIDs[bare] = now
+		added[bare] = now
 	}
 
-	hadChange := false
+	var removed []string
 	if _, ok := s.tasks[id]; ok {
 		delete(s.tasks, id)
-		hadChange = true
+		removed = append(removed, id)
 	}
 	if bare != "" {
 		if _, ok := s.tasks[bare]; ok {
 			delete(s.tasks, bare)
-			hadChange = true
+			removed = append(removed, bare)
 		}
 	}
-	if hadChange {
-		_ = s.flushLocked()
+	if len(removed) > 0 {
+		_ = s.deleteTasksLocked(removed...)
 	}
-	return s.flushDeletedLocked()
+	return s.upsertDeletedLocked(added)
 }
 
 func (s *LocalStore) flushLocked() error {
@@ -222,6 +232,84 @@ func (s *LocalStore) flushLocked() error {
 		return err
 	}
 	return s.flushSQLiteTasksLocked(db)
+}
+
+func (s *LocalStore) upsertTaskLocked(t *model.Task) error {
+	db, err := s.ensureSQLiteLocked()
+	if err != nil {
+		return err
+	}
+	if err := s.upsertSQLiteTaskLocked(db, t); err != nil {
+		return err
+	}
+	if t != nil && t.ID != "" {
+		delete(s.streamingDirty, t.ID)
+		if s.streamingLastFlushAt == nil {
+			s.streamingLastFlushAt = make(map[string]time.Time)
+		}
+		s.streamingLastFlushAt[t.ID] = time.Now()
+	}
+	return nil
+}
+
+func (s *LocalStore) deleteTasksLocked(ids ...string) error {
+	db, err := s.ensureSQLiteLocked()
+	if err != nil {
+		return err
+	}
+	if err := s.deleteSQLiteTasksLocked(db, ids...); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		delete(s.streamingDirty, id)
+		delete(s.streamingLastFlushAt, id)
+	}
+	return nil
+}
+
+func (s *LocalStore) upsertDeletedLocked(entries map[string]int64) error {
+	if s.deletedPath == "" {
+		return nil
+	}
+	db, err := s.ensureSQLiteLocked()
+	if err != nil {
+		return err
+	}
+	return s.upsertSQLiteDeletedLocked(db, entries)
+}
+
+func (s *LocalStore) flushDirtyStreamingTasksLocked() error {
+	if len(s.streamingDirty) == 0 {
+		return nil
+	}
+	db, err := s.ensureSQLiteLocked()
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	for id := range s.streamingDirty {
+		t, ok := s.tasks[id]
+		if !ok || t == nil {
+			delete(s.streamingDirty, id)
+			continue
+		}
+		if err := s.upsertSQLiteTaskLocked(db, t); err != nil {
+			return err
+		}
+		delete(s.streamingDirty, id)
+		if s.streamingLastFlushAt == nil {
+			s.streamingLastFlushAt = make(map[string]time.Time)
+		}
+		s.streamingLastFlushAt[id] = now
+	}
+	return nil
+}
+
+// FlushPending 将节流缓冲中的流式任务变更立即落盘
+func (s *LocalStore) FlushPending() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.flushDirtyStreamingTasksLocked()
 }
 
 func cloneTask(t *model.Task) *model.Task {
@@ -268,8 +356,7 @@ func (s *LocalStore) SaveTask(task *model.Task) error {
 	stored := cloneTask(task)
 	compactTaskForStorage(stored, time.Now())
 	s.tasks[task.ID] = stored
-	s.pruneExpiredTasksLocked(time.Now())
-	if err := s.flushLocked(); err != nil {
+	if err := s.upsertTaskLocked(stored); err != nil {
 		// 回滚内存状态，防止落盘失败导致脏内存与假性去重
 		if hadOld {
 			s.tasks[task.ID] = oldTask
@@ -277,6 +364,9 @@ func (s *LocalStore) SaveTask(task *model.Task) error {
 			delete(s.tasks, task.ID)
 		}
 		return err
+	}
+	if pruned := s.pruneExpiredTasksLocked(time.Now()); len(pruned) > 0 {
+		_ = s.deleteTasksLocked(pruned...)
 	}
 	return nil
 }
@@ -302,11 +392,47 @@ func (s *LocalStore) UpdateTaskEx(id string, touchUpdatedAt bool, fn func(t *mod
 		t.UpdatedAt = time.Now()
 	}
 	compactTaskForStorage(t, time.Now())
-	if err := s.flushLocked(); err != nil {
+	if err := s.upsertTaskLocked(t); err != nil {
 		// 回滚内存状态
 		s.tasks[id] = snapshot
 		return err
 	}
+	return nil
+}
+
+// UpdateTaskStreaming 用于高频流式进度更新：立即更新内存态，并按时间窗口节流单行刷盘，降低磁盘写放大
+func (s *LocalStore) UpdateTaskStreaming(id string, fn func(t *model.Task)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	t, ok := s.tasks[id]
+	if !ok {
+		return fmt.Errorf("task not found: %s", id)
+	}
+
+	now := time.Now()
+	fn(t)
+	t.UpdatedAt = now
+	compactTaskForStorage(t, now)
+
+	interval := s.streamingFlushInterval
+	if interval <= 0 {
+		interval = defaultStreamingFlushInterval
+	}
+	if s.streamingDirty == nil {
+		s.streamingDirty = make(map[string]bool)
+	}
+	if s.streamingLastFlushAt == nil {
+		s.streamingLastFlushAt = make(map[string]time.Time)
+	}
+	if last, ok := s.streamingLastFlushAt[id]; !ok || now.Sub(last) >= interval {
+		if err := s.upsertTaskLocked(t); err != nil {
+			s.streamingDirty[id] = true
+			return err
+		}
+		return nil
+	}
+	s.streamingDirty[id] = true
 	return nil
 }
 
@@ -322,12 +448,14 @@ func (s *LocalStore) DeleteTask(id string) error {
 		s.deletedTaskIDs = make(map[string]int64)
 	}
 	now := time.Now().Unix()
+	added := map[string]int64{id: now}
 	s.deletedTaskIDs[id] = now
 	bare := model.StripEnginePrefix(id)
 	if bare != "" {
 		s.deletedTaskIDs[bare] = now
+		added[bare] = now
 	}
-	_ = s.flushDeletedLocked()
+	_ = s.upsertDeletedLocked(added)
 
 	oldTask, ok := s.tasks[id]
 	if !ok {
@@ -335,12 +463,22 @@ func (s *LocalStore) DeleteTask(id string) error {
 	}
 
 	delete(s.tasks, id)
-	if bare != "" {
-		delete(s.tasks, bare)
+	removed := []string{id}
+	var oldBare *model.Task
+	hadBare := false
+	if bare != "" && bare != id {
+		oldBare, hadBare = s.tasks[bare]
+		if hadBare {
+			delete(s.tasks, bare)
+			removed = append(removed, bare)
+		}
 	}
-	if err := s.flushLocked(); err != nil {
+	if err := s.deleteTasksLocked(removed...); err != nil {
 		// 回滚
 		s.tasks[id] = oldTask
+		if hadBare {
+			s.tasks[bare] = oldBare
+		}
 		return err
 	}
 	return nil
@@ -416,12 +554,15 @@ func isTaskExpiredForStorage(t *model.Task, now time.Time) bool {
 	return !ref.IsZero() && now.Sub(ref) > taskRetentionTTL
 }
 
-func (s *LocalStore) pruneExpiredTasksLocked(now time.Time) {
+func (s *LocalStore) pruneExpiredTasksLocked(now time.Time) []string {
+	var pruned []string
 	for id, t := range s.tasks {
 		if isTaskExpiredForStorage(t, now) {
 			delete(s.tasks, id)
+			pruned = append(pruned, id)
 		}
 	}
+	return pruned
 }
 
 func truncateStorageText(s string, maxBytes int, suffix string) (string, bool) {

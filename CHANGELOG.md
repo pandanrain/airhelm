@@ -4,6 +4,21 @@ All notable changes to **Airhelm** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-21
+
+### Added
+- **Device Settings Popover & Tier-1 Hot-Reload Config**: Replaced the standalone navbar theme button in `TasksView` with a compact gear popover (`外观主题` + owner-only `设备配置`), backed by `GET/POST /api/agent/config` (`HandleDeviceConfig`), daemon `get_config`/`update_config` RPC (`local/brokerclient/config_rpc.go`), and `DeviceConfigModal.vue` for hot-reloading `workspace_root` (with inline remote folder browser), `default_engine`, `approval_mode`, `headless_timeout_sec`, `max_concurrent_slots`, `max_worktrees`, `worktree_idle_ttl_hours`, and webhook notifications.
+- **Remote Folder Picker in Create Project**: Added `GET /api/agent/projects/browse` (`HandleBrowseDirs`) and `local/brokerclient/dirs.go` so users can browse directories on the paired remote host directly inside `CreateProjectModal.vue` across desktop and mobile browsers, with automatic fallback to manual path input.
+- **Voice Input & Diff Rollback Actions**: Added browser speech-to-text voice input (`useVoiceInput.ts`, right-aligned next to the send button in `ChatInputBar.vue`), plus single-file revert and round rollback controls in `TaskDiffModal.vue` (`useDetailDiffActions.ts`, `worktree.RevertFile`, `worktree.RollbackToBaseline`).
+- **Streamlined Onboarding & Approval Memory Rules**: Enhanced `LandingView.vue` onboarding and invite-mode enrollment (`cmd/airhelm/pair.go`, `server/enroll_mode_test.go`, `pendingRoomJoin.ts`), and added per-session remembered approval rules (`local/executor/tool_approval.go`, `useDetailApproval.ts`).
+
+### Changed
+- **Clearer Environment Scope Selector (`Env` / `Non-Prod` / `Prod Read`)**: Replaced the ambiguous `Environment` / `test` / `prod` composer badge with a compact `Env` pill and upward-opening popover (`Default`, `Non-Prod`, `Prod Read`) explaining sandbox read-only scope without changing underlying `test`/`prod` values.
+- **Room Chat Timezone & Frontend Modularization**: Standardized `RoomChatView.vue` timestamps to 24-hour `Asia/Shanghai` (`HH:mm` / `MM-DD HH:mm`), unified shared Markdown styles (`web/src/styles/`), and decomposed large detail/tasks composables (`useDetailCache.ts`, `useTasksStorage.ts`).
+
+### Fixed
+- **Execution Queue, Same-Repo Write Exclusion & SQLite Stability**: Hardened same-workspace write serialization, headless idle timeouts, action queue concurrency (`queue_race_test.go`), and SQLite persistence across local daemon and relay server (`local/store/sqlite.go`, `server/sqlite_store.go`).
+
 ## [1.3.2] - 2026-12-18
 
 ### Changed

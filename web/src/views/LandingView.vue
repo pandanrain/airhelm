@@ -1,6 +1,17 @@
 <template>
   <div class="agent-view-container">
     <div class="agent-view-page">
+      <!-- 待加入群聊提示条 -->
+      <div v-if="pendingRoomJoin" class="pending-room-banner">
+        <div class="pending-room-info">
+          <span class="pending-room-icon">🎉</span>
+          <span>你正在加入协作群聊（邀请码：<strong class="font-mono">{{ pendingRoomJoin }}</strong>），完成本机安装并配对后会自动跳转加入。</span>
+        </div>
+        <button type="button" class="btn-return-room" @click="returnToRoomJoin">
+          返回群聊页 →
+        </button>
+      </div>
+
       <!-- 1. 顶部 Hero Banner -->
       <header class="agent-hero-banner">
         <div class="hero-top-badge">
@@ -75,6 +86,13 @@
               {{ agentAuth.authenticated ? '进入控制台' : '去扫码绑定' }}
             </button>
           </div>
+
+          <!-- 准入模式（invite 时提示） -->
+          <div v-if="isInviteMode" class="meta-pill is-invite">
+            <span class="meta-icon">🔐</span>
+            <span class="meta-label">准入模式</span>
+            <span class="meta-val font-mono">邀请制 (首次接入需 Enroll Token)</span>
+          </div>
         </div>
       </header>
 
@@ -88,10 +106,35 @@
               <span class="dot dot-green"></span>
             </div>
             <div class="terminal-title font-mono">bash — 终端一键快速拉起常驻守护 (macOS / Linux 全平台)</div>
-            <div class="terminal-actions"></div>
+            <div class="terminal-actions">
+              <span v-if="isInviteMode" class="term-invite-badge">🔐 邀请制准入</span>
+            </div>
           </div>
 
           <div class="terminal-body font-mono">
+            <div v-if="isInviteMode" class="invite-token-bar">
+              <div class="invite-token-notice">
+                当前服务端已开启 <strong>邀请制准入（invite）</strong>，新设备首次接入需要管理员签发的一次性 Enroll Token：
+              </div>
+              <div class="invite-token-input-row">
+                <input
+                  v-model="enrollToken"
+                  type="text"
+                  class="invite-token-input font-mono"
+                  placeholder="粘贴 Enroll Token（留空则启动时在终端交互提示输入）"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+                <button
+                  v-if="enrollToken"
+                  type="button"
+                  class="btn-clear-token"
+                  @click="enrollToken = ''"
+                >
+                  清空
+                </button>
+              </div>
+            </div>
             <div class="terminal-line">
               <span class="term-prompt">$</span>
               <span class="term-command">{{ installCommand }}</span>
@@ -107,7 +150,7 @@
               </button>
             </div>
             <div class="terminal-quick-hint">
-              从当前 Agent Server 下载 <code>airhelm</code>。手机确认配对后，命令会启动守护进程。
+              从当前服务下载 <code>airhelm</code> 并自动拉起常驻守护；{{ isInviteMode ? '若未提前填入 Enroll Token，脚本与 CLI 会在终端交互提示输入。' : '运行后终端会显示配对二维码与 8 位短码。' }}
             </div>
           </div>
         </div>
@@ -157,7 +200,7 @@
             </div>
             <h3 class="step-title">安装 airhelm</h3>
             <p class="step-desc">
-              安装器会下载当前系统对应的二进制，并把安装路径保存为 <code>$agent_bin</code>。
+              安装器会自动下载当前系统与架构对应的 <code>airhelm</code> 二进制并加入 PATH。
             </p>
             <div class="step-cmd-box font-mono" @click="copyText(installBinaryCommand, 'step1')">
               <span class="cmd-text">{{ installBinaryCommand }}</span>
@@ -278,7 +321,7 @@
       <section class="agent-commands-section">
         <div class="section-header-bar">
           <div class="section-title-wrap">
-            <h2 class="section-main-title">gov CLI 常用命令速查</h2>
+            <h2 class="section-main-title">airhelm CLI 常用命令速查</h2>
             <p class="section-sub-title">可在开发机终端随时执行的 Agent 节点与环境管理命令</p>
           </div>
         </div>
@@ -340,10 +383,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAgentAuthStore } from '@agent/stores/agentAuth'
 import { getAgentStatus, type AgentStatusResponse } from '@agent/api/agent'
+import { buildBinaryOnlyInstallCommand, buildInstallCommand, buildPairCommand } from '@agent/utils/installCommand'
+import { getPendingRoomJoin } from '@agent/utils/pendingRoomJoin'
 import { toast } from '@agent/utils/toast'
 
 const router = useRouter()
@@ -351,6 +396,8 @@ const agentAuth = useAgentAuthStore()
 
 const hasCopiedInstall = ref(false)
 const copiedKey = ref('')
+const enrollToken = ref('')
+const pendingRoomJoin = ref(getPendingRoomJoin())
 
 const agentStatus = ref<AgentStatusResponse>({
   active: false,
@@ -358,29 +405,44 @@ const agentStatus = ref<AgentStatusResponse>({
   user: ''
 })
 
-const serverUrl = JSON.stringify(window.location.origin)
-const installBinaryCommand = `agent_bin="$(bash -o pipefail -c 'curl -fsSL "$1/install.sh" | bash -s -- "$1"' _ ${serverUrl})"`
-const pairCommand = `"$agent_bin" pair --server ${serverUrl}`
-const startCommand = '"$agent_bin" restart'
-const statusCommand = '"$agent_bin" status'
-const installCommand = `${installBinaryCommand} && ${pairCommand} && ${startCommand}`
+const isInviteMode = computed(() => agentAuth.enrollMode === 'invite')
+const installBinaryCommand = computed(() => buildBinaryOnlyInstallCommand())
+const pairCommand = computed(() => buildPairCommand(undefined, enrollToken.value))
+const startCommand = 'airhelm up -d'
+const statusCommand = 'airhelm status'
+const installCommand = computed(() =>
+  buildInstallCommand({
+    enrollToken: enrollToken.value,
+    enrollMode: agentAuth.enrollMode,
+    daemon: true
+  })
+)
 
-const quickCommands = [
-  { command: pairCommand, desc: '生成配对二维码和 8 位短码' },
-  { command: '"$agent_bin" start', desc: '在后台启动守护节点' },
+const quickCommands = computed(() => [
+  { command: pairCommand.value, desc: '生成配对二维码和 8 位短码' },
+  { command: 'airhelm up -d', desc: '在后台启动常驻守护节点' },
   { command: statusCommand, desc: '查看节点运行状态和连接地址' },
-  { command: '"$agent_bin" update', desc: '从当前配对服务更新执行节点' },
-  { command: '"$agent_bin" stop', desc: '停止守护节点' },
-  { command: startCommand, desc: '重启守护节点' },
-  { command: '"$agent_bin" service install', desc: '安装 macOS 登录自启守护托管' }
-]
+  { command: 'airhelm doctor', desc: '全面体检本地引擎、Git 与凭据状态' },
+  { command: 'airhelm update', desc: '从当前配对服务更新执行节点' },
+  { command: 'airhelm down', desc: '停止后台守护节点' },
+  { command: 'airhelm restart', desc: '重启守护节点' }
+])
 
 function copyInstallCommand() {
-  copyText(installCommand, 'install')
+  copyText(installCommand.value, 'install')
   hasCopiedInstall.value = true
   setTimeout(() => {
     hasCopiedInstall.value = false
   }, 2200)
+}
+
+function returnToRoomJoin() {
+  const code = pendingRoomJoin.value
+  if (code) {
+    void router.push({ path: '/rooms', query: { join: code } })
+  } else {
+    void router.push('/rooms')
+  }
 }
 
 function copyText(text: string, key: string) {
@@ -1121,5 +1183,115 @@ onMounted(() => {
   .agent-cta-section {
     padding: 24px 20px;
   }
+}
+
+.pending-room-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--agent-blue-surface, #eff6ff);
+  border: 1px solid var(--agent-blue-border, #bfdbfe);
+  color: var(--agent-blue-text, #1e40af);
+  font-size: 13px;
+}
+
+.pending-room-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  line-height: 1.5;
+}
+
+.btn-return-room {
+  border: none;
+  background: #2563eb;
+  color: #ffffff;
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn-return-room:hover {
+  background: #1d4ed8;
+}
+
+.meta-pill.is-invite {
+  border-color: var(--agent-amber-border, #fcd34d);
+  background: var(--agent-amber-surface, #fffbeb);
+  color: var(--agent-amber-text, #92400e);
+}
+
+.meta-pill.is-invite .meta-val {
+  color: var(--agent-amber-text, #92400e);
+}
+
+.term-invite-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
+.invite-token-bar {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+}
+
+.invite-token-notice {
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 12.5px;
+  color: #fde68a;
+  margin-bottom: 8px;
+  line-height: 1.5;
+}
+
+.invite-token-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.invite-token-input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid #475569;
+  background: #0f172a;
+  color: #f8fafc;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.invite-token-input:focus {
+  border-color: #fbbf24;
+}
+
+.btn-clear-token {
+  border: 1px solid #475569;
+  background: #334155;
+  color: #e2e8f0;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn-clear-token:hover {
+  background: #475569;
 }
 </style>

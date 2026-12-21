@@ -28,7 +28,13 @@ func TestAgentFrontendRoutes(t *testing.T) {
 	}
 
 	for _, path := range []string{
-		BasePath, BasePath + "tasks/codex:example", BasePath + "tasks/folder%2Fexample", BasePath + "about",
+		BasePath,
+		BasePath + "tasks/codex:example",
+		BasePath + "tasks/folder%2Fexample",
+		BasePath + "about",
+		BasePath + "rooms",
+		BasePath + "rooms?join=SLCN-ENET",
+		BasePath + "rooms/room_123",
 	} {
 		t.Run(path, func(t *testing.T) {
 			response := request(path)
@@ -39,6 +45,9 @@ func TestAgentFrontendRoutes(t *testing.T) {
 				t.Fatal("Airhelm HTML should be revalidated on navigation")
 			}
 		})
+	}
+	if nestedRoom := request(BasePath + "rooms/a/b"); nestedRoom.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for nested invalid room route, got %d", nestedRoom.Code)
 	}
 
 	if worker := request(BasePath + "sw.js"); worker.Code != http.StatusOK || !strings.Contains(worker.Body.String(), BasePath) {

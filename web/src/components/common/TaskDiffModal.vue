@@ -6,20 +6,33 @@
 
       <!-- 抽屉顶部 Head -->
       <div class="codex-diff-head">
-        <div class="head-spacer"></div>
+        <div class="head-spacer">
+          <!-- 一键回滚整轮改动 (严格仅在 Diff 审查工作台内提供，两步防误触) -->
+          <button
+            v-if="canMutate && diffBlocks.length > 0"
+            type="button"
+            class="btn-rollback-all"
+            :class="{ 'is-armed': rollbackArmed }"
+            :disabled="actionSubmitting || rollingBack"
+            :title="rollbackArmed ? '再次点击确认回滚全部改动至基线' : '回滚本轮全部代码改动至基线'"
+            @click.stop="handleRollbackAllClick"
+          >
+            {{ rollingBack ? '回滚中…' : (rollbackArmed ? '确认回滚全部?' : '回滚全部') }}
+          </button>
+        </div>
         <div class="head-repo-stats">
           <div class="head-repo-title-row">
             <span class="head-repo-name">{{ repoName || 'workspace' }}</span>
             <span class="head-repo-chevron">▾</span>
           </div>
           <div class="head-unstaged-stats">
-            <span class="unstaged-label">Unstaged</span>
+            <span class="unstaged-label">{{ diffBlocks.length }} files</span>
             <span class="stat-green font-mono">+{{ diffStats.add }}</span>
             <span class="stat-red font-mono">-{{ diffStats.del }}</span>
           </div>
         </div>
         <div class="head-actions">
-          <!-- 展开/折叠全部明细 (顶部统一收口控制) -->
+          <!-- 展开/折叠全部明细 -->
           <button
             v-if="diffBlocks.length > 0"
             type="button"
@@ -48,7 +61,7 @@
         </div>
       </div>
 
-      <!-- Codex 风格分段选择器 (Modified vs All Files) -->
+      <!-- Codex 风格分段选择器 (Modified vs All Files) + 移动端单手 Prev/Next 文件跳转 -->
       <div class="codex-segmented-bar">
         <div class="segmented-track">
           <button
@@ -65,7 +78,29 @@
             :class="{ 'is-active': diffTab === 'all' }"
             @click="diffTab = 'all'"
           >
-            All Files
+            All Files ({{ diffBlocks.length }})
+          </button>
+        </div>
+
+        <div v-if="diffTab === 'modified' && diffBlocks.length > 1" class="file-nav-bar">
+          <button
+            type="button"
+            class="btn-file-nav"
+            :disabled="activeFileIndex <= 0"
+            title="上一个文件"
+            @click="jumpRelativeFile(-1)"
+          >
+            ‹
+          </button>
+          <span class="file-nav-index font-mono">{{ activeFileIndex + 1 }}/{{ diffBlocks.length }}</span>
+          <button
+            type="button"
+            class="btn-file-nav"
+            :disabled="activeFileIndex >= diffBlocks.length - 1"
+            title="下一个文件"
+            @click="jumpRelativeFile(1)"
+          >
+            ›
           </button>
         </div>
       </div>
@@ -78,16 +113,16 @@
             <span>暂无代码修改 (工作区干净)</span>
           </div>
 
-          <!-- 文件卡片项：灰底圆角卡片，支持原地手风琴展开 diff hunks -->
+          <!-- 文件卡片项：灰底圆角卡片，支持原地手风琴展开 diff hunks 与单文件回滚 -->
           <div
-            v-for="block in diffBlocks"
+            v-for="(block, fIdx) in diffBlocks"
             :id="'file-card-' + encodeURIComponent(block.filename)"
             :key="block.filename"
             class="codex-file-card"
-            :class="{ 'is-expanded': isFileExpanded(block.filename) }"
+            :class="{ 'is-expanded': isFileExpanded(block.filename), 'is-current': fIdx === activeFileIndex }"
           >
             <!-- 文件卡片头部 (点击切换展开/折叠) -->
-            <div class="file-card-header" @click="toggleFileExpanded(block.filename)">
+            <div class="file-card-header" @click="handleFileHeaderClick(block.filename, fIdx)">
               <div class="card-header-left">
                 <div class="file-basename font-mono">{{ block.basename }}</div>
                 <div class="file-dirpath font-mono">{{ block.dirpath || block.filename }}</div>
@@ -97,6 +132,18 @@
                   <span v-if="block.add > 0" class="stat-green">+{{ block.add }}</span>
                   <span v-if="block.del > 0" class="stat-red">-{{ block.del }}</span>
                 </div>
+                <!-- 单文件还原按钮 (仅 Diff 工作台可见，两步防误触确认) -->
+                <button
+                  v-if="canMutate"
+                  type="button"
+                  class="btn-file-revert"
+                  :class="{ 'is-armed': armedRevertFile === block.filename }"
+                  :disabled="actionSubmitting || revertingFile === block.filename"
+                  :title="armedRevertFile === block.filename ? '再次点击确认还原此文件' : `还原 ${block.basename}`"
+                  @click.stop="handleRevertFileClick(block.filename)"
+                >
+                  {{ revertingFile === block.filename ? '还原中…' : (armedRevertFile === block.filename ? '确认还原?' : '还原') }}
+                </button>
                 <!-- 路径提示按钮 -->
                 <button
                   type="button"
@@ -136,39 +183,55 @@
                   </div>
                 </div>
 
-                <!-- Hunk 代码行双栏展示 (左侧固定行号列 + 右侧横向平滑滚动代码列，彻底杜绝 WebKit Sticky 脱节 Bug) -->
-                <div v-if="!isHunkCollapsed(`${block.filename}-${hIdx}`)" class="hunk-diff-viewer">
-                  <!-- 左侧固定行号栏 -->
-                  <div class="diff-gutter-col font-mono">
-                    <div
-                      v-for="(line, lIdx) in hunk.lines"
-                      :key="lIdx"
-                      class="diff-gutter-row"
-                      :class="['line-' + line.type]"
-                    >
-                      <span class="num-col old-col">{{ line.oldLineNo ?? '' }}</span>
-                      <span class="num-col new-col">{{ line.newLineNo ?? '' }}</span>
-                      <span class="sign-col">
-                        <span v-if="line.type === 'add'">+</span>
-                        <span v-else-if="line.type === 'del'">-</span>
-                        <span v-else>&nbsp;</span>
-                      </span>
+                <!-- Hunk 代码行双栏展示 (含大 Hunk > 120 行性能截断保护) -->
+                <template v-if="!isHunkCollapsed(`${block.filename}-${hIdx}`)">
+                  <div class="hunk-diff-viewer">
+                    <!-- 左侧固定行号栏 -->
+                    <div class="diff-gutter-col font-mono">
+                      <div
+                        v-for="(line, lIdx) in getVisibleHunkLines(hunk.lines, `${block.filename}-${hIdx}`)"
+                        :key="lIdx"
+                        class="diff-gutter-row"
+                        :class="['line-' + line.type]"
+                      >
+                        <span class="num-col old-col">{{ line.oldLineNo ?? '' }}</span>
+                        <span class="num-col new-col">{{ line.newLineNo ?? '' }}</span>
+                        <span class="sign-col">
+                          <span v-if="line.type === 'add'">+</span>
+                          <span v-else-if="line.type === 'del'">-</span>
+                          <span v-else>&nbsp;</span>
+                        </span>
+                      </div>
+                    </div>
+
+                    <!-- 右侧横向滚动代码内容区 -->
+                    <div class="diff-code-col font-mono">
+                      <div
+                        v-for="(line, lIdx) in getVisibleHunkLines(hunk.lines, `${block.filename}-${hIdx}`)"
+                        :key="lIdx"
+                        class="diff-code-row"
+                        :class="['line-' + line.type]"
+                      >
+                        <span v-if="line.html" v-html="line.html"></span>
+                        <span v-else>{{ line.content || ' ' }}</span>
+                      </div>
                     </div>
                   </div>
 
-                  <!-- 右侧横向滚动代码内容区 -->
-                  <div class="diff-code-col font-mono">
-                    <div
-                      v-for="(line, lIdx) in hunk.lines"
-                      :key="lIdx"
-                      class="diff-code-row"
-                      :class="['line-' + line.type]"
+                  <!-- 大 Hunk 截断展开条 -->
+                  <div
+                    v-if="isHunkTruncated(hunk.lines, `${block.filename}-${hIdx}`)"
+                    class="hunk-expand-more-bar"
+                  >
+                    <button
+                      type="button"
+                      class="btn-expand-hunk-lines"
+                      @click.stop="expandFullHunk(`${block.filename}-${hIdx}`)"
                     >
-                      <span v-if="line.html" v-html="line.html"></span>
-                      <span v-else>{{ line.content || ' ' }}</span>
-                    </div>
+                      展开剩余 {{ hunk.lines.length - MAX_VISIBLE_HUNK_LINES }} 行 (共 {{ hunk.lines.length }} 行)
+                    </button>
                   </div>
-                </div>
+                </template>
               </div>
             </div>
           </div>
@@ -186,10 +249,10 @@
             </div>
             <div class="all-files-list">
               <div
-                v-for="block in diffBlocks"
+                v-for="(block, fIdx) in diffBlocks"
                 :key="block.filename"
                 class="all-file-item"
-                @click="goToFileDiff(block.filename)"
+                @click="goToFileDiff(block.filename, fIdx)"
               >
                 <div class="afi-left">
                   <span class="afi-icon">📄</span>
@@ -215,9 +278,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onUnmounted } from 'vue'
 import { toast } from '@agent/utils/toast'
-import { parseDiffStats, parseDiffBlocks, type DiffFileBlock } from '@agent/utils/agentChat'
+import { parseDiffStats, parseDiffBlocks, type DiffFileBlock, type DiffLine } from '@agent/utils/agentChat'
+
+const MAX_VISIBLE_HUNK_LINES = 120
 
 const props = defineProps<{
   modelValue: boolean
@@ -226,10 +291,15 @@ const props = defineProps<{
   mrUrl?: string
   actionSubmitting?: boolean
   initialTab?: 'modified' | 'all'
+  canMutate?: boolean
+  revertingFile?: string
+  rollingBack?: boolean
 }>()
 
-defineEmits<{
+const emit = defineEmits<{
   (e: 'update:modelValue', val: boolean): void
+  (e: 'revertFile', filename: string): void
+  (e: 'rollbackRound'): void
 }>()
 
 const diffTab = ref<'modified' | 'all'>(props.initialTab || 'modified')
@@ -239,14 +309,54 @@ watch(
     if (open && tab) {
       diffTab.value = tab
     }
+    if (!open) {
+      armedRevertFile.value = ''
+      rollbackArmed.value = false
+    }
   }
 )
+
 const isDiffFullscreen = ref(false)
 const expandedDiffFiles = ref<Record<string, boolean>>({})
 const collapsedHunks = ref<Record<string, boolean>>({})
+const expandedLargeHunks = ref<Record<string, boolean>>({})
+const activeFileIndex = ref(0)
+
+const armedRevertFile = ref('')
+const rollbackArmed = ref(false)
+let armedTimer: ReturnType<typeof setTimeout> | null = null
+let scrollTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearArmedTimer() {
+  if (armedTimer) {
+    clearTimeout(armedTimer)
+    armedTimer = null
+  }
+}
+
+function clearScrollTimer() {
+  if (scrollTimer) {
+    clearTimeout(scrollTimer)
+    scrollTimer = null
+  }
+}
+
+onUnmounted(() => {
+  clearArmedTimer()
+  clearScrollTimer()
+})
 
 const diffStats = computed(() => parseDiffStats(props.diffSummary))
 const diffBlocks = computed<DiffFileBlock[]>(() => parseDiffBlocks(props.diffSummary))
+
+watch(
+  () => diffBlocks.value.length,
+  (len) => {
+    if (activeFileIndex.value >= len) {
+      activeFileIndex.value = Math.max(0, len - 1)
+    }
+  }
+)
 
 function isFileExpanded(filename: string): boolean {
   if (expandedDiffFiles.value[filename] !== undefined) {
@@ -259,18 +369,69 @@ function isFileExpanded(filename: string): boolean {
   return false
 }
 
-function toggleFileExpanded(filename: string) {
+function handleFileHeaderClick(filename: string, idx: number) {
+  activeFileIndex.value = idx
   const current = isFileExpanded(filename)
   expandedDiffFiles.value[filename] = !current
 }
 
-function goToFileDiff(filename: string) {
+function goToFileDiff(filename: string, idx?: number) {
   diffTab.value = 'modified'
   expandedDiffFiles.value[filename] = true
-  setTimeout(() => {
+  if (typeof idx === 'number') {
+    activeFileIndex.value = idx
+  } else {
+    const found = diffBlocks.value.findIndex((b) => b.filename === filename)
+    if (found >= 0) activeFileIndex.value = found
+  }
+  clearScrollTimer()
+  scrollTimer = setTimeout(() => {
+    scrollTimer = null
+    if (typeof document === 'undefined') return
     const el = document.getElementById(`file-card-${encodeURIComponent(filename)}`)
     el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }, 60)
+}
+
+function jumpRelativeFile(delta: number) {
+  const blocks = diffBlocks.value
+  if (blocks.length === 0) return
+  const nextIdx = Math.min(blocks.length - 1, Math.max(0, activeFileIndex.value + delta))
+  activeFileIndex.value = nextIdx
+  const target = blocks[nextIdx]
+  if (target) {
+    goToFileDiff(target.filename, nextIdx)
+  }
+}
+
+function handleRevertFileClick(filename: string) {
+  if (armedRevertFile.value === filename) {
+    clearArmedTimer()
+    armedRevertFile.value = ''
+    emit('revertFile', filename)
+    return
+  }
+  rollbackArmed.value = false
+  armedRevertFile.value = filename
+  clearArmedTimer()
+  armedTimer = setTimeout(() => {
+    armedRevertFile.value = ''
+  }, 4000)
+}
+
+function handleRollbackAllClick() {
+  if (rollbackArmed.value) {
+    clearArmedTimer()
+    rollbackArmed.value = false
+    emit('rollbackRound')
+    return
+  }
+  armedRevertFile.value = ''
+  rollbackArmed.value = true
+  clearArmedTimer()
+  armedTimer = setTimeout(() => {
+    rollbackArmed.value = false
+  }, 4000)
 }
 
 const areAllFilesExpanded = computed(() => {
@@ -283,7 +444,6 @@ function toggleTopExpandCollapse() {
   for (const b of diffBlocks.value) {
     expandedDiffFiles.value[b.filename] = target
   }
-  // 同步切换全屏展开视图
   isDiffFullscreen.value = target
   if (target && diffTab.value === 'all') {
     diffTab.value = 'modified'
@@ -296,6 +456,19 @@ function isHunkCollapsed(key: string): boolean {
 
 function toggleHunk(key: string) {
   collapsedHunks.value[key] = !collapsedHunks.value[key]
+}
+
+function isHunkTruncated(lines: DiffLine[], key: string): boolean {
+  return lines.length > MAX_VISIBLE_HUNK_LINES && !expandedLargeHunks.value[key]
+}
+
+function getVisibleHunkLines(lines: DiffLine[], key: string): DiffLine[] {
+  if (!isHunkTruncated(lines, key)) return lines
+  return lines.slice(0, MAX_VISIBLE_HUNK_LINES)
+}
+
+function expandFullHunk(key: string) {
+  expandedLargeHunks.value[key] = true
 }
 </script>
 
@@ -363,11 +536,39 @@ function toggleHunk(key: string) {
   padding: 8px 16px;
   background: var(--agent-surface, #ffffff);
   flex-shrink: 0;
+  gap: 8px;
 }
 
 .head-spacer {
-  width: 68px;
+  min-width: 76px;
+  display: flex;
+  align-items: center;
   flex-shrink: 0;
+}
+
+.btn-rollback-all {
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--agent-red-border, #fecaca);
+  background: var(--agent-red-surface, #fef2f2);
+  color: var(--agent-red-text, #dc2626);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+  transition: all 0.15s ease;
+}
+
+.btn-rollback-all.is-armed {
+  background: #dc2626;
+  border-color: #b91c1c;
+  color: #ffffff;
+}
+
+.btn-rollback-all:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .head-repo-stats {
@@ -377,18 +578,23 @@ function toggleHunk(key: string) {
   justify-content: center;
   text-align: center;
   flex: 1;
+  min-width: 0;
 }
 
 .head-repo-title-row {
   display: flex;
   align-items: center;
   gap: 4px;
+  max-width: 100%;
 }
 
 .head-repo-name {
-  font-size: 17.5px;
+  font-size: 16.5px;
   font-weight: 700;
   color: var(--agent-text, #18181b);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .head-repo-chevron {
@@ -414,7 +620,7 @@ function toggleHunk(key: string) {
   display: flex;
   align-items: center;
   gap: 4px;
-  width: 68px;
+  min-width: 76px;
   justify-content: flex-end;
   flex-shrink: 0;
 }
@@ -447,7 +653,7 @@ function toggleHunk(key: string) {
 .codex-segmented-bar {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   padding: 0 16px 10px 16px;
   background: var(--agent-surface, #ffffff);
   flex-shrink: 0;
@@ -468,7 +674,7 @@ function toggleHunk(key: string) {
   background: transparent;
   border: none;
   color: var(--agent-text-muted, #71717a);
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   display: flex;
@@ -483,6 +689,45 @@ function toggleHunk(key: string) {
   color: var(--agent-text, #18181b);
   font-weight: 600;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+.file-nav-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--agent-soft, #f4f4f5);
+  border-radius: 9px;
+  padding: 2.5px 4px;
+  flex-shrink: 0;
+}
+
+.btn-file-nav {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: none;
+  background: var(--agent-surface, #ffffff);
+  color: var(--agent-text, #18181b);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: manipulation;
+}
+
+.btn-file-nav:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.file-nav-index {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--agent-text-secondary, #475569);
+  padding: 0 4px;
 }
 
 .codex-diff-body {
@@ -521,6 +766,10 @@ function toggleHunk(key: string) {
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
 }
 
+.codex-file-card.is-current {
+  border-color: var(--agent-blue-border, #93c5fd);
+}
+
 .file-card-header {
   display: flex;
   align-items: center;
@@ -544,7 +793,7 @@ function toggleHunk(key: string) {
 }
 
 .file-basename {
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 700;
   color: var(--agent-text, #18181b);
   white-space: nowrap;
@@ -553,7 +802,7 @@ function toggleHunk(key: string) {
 }
 
 .file-dirpath {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--agent-text-muted, #71717a);
   margin-top: 2px;
   white-space: nowrap;
@@ -564,17 +813,42 @@ function toggleHunk(key: string) {
 .card-header-right {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-left: 12px;
+  gap: 8px;
+  margin-left: 10px;
   flex-shrink: 0;
 }
 
 .file-stats-badges {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 13px;
+  gap: 5px;
+  font-size: 12.5px;
   font-weight: 600;
+}
+
+.btn-file-revert {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--agent-red-border, #fecaca);
+  background: var(--agent-surface, #ffffff);
+  color: var(--agent-red-text, #dc2626);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+  transition: all 0.15s ease;
+}
+
+.btn-file-revert.is-armed {
+  background: #dc2626;
+  border-color: #b91c1c;
+  color: #ffffff;
+}
+
+.btn-file-revert:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .btn-file-external {
@@ -636,6 +910,7 @@ function toggleHunk(key: string) {
   display: flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
 }
 
 .hunk-toggle-arrow {
@@ -663,6 +938,7 @@ function toggleHunk(key: string) {
   display: flex;
   gap: 6px;
   font-size: 11px;
+  flex-shrink: 0;
 }
 
 .hunk-diff-viewer {
@@ -674,7 +950,25 @@ function toggleHunk(key: string) {
   position: relative;
 }
 
-/* 左侧固定行号栏 (彻底固定在左侧，不随横向滚动而偏移，杜绝 WebKit Sticky 脱节 Bug) */
+.hunk-expand-more-bar {
+  padding: 8px 12px;
+  background: var(--agent-canvas, #f8fafc);
+  border-top: 1px dashed var(--agent-border, #e2e8f0);
+  text-align: center;
+}
+
+.btn-expand-hunk-lines {
+  padding: 5px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--agent-border-strong, #cbd5e1);
+  background: var(--agent-surface, #ffffff);
+  color: var(--agent-blue-text, #2563eb);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
 .diff-gutter-col {
   width: 72px;
   min-width: 72px;
@@ -718,7 +1012,6 @@ function toggleHunk(key: string) {
   display: inline-block;
 }
 
-/* 右侧横向滚动的代码内容区 */
 .diff-code-col {
   flex: 1;
   min-width: 0;
@@ -742,7 +1035,6 @@ function toggleHunk(key: string) {
   background: var(--agent-surface, #ffffff);
 }
 
-/* 变更行高亮 (绿色：新增) */
 .diff-gutter-row.line-add {
   background: var(--agent-green-surface, #dafbe1);
   border-left-color: #2da44e;
@@ -759,7 +1051,6 @@ function toggleHunk(key: string) {
   color: var(--agent-green-text, #1a7f37);
 }
 
-/* 变更行高亮 (红色：删除) */
 .diff-gutter-row.line-del {
   background: var(--agent-red-surface, #ffdce0);
   border-left-color: #cf222e;
@@ -776,7 +1067,6 @@ function toggleHunk(key: string) {
   color: var(--agent-red-text, #cf222e);
 }
 
-/* 语法词级差异高亮 (对齐 GitHub / VS Code，杜绝原生黄色背景) */
 :deep(.diff-word-del),
 .diff-word-del {
   background: rgba(207, 34, 46, 0.22);
@@ -811,7 +1101,6 @@ function toggleHunk(key: string) {
   white-space: nowrap;
 }
 
-/* All Files 视图样式 */
 .codex-all-files-view {
   display: flex;
   flex-direction: column;

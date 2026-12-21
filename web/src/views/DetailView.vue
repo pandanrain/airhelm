@@ -14,6 +14,9 @@
         :has-running-child="hasRunningOrchChild"
         :is-busy="isStatusEffectivelyRunning"
         :can-delete="isDetailDeviceOwner"
+        :running-elapsed-sec="runningElapsedSec"
+        :current-round-tool-steps="currentRoundToolSteps"
+        :is-repo-queued="isRepoQueued"
         @go-back="handleNavBack"
         @back="handleNavBack"
         @select-repo="detailApprovalCeiling !== 'read-only' && (showMountRepoModal = true)"
@@ -41,6 +44,25 @@
         :children="orchChildren"
         @open-task="openRelatedTask"
       />
+
+      <!-- 实时流断线重连提示 -->
+      <div v-if="sseConnectionState === 'reconnecting'" class="detail-status-banner is-reconnecting" role="status">
+        <span class="banner-dot" aria-hidden="true"></span>
+        <span>实时流已断开，正在自动重连…</span>
+      </div>
+
+      <!-- 空闲超时一键恢复提示 -->
+      <div v-if="isIdleTimedOut" class="detail-status-banner is-idle-timeout" role="status">
+        <span>本轮因长时间无输出已自动停止，可随时继续恢复执行。</span>
+        <button
+          type="button"
+          class="btn-banner-resume"
+          :disabled="actionSubmitting"
+          @click="doResume()"
+        >
+          继续恢复执行
+        </button>
+      </div>
 
       <!-- 会话流容器 (独立滚动区域) -->
       <div
@@ -163,6 +185,25 @@
                 Reject
               </button>
             </div>
+            <div v-if="detailApprovalCeiling !== 'read-only'" class="approval-gate-memory-actions">
+              <button
+                type="button"
+                class="btn-approval-memory"
+                :disabled="actionSubmitting"
+                @click="approveGate({ kind: 'readonly_test' })"
+              >
+                本会话放行只读/测试命令
+              </button>
+              <button
+                v-if="pendingApproval?.suggestedDir"
+                type="button"
+                class="btn-approval-memory"
+                :disabled="actionSubmitting"
+                @click="approveGate({ kind: 'write_dir', pattern: pendingApproval.suggestedDir })"
+              >
+                本会话允许写入 {{ pendingApproval.suggestedDir }}/
+              </button>
+            </div>
           </div>
 
           <!-- 待办排队指令卡片 (对齐官方 OpenAI Codex 原生 Queued 气泡与菜单) -->
@@ -245,18 +286,58 @@
                 {{ nativeControlHint }}
               </template>
             </div>
-            <button
-              v-if="task && !nativeMirror"
-              type="button"
-              class="detail-safety-pill"
-              :class="`is-${effectiveApprovalMode}`"
-              :disabled="actionSubmitting || detailApprovalCeiling === 'read-only'"
-              :title="detailApprovalCeiling === 'read-only' ? 'Shared Read-only access (locked)' : 'Click to switch safety gate'"
-              @click="cycleApprovalMode"
-            >
-              <span class="safety-dot" aria-hidden="true"></span>
-              <span class="font-mono">Gate: {{ approvalModeLabel }}</span>
-            </button>
+            <div v-if="task && !nativeMirror" class="detail-safety-controls">
+              <button
+                type="button"
+                class="detail-safety-pill"
+                :class="`is-${effectiveApprovalMode}`"
+                :disabled="actionSubmitting || detailApprovalCeiling === 'read-only'"
+                :title="detailApprovalCeiling === 'read-only' ? 'Shared Read-only access (locked)' : 'Click to switch safety gate'"
+                @click="cycleApprovalMode"
+              >
+                <span class="safety-dot" aria-hidden="true"></span>
+                <span class="font-mono">Gate: {{ approvalModeLabel }}</span>
+              </button>
+              <div v-if="approvalRules.length > 0" class="detail-rules-wrap">
+                <button
+                  type="button"
+                  class="detail-rules-pill font-mono"
+                  :aria-expanded="showRulesPopover"
+                  @click="showRulesPopover = !showRulesPopover"
+                >
+                  {{ approvalRules.length }} 条规则
+                </button>
+                <div v-if="showRulesPopover" class="detail-rules-popover" role="dialog" aria-label="本会话放行规则">
+                  <div class="rules-popover-header">
+                    <span>本会话已放行规则</span>
+                    <button
+                      type="button"
+                      class="btn-rules-clear-all"
+                      :disabled="actionSubmitting"
+                      @click="clearApprovalRules(); showRulesPopover = false"
+                    >
+                      清空全部
+                    </button>
+                  </div>
+                  <ul class="rules-popover-list">
+                    <li v-for="rule in approvalRules" :key="rule.id" class="rules-popover-item">
+                      <span class="rule-label font-mono">
+                        {{ rule.kind === 'readonly_test' ? '只读/测试命令' : `写入 ${rule.pattern || ''}/` }}
+                      </span>
+                      <button
+                        type="button"
+                        class="btn-rule-remove"
+                        :disabled="actionSubmitting"
+                        title="移除规则"
+                        @click="clearApprovalRules(rule.id)"
+                      >
+                        ×
+                      </button>
+                    </li>
+                  </ul>
+                </div>
+              </div>
+            </div>
           </div>
         </template>
       </ChatInputBar>
@@ -280,6 +361,11 @@
         :mr-url="task?.mrUrl"
         :action-submitting="actionSubmitting"
         :initial-tab="diffTab"
+        :can-mutate="canMutateDiff"
+        :reverting-file="revertingFile"
+        :rolling-back="rollingBack"
+        @revert-file="revertDiffFile"
+        @rollback-round="rollbackRoundDiff"
       />
       <EngineSelectorSheet
         v-if="showEngineSheet"
@@ -319,7 +405,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAgentDetail } from '@agent/composables/useAgentDetail'
 import DetailHeader from '@agent/components/detail/DetailHeader.vue'
@@ -335,6 +421,7 @@ import ImagePreviewLightbox from '@agent/components/common/ImagePreviewLightbox.
 import AgentPairCard from '@agent/components/common/AgentPairCard.vue'
 
 const router = useRouter()
+const showRulesPopover = ref(false)
 
 const hasRunningOrchChild = computed(() =>
   orchChildren.value.some((c) => ['RUNNING', 'QUEUED'].includes((c.status || '').toUpperCase()))
@@ -373,7 +460,13 @@ const {
   loading,
   isWorking,
   isStatusEffectivelyRunning,
+  sseConnectionState,
+  runningElapsedSec,
+  currentRoundToolSteps,
+  isRepoQueued,
+  isIdleTimedOut,
   pendingApproval,
+  approvalRules,
   effectiveApprovalMode,
   detailApprovalCeiling,
   isDetailDeviceOwner,
@@ -382,6 +475,12 @@ const {
   approveReadOnly,
   rejectGate,
   cycleApprovalMode,
+  clearApprovalRules,
+  canMutateDiff,
+  revertingFile,
+  rollingBack,
+  revertDiffFile,
+  rollbackRoundDiff,
   isPinned,
   isClientOnline,
   lastSyncTime,
@@ -435,6 +534,7 @@ const {
   executeDelete,
   confirmArchiveFromDeleteModal,
   doPause,
+  doResume,
   sendQueuedPromptNow,
   recallQueuedPrompt,
   editQueuedPrompt,
@@ -1010,5 +1110,192 @@ const {
   background: #ffffff;
   color: #dc2626;
   border-color: #fecaca;
+}
+
+.approval-gate-memory-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.btn-approval-memory {
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  background: rgba(255, 255, 255, 0.85);
+  color: #92400e;
+  border: 1px dashed #f59e0b;
+  cursor: pointer;
+  transition: background 0.12s ease, opacity 0.12s ease;
+}
+
+.btn-approval-memory:hover {
+  background: #fef3c7;
+}
+
+.btn-approval-memory:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.detail-status-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 14px;
+  font-size: 12px;
+  line-height: 1.4;
+  border-bottom: 1px solid var(--agent-border, #e2e8f0);
+}
+
+.detail-status-banner.is-reconnecting {
+  background: #fffbeb;
+  color: #b45309;
+  justify-content: flex-start;
+}
+
+.detail-status-banner .banner-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f59e0b;
+  animation: skeleton-pulse 1.2s ease-in-out infinite;
+}
+
+.detail-status-banner.is-idle-timeout {
+  background: #eff6ff;
+  color: #1e40af;
+}
+
+.btn-banner-resume {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid #93c5fd;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-banner-resume:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.detail-safety-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  position: relative;
+}
+
+.detail-rules-wrap {
+  position: static;
+  display: inline-flex;
+  align-items: center;
+}
+
+.detail-rules-pill {
+  margin: 0 8px 6px 0;
+  padding: 3px 9px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid #fcd34d;
+  background: #fffbeb;
+  color: #92400e;
+  cursor: pointer;
+}
+
+.detail-rules-popover {
+  position: absolute;
+  left: 8px;
+  right: auto;
+  bottom: calc(100% + 6px);
+  z-index: 120;
+  min-width: 220px;
+  width: min(280px, calc(100vw - 48px));
+  max-width: calc(100vw - 32px);
+  background: var(--agent-surface, #ffffff);
+  border: 1px solid var(--agent-border, #e2e8f0);
+  border-radius: 12px;
+  box-shadow: 0 10px 25px rgba(15, 23, 42, 0.18);
+  padding: 10px;
+}
+
+:global(html[data-agent-theme='dark']) .detail-status-banner.is-reconnecting {
+  background: rgba(245, 158, 11, 0.14);
+  color: #fcd34d;
+}
+
+:global(html[data-agent-theme='dark']) .detail-status-banner.is-idle-timeout {
+  background: rgba(37, 99, 235, 0.18);
+  color: #93c5fd;
+}
+
+.rules-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--agent-text, #111827);
+  margin-bottom: 6px;
+}
+
+.btn-rules-clear-all {
+  background: transparent;
+  border: none;
+  color: #dc2626;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.rules-popover-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rules-popover-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: var(--agent-canvas, #f8fafc);
+  font-size: 11.5px;
+  color: var(--agent-text-secondary, #374151);
+}
+
+.rule-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.btn-rule-remove {
+  background: transparent;
+  border: none;
+  color: var(--agent-text-quiet, #9ca3af);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 3px;
+}
+
+.btn-rule-remove:hover {
+  color: #dc2626;
 }
 </style>

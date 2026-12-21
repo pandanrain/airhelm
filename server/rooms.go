@@ -173,6 +173,10 @@ func (s *Server) buildRoomSnapshot(roomID string, sess *SessionRecord) (*proto.R
 		} else if agents[i].DeviceName == "" && hostname != "" {
 			agents[i].DeviceName = hostname
 		}
+		if agents[i].OwnerSessionID != sess.SessionID {
+			agents[i].MaxReplies = 0
+			agents[i].ReplyCount = 0
+		}
 	}
 
 	messages, err := s.broker.sqlite.listRoomMessages(roomID, 200)
@@ -587,17 +591,13 @@ func (s *Server) HandleRoomAgents(w http.ResponseWriter, r *http.Request) {
 		if agent.Model != "" {
 			engineDesc += " · " + agent.Model
 		}
-		limitNote := ""
-		if agent.MaxReplies > 0 {
-			limitNote = fmt.Sprintf(" · 限回复 %d 次", agent.MaxReplies)
-		}
 		_ = s.broker.sqlite.insertRoomMessage(proto.RoomMessage{
 			ID:         randomRoomToken("rmsg-", 8),
 			RoomID:     roomID,
 			Kind:       "system",
 			SenderType: "system",
 			SenderName: "系统",
-			Content:    fmt.Sprintf("%s 将 @%s（%s · 安全只读%s）接入了群聊。", member.DisplayName, agent.MentionName, engineDesc, limitNote),
+			Content:    fmt.Sprintf("%s 将 @%s（%s · 安全只读）接入了群聊。", member.DisplayName, agent.MentionName, engineDesc),
 			CreatedAt:  now,
 			UpdatedAt:  now,
 		})

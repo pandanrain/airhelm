@@ -508,6 +508,104 @@ func GetStatus(worktreeDir string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
+func resolveBaselineRef(ctx context.Context, worktreeDir, baseSHA string) string {
+	base := strings.TrimSpace(baseSHA)
+	if base != "" {
+		if err := gitCmd(ctx, worktreeDir, "rev-parse", "--verify", base).Run(); err == nil {
+			return base
+		}
+	}
+	return "HEAD"
+}
+
+// RevertFile 将工作区内的单个文件恢复至基线版本（若为新增未跟踪文件则安全删除）
+func RevertFile(worktreeDir, relPath, baseSHA string) error {
+	worktreeDir = strings.TrimSpace(worktreeDir)
+	if worktreeDir == "" {
+		return fmt.Errorf("工作区路径为空")
+	}
+	if model.IsProtectedUserPath(worktreeDir) {
+		return fmt.Errorf("拒绝在受保护用户目录执行文件回滚: %s", worktreeDir)
+	}
+	cleanRel := filepath.ToSlash(filepath.Clean(strings.TrimSpace(relPath)))
+	cleanRel = strings.TrimPrefix(cleanRel, "./")
+	if cleanRel == "" || cleanRel == "." || cleanRel == ".." || strings.HasPrefix(cleanRel, "../") || filepath.IsAbs(cleanRel) {
+		return fmt.Errorf("非法文件路径: %s", relPath)
+	}
+	if strings.Contains(cleanRel, ".agent_task") || cleanRel == ".git" || strings.HasPrefix(cleanRel, ".git/") {
+		return fmt.Errorf("不允许回滚受保护路径: %s", relPath)
+	}
+
+	absBase, err := filepath.Abs(worktreeDir)
+	if err != nil {
+		return err
+	}
+	if resolvedBase, rErr := filepath.EvalSymlinks(absBase); rErr == nil {
+		absBase = resolvedBase
+	}
+	absTargetClean := filepath.Clean(filepath.Join(absBase, filepath.FromSlash(cleanRel)))
+	if relCheck, err := filepath.Rel(absBase, absTargetClean); err != nil || relCheck == "." || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) || filepath.IsAbs(relCheck) {
+		return fmt.Errorf("目标路径越界，拒绝回滚: %s", relPath)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), DefaultGitTimeout)
+	defer cancel()
+
+	ref := resolveBaselineRef(ctx, worktreeDir, baseSHA)
+	// 检查该文件是否存在于基线提交中
+	inBaseline := gitCmd(ctx, worktreeDir, "cat-file", "-e", ref+":"+cleanRel).Run() == nil
+	if inBaseline {
+		// 先重置暂存区条目，再从基线检出
+		_ = gitCmd(ctx, worktreeDir, "reset", "HEAD", "--", cleanRel).Run()
+		cmd := gitCmd(ctx, worktreeDir, "checkout", ref, "--", cleanRel)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("恢复文件 %s 失败: %v (%s)", cleanRel, err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+
+	// 基线中不存在：若被暂存则移出暂存区，再安全删除工作区新增文件
+	_ = gitCmd(ctx, worktreeDir, "rm", "--cached", "-f", "--ignore-unmatch", "--", cleanRel).Run()
+	if _, statErr := os.Lstat(absTargetClean); statErr == nil {
+		if err := os.Remove(absTargetClean); err != nil {
+			return fmt.Errorf("删除新增文件 %s 失败: %v", cleanRel, err)
+		}
+	}
+	return nil
+}
+
+// RollbackToBaseline 将工作区所有未提交改动与新增文件一键回滚至基线（保留 .agent_task* 临时材料）
+func RollbackToBaseline(worktreeDir, baseSHA string) error {
+	worktreeDir = strings.TrimSpace(worktreeDir)
+	if worktreeDir == "" {
+		return fmt.Errorf("工作区路径为空")
+	}
+	if model.IsProtectedUserPath(worktreeDir) {
+		return fmt.Errorf("拒绝在受保护用户目录执行工作区回滚: %s", worktreeDir)
+	}
+	if _, err := os.Stat(worktreeDir); err != nil {
+		return fmt.Errorf("工作区不存在: %w", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), DefaultGitTimeout)
+	defer cancel()
+
+	ref := resolveBaselineRef(ctx, worktreeDir, baseSHA)
+	// 1. 取消暂存区改动
+	_ = gitCmd(ctx, worktreeDir, "reset", "HEAD").Run()
+	// 2. 将所有已跟踪文件恢复到基线版本
+	checkoutCmd := gitCmd(ctx, worktreeDir, "checkout", ref, "--", ".")
+	if out, err := checkoutCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("恢复工作区基线文件失败: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	// 3. 清理新增未跟踪文件（严格保留 Airhelm 临时材料与附件目录）
+	cleanCmd := gitCmd(ctx, worktreeDir, "clean", "-fd", "-e", ".agent_task*", "-e", ".agent_task_assets/", "-e", ".gemini-task/")
+	if out, err := cleanCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("清理新增文件失败: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 // RemoveWorktree 清理并移除受管的临时隔离 Worktree
 func RemoveWorktree(repoPath, worktreeDir string) error {
 	repoPath = filepath.Clean(strings.TrimSpace(repoPath))

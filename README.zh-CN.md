@@ -4,7 +4,7 @@
 
 **自托管的本地编码 Agent 移动与 Web PWA 控制台。**
 
-随时随地通过手机或浏览器远程驱动 **Claude Code**、**OpenAI Codex**、**Antigravity**、**DeepSeek** 与 **CodeBuddy** —— 提供 Git Worktree 物理隔离、手机端高危操作确认卡、桌面原生会话同步以及 SQLite 持久化中继。
+随时随地通过手机或浏览器远程驱动 **Claude Code**、**OpenAI Codex**、**Antigravity**、**DeepSeek** 与 **CodeBuddy** —— 提供同仓库写入互斥调度、手机端高危操作确认卡、桌面原生会话同步以及 SQLite 持久化中继。
 
 [![CI](https://github.com/pandanrain/airhelm/actions/workflows/ci.yml/badge.svg)](https://github.com/pandanrain/airhelm/actions/workflows/ci.yml)
 [![Release](https://github.com/pandanrain/airhelm/actions/workflows/release.yml/badge.svg)](https://github.com/pandanrain/airhelm/actions/workflows/release.yml)
@@ -42,7 +42,7 @@ https://github.com/user-attachments/assets/c6cd5a76-5ef3-4184-b602-6e39d590deae
 
 - **多引擎统一控制台**：在一个移动端友好的 Web/PWA 应用中统一调度 `Claude Code`、`Codex`、`Antigravity`、`DeepSeek` 与 `CodeBuddy`，支持本地原生桌面会话镜像与断点续接。
 - **手机端高危确认门控（Approval Gate）**：开启 `ask` 模式后，检测到修改代码、写文件或提交等写入意图会自动暂停进入 `WAITING_APPROVAL`，手机端弹出确认卡片，支持一键 **Approve & Run**（放行执行）、**Read-only**（切为只读分析）或 **Reject**（拒绝并暂停）。
-- **零污染 Git Worktree 隔离**：每次任务都在独立 worktree 分支中执行，完全不破坏本地当前工作区状态。
+- **原生主目录直连 + 同仓库写入互斥**：默认直接在项目真实根目录执行（零额外目录开销，与桌面端原生会话体验一致），并在执行槽调度层对同一仓库的写入任务自动串行排队，避免并发修改互相踩踏（同时保留 `local/worktree` 基线 Diff 与安全回收能力）。
 - **纯 Go SQLite WAL 双端持久化（`CGO_ENABLED=0`）**：中继端（`airhelm-server.db`）与本地端（`tasks.db`）均采用 SQLite WAL 存储，设备离线或中继重启后仍保留离线设备快照与待派发指令队列。
 - **跨平台工程化体验**：内置 `airhelm init` 引导向导、macOS `launchd` 与 Linux `systemd --user` 后台服务托管、`Dockerfile` + `docker-compose.yml` 以及四平台静态编译。
 
@@ -61,7 +61,7 @@ https://github.com/user-attachments/assets/c6cd5a76-5ef3-4184-b602-6e39d590deae
                                             与长连接指令拉取     v
 +----------------------------------------------------------------------------+
 |  你的开发机（airhelm 守护节点）                                             |
-|  - Git Worktree 隔离工作区 (`local/worktree`)                              |
+|  - 同仓库写入互斥调度与 Git Diff/基线追踪 (`local/executor` / `worktree`) |
 |  - Approval Gate 安全门控 (`auto` / `ask` / `read-only`)                   |
 |  - 引擎适配器：Claude Code / Codex / Antigravity / DeepSeek / CodeBuddy    |
 |  - 本地多 Agent 协同编排 (`airhelm orch`)                                  |
@@ -88,7 +88,7 @@ https://github.com/user-attachments/assets/c6cd5a76-5ef3-4184-b602-6e39d590deae
 | --- | --- |
 | `ask` | `airhelm up` / `airhelm init` 默认值。每次新轮次执行前挂起至 `WAITING_APPROVAL`，识别写入/推送/高危命令意图，等待手机/Web 点击 **Approve & Run**、**Read-only** 或 **Reject**。 |
 | `read-only` | 全程以只读/规划参数运行底层编码引擎，禁止修改工作区文件。 |
-| `auto` | 在隔离 worktree 内直接放行执行，适合受控全自动批处理。 |
+| `auto` | 在项目工作区内直接放行执行（同仓库写入任务自动串行排队），适合受控全自动批处理。 |
 
 可在 `~/.airhelm/config.yaml` 中设置全局 `approval_mode`，也可在每次发单或会话详情页顶部随时点击切换。
 

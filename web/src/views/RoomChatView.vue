@@ -123,9 +123,28 @@
                 </div>
                 <div
                   v-else
-                  class="rc-markdown-body"
+                  class="rc-markdown-body agent-markdown-body"
+                  @click="handleMarkdownClick"
                   v-html="renderMarkdown(msg.content)"
                 ></div>
+              </div>
+              <div v-if="msg.content && (!msg.status || msg.status === 'completed')" class="rc-msg-actions">
+                <button
+                  type="button"
+                  class="rc-copy-btn"
+                  :class="{ 'is-copied': copiedMsgId === msg.id }"
+                  title="复制回答内容"
+                  @click="copyMessageContent(msg.content, msg.id)"
+                >
+                  <svg v-if="copiedMsgId !== msg.id" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                  </svg>
+                  <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="20 6 9 17 4 12"/>
+                  </svg>
+                  <span>{{ copiedMsgId === msg.id ? '已复制' : '复制' }}</span>
+                </button>
               </div>
             </div>
           </div>
@@ -262,7 +281,7 @@
                       <span v-if="ag.model" class="rc-model-pill">{{ ag.model }}</span>
                       <span v-if="ag.repoName" class="rc-repo-pill">{{ ag.repoName }}</span>
                       <span
-                        v-if="(ag.maxReplies || 0) > 0"
+                        v-if="ag.ownerSessionId === snapshot.mySessionId && (ag.maxReplies || 0) > 0"
                         class="rc-quota-pill"
                         :class="{ 'is-exhausted': (ag.replyCount || 0) >= (ag.maxReplies || 0) }"
                       >
@@ -369,13 +388,24 @@
                     </select>
                   </label>
 
-                  <label class="rc-field">
-                    <span>限定本地仓库（可选）</span>
-                    <select v-model="bindForm.repoName">
+                  <div class="rc-field">
+                    <div class="rc-field-label-row">
+                      <label for="rc-bind-repo-select">限定本地仓库（可选）</label>
+                      <button
+                        type="button"
+                        class="rc-quick-add-repo-btn"
+                        :disabled="!bindForm.deviceId"
+                        title="在当前所选设备上快速添加或初始化项目"
+                        @click="openRoomAddProject"
+                      >
+                        + 添加项目
+                      </button>
+                    </div>
+                    <select id="rc-bind-repo-select" v-model="bindForm.repoName">
                       <option value="">不绑定仓库（纯问答）</option>
                       <option v-for="r in availableRepos" :key="r" :value="r">{{ r }}</option>
                     </select>
-                  </label>
+                  </div>
 
                   <label class="rc-field">
                     <span>最多回复次数（0 为不限，防刷 Token）</span>
@@ -437,6 +467,14 @@
         </section>
       </div>
     </Transition>
+
+    <CreateProjectModal
+      v-model="showRoomAddProjectModal"
+      :device-id="bindForm.deviceId"
+      :devices="agentAuth.ownedDevices"
+      :lock-device="true"
+      @created="handleRoomProjectCreated"
+    />
   </div>
 </template>
 
@@ -463,6 +501,7 @@ import { toast } from '@agent/utils/toast'
 import AgentThemeToggle from '@agent/components/common/AgentThemeToggle.vue'
 import AgentPairCard from '@agent/components/common/AgentPairCard.vue'
 import ImagePreviewLightbox from '@agent/components/common/ImagePreviewLightbox.vue'
+import CreateProjectModal from '@agent/components/common/CreateProjectModal.vue'
 
 interface PendingRoomImage {
   id: string
@@ -487,6 +526,7 @@ const loadError = ref('')
 const draft = ref('')
 const sending = ref(false)
 const showManageDrawer = ref(false)
+const showRoomAddProjectModal = ref(false)
 const binding = ref(false)
 const confirmDissolve = ref(false)
 const dissolving = ref(false)
@@ -498,6 +538,8 @@ const imageInputRef = ref<HTMLInputElement | null>(null)
 const pendingImages = ref<PendingRoomImage[]>([])
 const previewImageUrl = ref('')
 const previewImageTitle = ref('')
+const copiedMsgId = ref('')
+let copyMsgTimer: ReturnType<typeof setTimeout> | null = null
 
 const hasUploadingImages = computed(() => pendingImages.value.some((i) => i.status === 'uploading'))
 const readyAttachments = computed<RoomAttachment[]>(() =>
@@ -568,11 +610,37 @@ function rowClass(msg: RoomMessage): string {
   return 'is-agent'
 }
 
+const CST_DATE_FMT = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+})
+
+const CST_TIME_FMT = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+})
+
+const CST_MD_TIME_FMT = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+})
+
 function formatTime(iso: string): string {
   if (!iso) return ''
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return ''
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  if (CST_DATE_FMT.format(d) === CST_DATE_FMT.format(new Date())) {
+    return CST_TIME_FMT.format(d)
+  }
+  return CST_MD_TIME_FMT.format(d).replace(/\//g, '-')
 }
 
 function scrollToBottom() {
@@ -742,6 +810,84 @@ function closeImagePreview() {
   previewImageTitle.value = ''
 }
 
+async function copyTextToClipboard(text?: string): Promise<boolean> {
+  if (!text) return false
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {}
+  try {
+    const input = document.createElement('textarea')
+    input.value = text
+    input.setAttribute('readonly', '')
+    input.style.position = 'fixed'
+    input.style.top = '-9999px'
+    input.style.left = '-9999px'
+    input.style.opacity = '0'
+    document.body.appendChild(input)
+    input.select()
+    input.setSelectionRange(0, text.length)
+    const ok = document.execCommand('copy')
+    document.body.removeChild(input)
+    return ok
+  } catch {
+    return false
+  }
+}
+
+async function copyMessageContent(content: string, id: string) {
+  const copied = await copyTextToClipboard(content)
+  if (!copied) {
+    toast.info('复制失败，请长按文本复制')
+    return
+  }
+  copiedMsgId.value = id
+  if (copyMsgTimer) clearTimeout(copyMsgTimer)
+  copyMsgTimer = setTimeout(() => {
+    copiedMsgId.value = ''
+  }, 1500)
+  toast.success('已复制回答内容')
+}
+
+async function handleMarkdownClick(e: MouseEvent) {
+  const target = e.target as HTMLElement | null
+  if (!target) return
+  const copyBtn = target.closest('.btn-copy-code, [data-action="copy-code"]') as HTMLElement | null
+  if (copyBtn) {
+    e.stopPropagation()
+    e.preventDefault()
+    const codeBlock = copyBtn.closest('.chat-code-block')
+    const codeEl = codeBlock?.querySelector('pre code') || codeBlock?.querySelector('pre')
+    const codeText = codeEl?.textContent || ''
+    if (!codeText) return
+    const copied = await copyTextToClipboard(codeText)
+    if (!copied) {
+      toast.info('复制失败，请长按代码文本复制')
+      return
+    }
+    if (!copyBtn.dataset.origText) {
+      copyBtn.dataset.origText = copyBtn.textContent?.trim() || 'Copy'
+    }
+    const existingTimer = Number(copyBtn.dataset.copyTimer || 0)
+    if (existingTimer) clearTimeout(existingTimer)
+    copyBtn.textContent = 'Copied!'
+    copyBtn.classList.add('is-copied')
+    const timer = window.setTimeout(() => {
+      copyBtn.textContent = copyBtn.dataset.origText || 'Copy'
+      copyBtn.classList.remove('is-copied')
+      delete copyBtn.dataset.copyTimer
+    }, 1500)
+    copyBtn.dataset.copyTimer = String(timer)
+    return
+  }
+  if (target.tagName === 'IMG') {
+    const img = target as HTMLImageElement
+    openImagePreview(img.currentSrc || img.src, img.alt || '图片')
+  }
+}
+
 function triggerImagePicker() {
   imageInputRef.value?.click()
 }
@@ -868,6 +1014,25 @@ function openManageDrawer() {
     bindForm.value.deviceId = (agentAuth.isDeviceOwner(agentAuth.selectedDeviceId) ? agentAuth.selectedDeviceId : '') || agentAuth.ownedDevices[0]?.deviceId || ''
   }
   showManageDrawer.value = true
+  void loadDeviceCapabilities()
+}
+
+function openRoomAddProject() {
+  if (!bindForm.value.deviceId) {
+    toast.warning('请先选择一台在线自有设备')
+    return
+  }
+  showRoomAddProjectModal.value = true
+}
+
+function handleRoomProjectCreated(payload: { project: string; path?: string; deviceId?: string }) {
+  const name = (payload?.project || '').trim()
+  if (!name) return
+  if (!availableRepos.value.includes(name)) {
+    availableRepos.value = [name, ...availableRepos.value]
+  }
+  bindForm.value.repoName = name
+  toast.success(`项目 ${name} 已添加并选中`)
   void loadDeviceCapabilities()
 }
 
@@ -1207,26 +1372,29 @@ onUnmounted(() => {
 }
 
 .rc-user-bubble {
-  max-width: min(76%, 620px);
-  background: var(--theme-primary, #4f46e5);
+  max-width: min(80%, 640px);
+  background: #2563eb;
   color: #ffffff;
-  border-radius: 14px 14px 4px 14px;
+  border-radius: 18px 18px 4px 18px;
   padding: 10px 14px;
-  font-size: 14px;
+  font-size: 14.5px;
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.2);
 }
 
 .rc-agent-bubble-wrap {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .rc-agent-badge {
   font-weight: 600;
-  color: var(--theme-primary-text, #4338ca);
+  color: var(--agent-blue-text, #2563eb);
 }
 
 .rc-engine-pill,
@@ -1239,13 +1407,53 @@ onUnmounted(() => {
 }
 
 .rc-agent-card {
-  max-width: min(88%, 740px);
+  max-width: min(92%, 780px);
+  min-width: 0;
+  overflow-x: hidden;
   background: var(--agent-surface, #ffffff);
-  border: 1px solid var(--agent-border, #e5e7eb);
-  border-radius: 4px 14px 14px 14px;
-  padding: 11px 15px;
-  font-size: 14px;
-  line-height: 1.6;
+  border: 1px solid var(--agent-border, #e2e8f0);
+  border-radius: 6px 16px 16px 16px;
+  padding: 14px 18px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
+.rc-msg-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  padding-left: 2px;
+}
+
+.rc-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--agent-text-quiet, #94a3b8);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.rc-copy-btn svg {
+  width: 12.5px;
+  height: 12.5px;
+}
+
+.rc-copy-btn:hover {
+  color: var(--agent-blue-text, #2563eb);
+  background: var(--agent-blue-surface, #eff6ff);
+  border-color: var(--agent-blue-border, #bfdbfe);
+}
+
+.rc-copy-btn.is-copied {
+  color: #10b981;
+  background: var(--agent-green-surface, #ecfdf5);
+  border-color: var(--agent-green-border, #a7f3d0);
 }
 
 .rc-status-line {
@@ -1275,21 +1483,6 @@ onUnmounted(() => {
 
 @keyframes rc-spin {
   to { transform: rotate(360deg); }
-}
-
-.rc-markdown-body :first-child {
-  margin-top: 0;
-}
-
-.rc-markdown-body :last-child {
-  margin-bottom: 0;
-}
-
-.rc-markdown-body pre {
-  overflow-x: auto;
-  padding: 10px;
-  border-radius: 8px;
-  background: var(--agent-soft, #f3f4f6);
 }
 
 .rc-composer-wrap {
@@ -1888,6 +2081,40 @@ onUnmounted(() => {
   min-width: 0;
   font-size: 12px;
   color: var(--agent-text-muted, #6b7280);
+}
+
+.rc-field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rc-field-label-row label {
+  margin: 0;
+  color: inherit;
+  font-size: inherit;
+}
+
+.rc-quick-add-repo-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--theme-primary, #4f46e5);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: opacity 0.15s ease;
+}
+
+.rc-quick-add-repo-btn:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.rc-quick-add-repo-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .rc-field select,

@@ -111,14 +111,16 @@ func runUpCommand(args []string, out io.Writer) error {
 	}
 
 	if detach || daemonFlag {
-		if tok := strings.TrimSpace(os.Getenv("AIRHELM_ENROLL_TOKEN")); tok != "" && strings.TrimSpace(cfg.RemoteControl.ServerURL) != "" {
+		remoteURL := strings.TrimRight(strings.TrimSpace(cfg.RemoteControl.ServerURL), "/")
+		tok := strings.TrimSpace(os.Getenv("AIRHELM_ENROLL_TOKEN"))
+		needsEnrollCheck := remoteURL != "" && (tok != "" || (shouldUseExternalRelay(remoteURL) && fetchServerEnrollModeFunc(remoteURL) == "invite"))
+		if needsEnrollCheck {
 			hostname, _ := os.Hostname()
-			if dc, dcErr := creds.EnsureDeviceCreds(strings.TrimRight(cfg.RemoteControl.ServerURL, "/"), hostname); dcErr == nil && dc != nil {
-				code, data, reqErr := doDeviceRequest(
-					http.MethodPost,
-					strings.TrimRight(cfg.RemoteControl.ServerURL, "/")+"/api/agent/pair/start",
-					dc.DeviceID,
-					dc.DeviceSecret,
+			if dc, dcErr := creds.EnsureDeviceCreds(remoteURL, hostname); dcErr == nil && dc != nil {
+				code, data, reqErr := requestPairStartWithEnrollPrompt(
+					out,
+					remoteURL,
+					dc,
 					proto.PairStartRequest{DeviceID: dc.DeviceID, Hostname: dc.Hostname},
 				)
 				if reqErr != nil {
@@ -127,7 +129,6 @@ func runUpCommand(args []string, out io.Writer) error {
 				if code != http.StatusOK {
 					return fmt.Errorf("enroll device rejected (HTTP %d): %s", code, strings.TrimSpace(string(data)))
 				}
-				_ = os.Unsetenv("AIRHELM_ENROLL_TOKEN")
 			}
 		}
 		return runUpDetached(cfg, addr, serverURL, tunnelMode, localOnly, noPair, out)
@@ -639,11 +640,10 @@ func startTunnel(mode, localURL string, rcCfg config.RemoteControlConfig) (strin
 }
 
 func printAndAwaitPair(out io.Writer, relayURL, displayBaseURL string, dc *creds.DeviceCreds, stopCh <-chan struct{}) {
-	code, data, err := doDeviceRequest(
-		http.MethodPost,
-		relayURL+"/api/agent/pair/start",
-		dc.DeviceID,
-		dc.DeviceSecret,
+	code, data, err := requestPairStartWithEnrollPrompt(
+		out,
+		relayURL,
+		dc,
 		proto.PairStartRequest{DeviceID: dc.DeviceID, Hostname: dc.Hostname},
 	)
 	if err != nil {

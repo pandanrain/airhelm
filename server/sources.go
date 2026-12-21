@@ -448,6 +448,7 @@ func (s *Server) HandleInstallScript(w http.ResponseWriter, r *http.Request) {
 	if origin := sanitizeInstallOrigin(r); origin != "" {
 		body = strings.Replace(body, `DEFAULT_SERVER="${AIRHELM_SERVER:-}"`, fmt.Sprintf(`DEFAULT_SERVER="${AIRHELM_SERVER:-%s}"`, origin), 1)
 	}
+	body = strings.Replace(body, `DEFAULT_ENROLL_MODE="${AIRHELM_ENROLL_MODE:-}"`, fmt.Sprintf(`DEFAULT_ENROLL_MODE="${AIRHELM_ENROLL_MODE:-%s}"`, s.currentEnrollMode()), 1)
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	w.WriteHeader(http.StatusOK)
@@ -495,6 +496,8 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/agent/tasks/delete", s.HandleDeleteTask)
 	mux.HandleFunc("/api/agent/projects", s.HandleProjects)
 	mux.HandleFunc("/api/agent/projects/init", s.HandleInitProject)
+	mux.HandleFunc("/api/agent/projects/browse", s.HandleBrowseDirs)
+	mux.HandleFunc("/api/agent/config", s.HandleDeviceConfig)
 	mux.HandleFunc("/api/agent/engines", s.HandleGetEngines)
 	mux.HandleFunc("/api/agent/sources/plugins", s.HandleGetSourcePlugins)
 	mux.HandleFunc("/api/agent/sources/items", s.HandleGetSourceItems)

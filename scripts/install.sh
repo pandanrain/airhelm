@@ -4,6 +4,7 @@ set -eu
 REPO="${AIRHELM_REPO:-pandanrain/airhelm}"
 INSTALL_DIR="${AIRHELM_INSTALL_DIR:-}"
 DEFAULT_SERVER="${AIRHELM_SERVER:-}"
+DEFAULT_ENROLL_MODE="${AIRHELM_ENROLL_MODE:-}"
 SERVER_URL=""
 ENROLL_TOKEN="${AIRHELM_ENROLL_TOKEN:-}"
 WORKSPACE_DIR=""
@@ -167,6 +168,12 @@ if [ "$AUTO_START" = "1" ]; then
   fi
   if [ -n "$ISOLATED_DIR" ]; then
     export AIRHELM_DIR="$ISOLATED_DIR"
+  fi
+  if [ "$DEFAULT_ENROLL_MODE" = "invite" ] && [ -z "$ENROLL_TOKEN" ] && [ -r /dev/tty ] && [ -w /dev/tty ]; then
+    echo "" >/dev/tty
+    echo "🔐 当前服务已开启邀请准入 (invite 模式)，新设备首次接入需提供管理员发放的 Enroll Token（已注册设备可直接回车跳过）" >/dev/tty
+    printf "请输入 Enroll Token: " >/dev/tty
+    IFS= read -r ENROLL_TOKEN </dev/tty || true
   fi
   set -- up --server "$TARGET_SERVER"
   if [ -n "$ENROLL_TOKEN" ]; then

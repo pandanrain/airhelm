@@ -124,6 +124,12 @@ type Broker struct {
 	deletionStateDirty bool
 	sqlite             *brokerSQLiteStore
 	lastPersistAt      map[string]time.Time
+	persistMu          sync.Mutex
+	persistQueue       map[string]persistedDeviceSnapshot
+	persistWake        chan struct{}
+	persistStop        chan struct{}
+	persistDone        chan struct{}
+	persistClosed      bool
 
 	subscribersMu           sync.RWMutex
 	subscribers             map[string]map[*subscription]bool     // taskId -> subscribers
@@ -249,8 +255,15 @@ func (b *Broker) DeviceStatus(deviceID string) (online bool, lastSeen int64, hos
 }
 
 func (b *Broker) InvalidateDeviceCachesLocked(deviceID string) {
-	// 简单直接地清理受影响的缓存，保证任何设备状态变更立即可见
-	clear(b.sessionTasksCache)
+	if deviceID == "" {
+		clear(b.sessionTasksCache)
+		return
+	}
+	for key, entry := range b.sessionTasksCache {
+		if key.deviceID == deviceID || (entry != nil && slices.Contains(entry.deviceIDs, deviceID)) {
+			delete(b.sessionTasksCache, key)
+		}
+	}
 }
 
 func (b *Broker) InvalidateSessionCache(sessionID string) {
@@ -954,6 +967,7 @@ func (b *Broker) CleanupDeviceDataLocked(deviceID string) (taskIDs []string, ass
 	}
 
 	b.InvalidateDeviceCachesLocked(deviceID)
+	b.cancelPendingPersist(deviceID)
 	if b.sqlite != nil {
 		_ = b.sqlite.deleteDevice(deviceID)
 	}

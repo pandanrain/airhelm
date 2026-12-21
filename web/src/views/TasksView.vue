@@ -57,7 +57,70 @@
             </svg>
             <span v-if="alertsBellDotClass" class="nav-alert-dot" :class="alertsBellDotClass" aria-hidden="true"></span>
           </button>
-          <AgentThemeToggle class="navbar-theme-toggle" />
+          <div ref="settingsMenuRef" class="nav-settings-wrap">
+            <button
+              type="button"
+              class="btn-nav-action btn-nav-settings"
+              :class="{ 'is-open': showSettingsMenu }"
+              title="设置"
+              aria-label="设置"
+              aria-haspopup="menu"
+              :aria-expanded="showSettingsMenu"
+              @click.stop="toggleSettingsMenu"
+            >
+              <svg class="nav-settings-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+              </svg>
+            </button>
+
+            <transition name="nav-pop">
+              <div v-if="showSettingsMenu" class="nav-settings-popover" role="menu" @click.stop>
+                <button
+                  type="button"
+                  class="nav-settings-item"
+                  role="menuitem"
+                  @click="handleToggleThemeFromMenu"
+                >
+                  <span class="nav-settings-item-left">
+                    <svg v-if="agentTheme === 'dark'" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" aria-hidden="true">
+                      <circle cx="12" cy="12" r="4" />
+                      <path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4" />
+                    </svg>
+                    <svg v-else viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M20.9 13.1A9 9 0 0 1 10.9 3a9 9 0 1 0 10 10.1Z" />
+                    </svg>
+                    <span>外观主题</span>
+                  </span>
+                  <span class="nav-settings-item-meta">{{ agentTheme === 'dark' ? '深色' : '浅色' }}</span>
+                </button>
+
+                <button
+                  v-if="agentAuth.authenticated && agentAuth.isDeviceOwner(selectedDeviceId)"
+                  type="button"
+                  class="nav-settings-item"
+                  role="menuitem"
+                  @click="openDeviceConfigModal"
+                >
+                  <span class="nav-settings-item-left">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <line x1="4" y1="21" x2="4" y2="14" />
+                      <line x1="4" y1="10" x2="4" y2="3" />
+                      <line x1="12" y1="21" x2="12" y2="12" />
+                      <line x1="12" y1="8" x2="12" y2="3" />
+                      <line x1="20" y1="21" x2="20" y2="16" />
+                      <line x1="20" y1="12" x2="20" y2="3" />
+                      <line x1="1" y1="14" x2="7" y2="14" />
+                      <line x1="9" y1="8" x2="15" y2="8" />
+                      <line x1="17" y1="16" x2="23" y2="16" />
+                    </svg>
+                    <span>设备配置</span>
+                  </span>
+                  <span class="nav-settings-item-meta">目录与配额</span>
+                </button>
+              </div>
+            </transition>
+          </div>
         </div>
       </div>
     </header>
@@ -190,8 +253,8 @@
               v-if="agentAuth.authenticated && agentAuth.isDeviceOwner(selectedDeviceId)"
               type="button"
               class="btn-section-add-project"
-              title="在当前设备工作区初始化空项目"
-              aria-label="Initialize empty project"
+              title="创建或添加本地项目"
+              aria-label="Create project"
               @click="openAddProjectModal"
             >
               <svg class="add-project-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -476,26 +539,53 @@
           </div>
           <div
             v-if="selectedRepo && selectedRepo !== '未指定仓库'"
-            class="compose-env-badge"
-            :class="{ 'is-prod': selectedEnv === 'prod', 'is-test': selectedEnv === 'test' }"
+            ref="envMenuRef"
+            class="compose-env-wrap"
           >
-            <button
-              type="button"
-              class="compose-env-toggle"
-              :aria-label="selectedEnv ? `Switch environment (current: ${selectedEnv})` : 'Set environment'"
-              @click="toggleSelectedEnv"
+            <div
+              class="compose-env-badge"
+              :class="{ 'is-prod': selectedEnv === 'prod', 'is-test': selectedEnv === 'test', 'is-open': showEnvMenu }"
             >
-              <span v-if="selectedEnv" class="env-dot" aria-hidden="true"></span>
-              <span class="env-text font-mono">{{ selectedEnv || 'Environment' }}</span>
-            </button>
-            <button
-              v-if="selectedEnv"
-              type="button"
-              class="compose-env-clear"
-              aria-label="Clear environment"
-              title="Clear environment"
-              @click="setSelectedEnv('')"
-            ><span aria-hidden="true">×</span></button>
+              <button
+                type="button"
+                class="compose-env-toggle"
+                aria-haspopup="menu"
+                :aria-expanded="showEnvMenu"
+                :aria-label="selectedEnv ? `Environment scope (${selectedEnvLabel})` : 'Set environment scope'"
+                @click.stop="toggleEnvMenu"
+              >
+                <span v-if="selectedEnv" class="env-dot" aria-hidden="true"></span>
+                <span class="env-text font-mono">{{ selectedEnvLabel }}</span>
+              </button>
+              <button
+                v-if="selectedEnv"
+                type="button"
+                class="compose-env-clear"
+                aria-label="Clear environment"
+                @click.stop="selectEnvOption('')"
+              ><span aria-hidden="true">×</span></button>
+            </div>
+
+            <transition name="env-pop">
+              <div v-if="showEnvMenu" class="compose-env-popover" role="menu" @click.stop>
+                <button
+                  v-for="opt in envScopeOptions"
+                  :key="opt.value || 'default'"
+                  type="button"
+                  class="compose-env-option"
+                  :class="{ 'is-active': selectedEnv === opt.value }"
+                  role="menuitemradio"
+                  :aria-checked="selectedEnv === opt.value"
+                  @click="selectEnvOption(opt.value)"
+                >
+                  <span class="compose-env-option-main">
+                    <span class="compose-env-option-dot" :class="opt.dotClass" aria-hidden="true"></span>
+                    <span class="compose-env-option-title font-mono">{{ opt.label }}</span>
+                  </span>
+                  <span class="compose-env-option-desc">{{ opt.desc }}</span>
+                </button>
+              </div>
+            </transition>
           </div>
           <button
             type="button"
@@ -712,41 +802,22 @@
       @confirm-delete="handleConfirmHomeDelete"
     />
 
-    <!-- 初始化工作区空项目弹窗 -->
-    <transition name="sheet-fade">
-      <div
-        v-if="showAddProjectModal"
-        class="platform-sheet-mask"
-        @click="!addingProject && (showAddProjectModal = false)"
-        @keydown.esc.prevent="!addingProject && (showAddProjectModal = false)"
-      >
-        <section class="platform-sheet-content device-manager" role="dialog" aria-modal="true" aria-label="Initialize Empty Project" @click.stop>
-          <div class="sheet-indicator-bar"></div>
-          <header class="sheet-header">
-            <h2 class="sheet-title">Initialize Empty Project</h2>
-          </header>
-          <form class="device-editor" @submit.prevent="confirmAddProject()">
-            <label for="init-project-name">Project Name</label>
-            <input
-              id="init-project-name"
-              ref="projectInputRef"
-              v-model="newProjectInput"
-              placeholder="e.g. my-service"
-              :disabled="addingProject"
-              maxlength="64"
-            />
-            <small>将在当前在线设备的工作区根目录 (workspace_root) 下新建目录并初始化 Git 仓库（main 分支）。</small>
-            <p v-if="addProjectError" role="alert" class="device-manager-error">{{ addProjectError }}</p>
-            <div class="device-editor-actions">
-              <button type="button" class="device-manager-action" :disabled="addingProject" @click="showAddProjectModal = false">Cancel</button>
-              <button type="submit" class="device-manager-action is-primary" :disabled="addingProject || !newProjectInput.trim()">
-                {{ addingProject ? 'Creating...' : 'Create Project' }}
-              </button>
-            </div>
-          </form>
-        </section>
-      </div>
-    </transition>
+    <!-- 创建/添加本地项目弹窗（Codex 风格） -->
+    <CreateProjectModal
+      v-model="showAddProjectModal"
+      :device-id="selectedDeviceId"
+      :devices="agentAuth.ownedDevices"
+      @created="onProjectCreated"
+    />
+
+    <!-- 设备配置弹窗（一档可热生效配置） -->
+    <DeviceConfigModal
+      v-model="showDeviceConfigModal"
+      :device-id="selectedDeviceId"
+      :devices="agentAuth.ownedDevices"
+      :engines="engineOptions"
+      @saved="onDeviceConfigSaved"
+    />
 
     <!-- 扫码/短码配对新设备弹窗 -->
     <transition name="sheet-fade">
@@ -765,10 +836,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAgentTasksPage } from '@agent/composables/useAgentTasksPage'
 import { toast } from '@agent/utils/toast'
+import { agentTheme, toggleAgentTheme } from '@agent/theme'
 
 defineOptions({ name: 'TasksView' })
 
@@ -778,7 +850,7 @@ const router = useRouter()
 import SourceInboxDrawer from '@agent/components/tasks/SourceInboxDrawer.vue'
 import DeviceDoctorDrawer from '@agent/components/tasks/DeviceDoctorDrawer.vue'
 import DeviceManagerSheet from '@agent/components/tasks/DeviceManagerSheet.vue'
-import AgentThemeToggle from '@agent/components/common/AgentThemeToggle.vue'
+import DeviceConfigModal from '@agent/components/tasks/DeviceConfigModal.vue'
 import { deviceDisplayName } from '@agent/stores/agentAuth'
 import EngineSelectorSheet from '@agent/components/common/EngineSelectorSheet.vue'
 import RepoSelectorSheet from '@agent/components/common/RepoSelectorSheet.vue'
@@ -786,6 +858,7 @@ import ImagePreviewLightbox from '@agent/components/common/ImagePreviewLightbox.
 import AgentPlatformLogo from '@agent/components/common/AgentPlatformLogo.vue'
 import AgentPairCard from '@agent/components/common/AgentPairCard.vue'
 import TaskActionModals from '@agent/components/common/TaskActionModals.vue'
+import CreateProjectModal from '@agent/components/common/CreateProjectModal.vue'
 import ChatInputBar, { type AttachedFile } from '@agent/components/detail/ChatInputBar.vue'
 import type { AgentTask } from '@agent/api/agent'
 import {
@@ -815,7 +888,7 @@ const {
   openTask, quickUnarchive, toggleTaskPin, toggleTaskArchive, renameTaskSession, deleteTaskSession, formatTaskTitle, formatDisplayPath,
   isTaskRunning, isTaskUnread,
   repoDetails, allRepos, chooseRepo,
-  showAddProjectModal, newProjectInput, projectInputRef, addingProject, addProjectError, openAddProjectModal, confirmAddProject,
+  showAddProjectModal, openAddProjectModal, onProjectCreated,
   claimInput, claimTextareaRef, isInputFocused, handleClaim, submitting,
   selectedRepo, selectedEnv, toggleSelectedEnv, setSelectedEnv, selectedApprovalMode, composerApprovalCeiling, cycleApprovalMode, selectedFiles, pendingTaskId, removeFile,
   selectedEngine, engineOptions, showEngineSheet, currentEngineLabel, selectEngine, selectModelForEngine, loadEngines, refreshingEngine, engineStatusMessage,
@@ -843,6 +916,75 @@ onActivated(() => {
   }
 })
 const showFilterSheet = ref(false)
+const showSettingsMenu = ref(false)
+const showDeviceConfigModal = ref(false)
+const settingsMenuRef = ref<HTMLElement | null>(null)
+const showEnvMenu = ref(false)
+const envMenuRef = ref<HTMLElement | null>(null)
+
+const envScopeOptions: Array<{ value: '' | 'test' | 'prod'; label: string; desc: string; dotClass: string }> = [
+  { value: '', label: 'Default', desc: '不指定环境', dotClass: 'is-default' },
+  { value: 'test', label: 'Non-Prod', desc: '限制生产读取', dotClass: 'is-test' },
+  { value: 'prod', label: 'Prod Read', desc: '允许只读生产数据', dotClass: 'is-prod' }
+]
+
+const selectedEnvLabel = computed(() => {
+  if (selectedEnv.value === 'test') return 'Non-Prod'
+  if (selectedEnv.value === 'prod') return 'Prod Read'
+  return 'Env'
+})
+
+function toggleSettingsMenu() {
+  showEnvMenu.value = false
+  showSettingsMenu.value = !showSettingsMenu.value
+}
+
+function toggleEnvMenu() {
+  showSettingsMenu.value = false
+  showEnvMenu.value = !showEnvMenu.value
+}
+
+function selectEnvOption(env: '' | 'test' | 'prod') {
+  setSelectedEnv(env)
+  showEnvMenu.value = false
+}
+
+function handleToggleThemeFromMenu() {
+  toggleAgentTheme()
+  showSettingsMenu.value = false
+}
+
+function openDeviceConfigModal() {
+  showSettingsMenu.value = false
+  showDeviceConfigModal.value = true
+}
+
+function onDeviceConfigSaved() {
+  refreshVisibleState()
+}
+
+function handleSettingsOutsideClick(e: MouseEvent) {
+  const target = e.target as Node
+  if (showSettingsMenu.value) {
+    const el = settingsMenuRef.value
+    if (el && !el.contains(target)) {
+      showSettingsMenu.value = false
+    }
+  }
+  if (showEnvMenu.value) {
+    const el = envMenuRef.value
+    if (el && !el.contains(target)) {
+      showEnvMenu.value = false
+    }
+  }
+}
+
+function handleSettingsKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape') {
+    if (showSettingsMenu.value) showSettingsMenu.value = false
+    if (showEnvMenu.value) showEnvMenu.value = false
+  }
+}
 const sourceTotalCount = computed(() =>
   sourcePlugins.value.reduce((sum, p) => sum + (p.itemCount && p.itemCount > 0 ? p.itemCount : 0), 0)
 )
@@ -1066,6 +1208,13 @@ onMounted(() => {
     claimTextareaRef.value = chatInputBarRef.value.textareaRef
   }
   checkFocusParam()
+  document.addEventListener('click', handleSettingsOutsideClick)
+  document.addEventListener('keydown', handleSettingsKeydown)
+})
+
+onUnmounted(() => {
+  document.removeEventListener('click', handleSettingsOutsideClick)
+  document.removeEventListener('keydown', handleSettingsKeydown)
 })
 
 watch(() => route.query.focus, (newVal) => {

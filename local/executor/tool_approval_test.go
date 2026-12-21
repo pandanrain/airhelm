@@ -162,3 +162,88 @@ func TestRequestToolApprovalFailsClosedOnMissingTask(t *testing.T) {
 		t.Fatalf("unknown taskID decision = (%q, %v), want deny", dec2, err2)
 	}
 }
+
+func TestToolApproval_SessionMemoryRules(t *testing.T) {
+	tmpDir := t.TempDir()
+	s := store.NewLocalStore(filepath.Join(tmpDir, "tasks.db"))
+	store.SetDefaultStoreForTest(s)
+
+	worktreeDir := filepath.Join(tmpDir, "wt")
+	task := &model.Task{
+		ID:           "TASK-TOOL-RULES-1",
+		Engine:       "claude",
+		RepoName:     "airhelm",
+		WorktreePath: worktreeDir,
+		ApprovalMode: ApprovalModeAsk,
+		Status:       model.StatusRunning,
+		ApprovalRules: []model.ApprovalRule{
+			{ID: "r1", Kind: ApprovalRuleReadOnlyTest, Label: "允许只读与测试命令"},
+			{ID: "r2", Kind: ApprovalRuleWriteDir, Pattern: "web/src/components", Label: "允许写入 web/src/components/"},
+		},
+		CreatedAt: time.Now(),
+	}
+	if err := s.SaveTask(task); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := GetManager()
+
+	// 1. Test command matched by readonly_test rule auto-allows.
+	dec, _, err := mgr.RequestToolApproval(context.Background(), ToolApprovalInput{
+		TaskID:   task.ID,
+		Engine:   "claude",
+		ToolName: "Bash",
+		Command:  "npm --prefix web test",
+	})
+	if err != nil || dec != DecisionAllow {
+		t.Fatalf("expected npm test to match readonly_test rule, got dec=%q err=%v", dec, err)
+	}
+
+	// 2. Write inside allowed directory auto-allows.
+	dec, _, err = mgr.RequestToolApproval(context.Background(), ToolApprovalInput{
+		TaskID:   task.ID,
+		Engine:   "claude",
+		ToolName: "Edit",
+		RawInput: `{"file_path":"` + filepath.ToSlash(filepath.Join(worktreeDir, "web/src/components/ChatInputBar.vue")) + `"}`,
+	})
+	if err != nil || dec != DecisionAllow {
+		t.Fatalf("expected Edit inside web/src/components to auto-allow, got dec=%q err=%v", dec, err)
+	}
+
+	// 3. Write outside allowed directory still blocks and populates SuggestedDir.
+	done := make(chan ToolApprovalDecision, 1)
+	go func() {
+		d, _, _ := mgr.RequestToolApproval(context.Background(), ToolApprovalInput{
+			TaskID:   task.ID,
+			Engine:   "claude",
+			ToolName: "Write",
+			RawInput: `{"file_path":"` + filepath.ToSlash(filepath.Join(worktreeDir, "server/handlers.go")) + `"}`,
+		})
+		done <- d
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.HasPendingToolApproval(task.ID) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	updated, _ := s.GetTask(task.ID)
+	if updated.PendingApproval == nil {
+		t.Fatal("expected Write outside allowed dir to trigger pending approval")
+	}
+	if updated.PendingApproval.SuggestedDir != "server" {
+		t.Fatalf("expected SuggestedDir='server', got %q", updated.PendingApproval.SuggestedDir)
+	}
+
+	_, _ = mgr.ResolveToolApproval(task.ID, updated.PendingApproval.ID, DecisionDeny)
+	select {
+	case got := <-done:
+		if got != DecisionDeny {
+			t.Fatalf("expected deny, got %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for decision")
+	}
+}
