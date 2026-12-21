@@ -73,15 +73,25 @@ https://github.com/user-attachments/assets/c6cd5a76-5ef3-4184-b602-6e39d590deae
 
 ---
 
-## Supported Engines
+## Supported Engines & Capability Matrix
 
-| Engine | CLI / Runtime | Native Session Discovery | Read-Only Enforcement Flag |
-| --- | --- | --- | --- |
-| **Claude Code** | `claude` | `~/.claude/projects/*.jsonl` | `--permission-mode plan` |
-| **OpenAI Codex** | `codex` + app-server | Native Codex threads | `--sandbox read-only` |
-| **Antigravity** | `agy` / Gemini CLI | Native session sync | `--approval-mode plan` |
-| **DeepSeek** | `deepseek` | Local transcript store | Read-only system guard |
-| **CodeBuddy** | `codebuddy` | Native session sync | `--permission-mode plan` |
+| Engine | CLI / Runtime | Native Session Sync | Stream / Resume | Read-Only Enforcement |
+| --- | --- | --- | --- | --- |
+| **Claude Code** | `claude` | `~/.claude/projects/*.jsonl` | Yes / Yes | `--permission-mode plan` |
+| **OpenAI Codex** | `codex` + app-server | Native Codex threads | Yes / Yes | `--sandbox read-only` |
+| **Antigravity** | `agy` / Gemini | Native session sync | Yes / Yes | `--approval-mode plan` |
+| **DeepSeek** | `deepseek` | Local transcript store | Yes / Yes | Read-only system guard |
+| **CodeBuddy** | `codebuddy` | Native session sync | Yes / Yes | `--permission-mode plan` |
+| **External Plugins** | `~/.airhelm/engines/*` | Airhelm managed | NDJSON stream / Optional | Plugin `read_only` flag |
+
+Ready-to-use external engine plugins are included under [`examples/engines/`](examples/engines/) (`opencode`, `aider`, `gemini-cli`). Copy any folder into `~/.airhelm/engines/<id>` to enable it automatically:
+
+```bash
+mkdir -p ~/.airhelm/engines
+cp -r examples/engines/opencode ~/.airhelm/engines/opencode
+cp -r examples/engines/aider ~/.airhelm/engines/aider
+cp -r examples/engines/gemini-cli ~/.airhelm/engines/gemini-cli
+```
 
 ---
 
@@ -106,10 +116,11 @@ Connect any issue tracker, alert inbox, PR queue, or team chat (GitHub Issues/PR
 Install an included example or scaffold a new plugin with a single command:
 
 ```bash
-# Try the included GitHub Issues / PRs examples (with custom sandboxed ui.html):
+# Try the included GitHub Issues / PRs / Linear Issues examples:
 mkdir -p ~/.airhelm/plugins
 cp -r examples/plugins/github-issues ~/.airhelm/plugins/github-issues
 cp -r examples/plugins/github-prs ~/.airhelm/plugins/github-prs
+cp -r examples/plugins/linear-issues ~/.airhelm/plugins/linear-issues
 
 # Or scaffold your own custom plugin (plugin.yaml + run.mjs + ui.html):
 airhelm plugin init my-tracker --name "My Tracker"
@@ -134,44 +145,38 @@ notifications:
 
 ---
 
-## Quick Start (One Command)
+## Quick Start (2 Minutes, Zero Server Required)
 
-### Install & Launch (`airhelm up`)
+### Recommended: Single-Machine All-in-One (`airhelm up`)
 
-Install the release binary (macOS & Linux):
+No VPS, no Docker, and no port forwarding required. Install the release binary (macOS & Linux) and launch in one command:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/pandanrain/airhelm/main/scripts/install.sh | sh
+
+# Local / LAN quick start:
 airhelm up
+
+# Or always-on background service (launchd / systemd --user) + Tailscale HTTPS for 4G/5G access:
+airhelm up -d --tunnel=tailscale
 ```
 
-Or pull the multi-arch relay container image from GHCR (`linux/amd64`, `linux/arm64`), or grab the generated `airhelm.rb` Homebrew formula from [GitHub Releases](https://github.com/pandanrain/airhelm/releases):
+**What `airhelm up` does automatically:**
+1. Detects your Git workspace and installed CLIs (`claude`, `codex`, `agy`, `deepseek`, `codebuddy`, plus `~/.airhelm/engines/*`) with `ask` safety mode enabled by default.
+2. Starts the embedded Web/PWA console & relay (`0.0.0.0:6790`) together with the local daemon in a single process.
+3. Prints your LAN/HTTPS URL, QR code, and 8-character pairing code — scan with your phone and start steering immediately.
+4. Run `airhelm down` anytime to stop and unregister background auto-start.
+
+Other installation options — GHCR multi-arch container (`linux/amd64`, `linux/arm64`), Homebrew formula (`airhelm.rb` on [GitHub Releases](https://github.com/pandanrain/airhelm/releases)), or build from source (Go 1.26+ & Node.js 22+):
 
 ```bash
+# Dedicated relay container:
 docker run -d --name airhelm-server -p 6790:6790 -v airhelm-data:/data/airhelm-server \
   ghcr.io/pandanrain/airhelm-server:latest
+
+# Build from source:
+make build && ./bin/airhelm up
 ```
-
-Or build and run directly from source (requires Go 1.26+ & Node.js 22+):
-
-```bash
-make build
-./bin/airhelm up
-```
-
-**`airhelm up` handles everything automatically:**
-1. Auto-detects your Git workspace and installed CLIs (`claude`, `codex`, `agy`, `deepseek`, `codebuddy`) with `ask` safety mode enabled by default.
-2. Starts the built-in Web/PWA console & relay (`0.0.0.0:6790`) + local daemon inside a single process.
-3. Prints your Desktop/LAN URL, QR code, and 8-character pairing code — scan with your phone and start steering immediately.
-
-> **Need public HTTPS for mobile over cellular, or want Airhelm running always-on in the background?**
-> ```bash
-> # Background always-on (auto-registers macOS launchd / Linux systemd --user) + Tailscale HTTPS:
-> airhelm up -d --tunnel=tailscale
->
-> # Stop and remove background auto-start anytime:
-> airhelm down
-> ```
 
 ---
 
@@ -336,6 +341,8 @@ airhelm orch stop --id <childTaskId>
 
 ## Troubleshooting & FAQ
 
+- **First step: run `airhelm doctor`**
+  - `airhelm doctor` inspects installed engine CLIs (`claude`, `codex`, `agy`, `deepseek`, `codebuddy`, external plugins), relay reachability, pairing credentials, and `workspace_root` permissions in one shot — and you can also trigger it from the Web/mobile console by tapping the green/red status dot next to any device.
 - **Background service cannot find `claude` or `codex` CLI**
   - Both `launchd` and `systemd --user` run without interactive shell profiles (`~/.zshrc` / `~/.bashrc`). Re-run `airhelm up -d` after installing new CLIs so Airhelm captures their binary directories in the generated unit `PATH`.
 - **What happens when my laptop sleeps or goes offline?**

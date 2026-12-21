@@ -10,17 +10,17 @@
         class="dc-dialog"
         role="dialog"
         aria-modal="true"
-        aria-label="设备配置"
+        :aria-label="t('config.title')"
         @click.stop
       >
         <header class="dc-header">
           <div class="dc-header-left">
-            <h2 class="dc-title">设备配置</h2>
+            <h2 class="dc-title">{{ t('config.title') }}</h2>
             <select
               v-if="ownedDevices.length > 1"
               v-model="targetDeviceId"
               class="dc-device-select"
-              aria-label="目标设备"
+              aria-label="Target device"
               :disabled="loading || saving"
             >
               <option
@@ -28,7 +28,7 @@
                 :key="dev.deviceId"
                 :value="dev.deviceId"
               >
-                {{ deviceDisplayName(dev) }}{{ dev.online ? '' : ' (离线)' }}
+                {{ deviceDisplayName(dev) }}{{ dev.online ? '' : ` (${t('common.offline')})` }}
               </option>
             </select>
             <span v-else class="dc-device-pill">{{ currentDeviceLabel }}</span>
@@ -37,7 +37,7 @@
           <button
             type="button"
             class="dc-close-btn"
-            aria-label="关闭"
+            :aria-label="t('config.cancel')"
             :disabled="saving"
             @click="close"
           >
@@ -49,7 +49,7 @@
         </header>
 
         <div v-if="loading" class="dc-loading-state">
-          正在读取 {{ currentDeviceLabel }} 的本地配置...
+          {{ t('config.loading') }}
         </div>
 
         <form v-else class="dc-body" @submit.prevent="handleSave">
@@ -58,14 +58,14 @@
           <!-- 1. 工作区扫描目录 -->
           <div class="dc-section">
             <div class="dc-field-head">
-              <label class="dc-label" for="dc-workspace-root">工作区扫描目录 (workspace_root)</label>
+              <label class="dc-label" for="dc-workspace-root">{{ t('config.workspaceRoot') }}</label>
               <button
                 type="button"
                 class="dc-mini-btn"
                 :disabled="saving"
                 @click="toggleBrowser"
               >
-                {{ browsing ? '收起浏览' : '浏览目录' }}
+                {{ browsing ? t('config.collapseBrowser') : t('config.browse') }}
               </button>
             </div>
             <input
@@ -73,13 +73,13 @@
               v-model="form.workspaceRoot"
               type="text"
               class="dc-input is-mono"
-              placeholder="~/workspace 或 /Users/you/workspace"
+              :placeholder="t('config.workspacePlaceholder')"
               autocomplete="off"
               spellcheck="false"
               maxlength="512"
               :disabled="saving"
             />
-            <p class="dc-hint">启动后自动扫描该目录下 1–2 层 Git 项目；保存后立即刷新仓库列表，无需重启。</p>
+            <p class="dc-hint">{{ t('config.workspaceHint') }}</p>
 
             <!-- 内联远程目录浏览器 -->
             <div v-if="browsing" class="dc-browser">
@@ -90,7 +90,7 @@
                   :disabled="browseLoading || !browseParent"
                   @click="browseParent && loadBrowseDir(browseParent)"
                 >
-                  ← 上级
+                  ← {{ t('browser.up') }}
                 </button>
                 <div class="dc-breadcrumbs" :title="browseCurrentPath">
                   <template v-for="(seg, idx) in pathBreadcrumbs" :key="seg.path">
@@ -113,15 +113,15 @@
                   :disabled="browseLoading"
                   @click="loadBrowseDir(browseHome)"
                 >
-                  主目录
+                  {{ t('browser.home') }}
                 </button>
               </div>
 
               <p v-if="browseError" class="dc-hint is-warn">{{ browseError }}</p>
 
               <div class="dc-browser-list">
-                <div v-if="browseLoading" class="dc-browser-empty">正在读取目录...</div>
-                <div v-else-if="browseEntries.length === 0" class="dc-browser-empty">当前目录下没有子文件夹</div>
+                <div v-if="browseLoading" class="dc-browser-empty">{{ t('browser.loading') }}</div>
+                <div v-else-if="browseEntries.length === 0" class="dc-browser-empty">{{ t('browser.empty') }}</div>
                 <div
                   v-else
                   v-for="entry in browseEntries"
@@ -141,7 +141,7 @@
                     class="dc-mini-btn"
                     @click.stop="pickWorkspacePath(entry.path)"
                   >
-                    选择
+                    {{ t('browser.select') }}
                   </button>
                 </div>
               </div>
@@ -153,7 +153,7 @@
                   :disabled="browseLoading || !browseCurrentPath"
                   @click="pickWorkspacePath(browseCurrentPath)"
                 >
-                  设为当前目录
+                  {{ t('browser.useCurrent') }}
                 </button>
               </div>
             </div>
@@ -162,7 +162,7 @@
           <!-- 2. 默认引擎与审批模式 -->
           <div class="dc-grid-2">
             <div class="dc-field">
-              <label class="dc-label" for="dc-default-engine">默认引擎</label>
+              <label class="dc-label" for="dc-default-engine">{{ t('config.defaultEngine') }}</label>
               <select
                 id="dc-default-engine"
                 v-model="form.defaultEngine"
@@ -176,17 +176,17 @@
             </div>
 
             <div class="dc-field">
-              <label class="dc-label" for="dc-approval-mode">默认安全模式</label>
+              <label class="dc-label" for="dc-approval-mode">{{ t('config.approvalMode') }}</label>
               <select
                 id="dc-approval-mode"
                 v-model="form.approvalMode"
                 class="dc-select"
                 :disabled="saving"
               >
-                <option value="">跟随默认 (auto)</option>
-                <option value="auto">Auto（自动执行）</option>
-                <option value="ask">Ask（写入前审批）</option>
-                <option value="read-only">Read-only（仅只读分析）</option>
+                <option value="">Default (auto)</option>
+                <option value="auto">{{ t('config.approvalAuto') }}</option>
+                <option value="ask">{{ t('config.approvalAsk') }}</option>
+                <option value="read-only">{{ t('config.approvalReadOnly') }}</option>
               </select>
             </div>
           </div>
@@ -194,7 +194,7 @@
           <!-- 3. 执行超时与并发/工作区配额 -->
           <div class="dc-grid-2">
             <div class="dc-field">
-              <label class="dc-label" for="dc-timeout">单轮超时 (秒)</label>
+              <label class="dc-label" for="dc-timeout">{{ t('config.timeout') }}</label>
               <input
                 id="dc-timeout"
                 v-model.number="form.headlessTimeoutSec"
@@ -208,7 +208,7 @@
             </div>
 
             <div class="dc-field">
-              <label class="dc-label" for="dc-slots">并发执行槽上限</label>
+              <label class="dc-label" for="dc-slots">{{ t('config.maxSlots') }}</label>
               <input
                 id="dc-slots"
                 v-model.number="form.maxConcurrentSlots"
@@ -221,7 +221,7 @@
             </div>
 
             <div class="dc-field">
-              <label class="dc-label" for="dc-worktrees">活跃 Worktree 配额</label>
+              <label class="dc-label" for="dc-worktrees">{{ t('config.maxWorktrees') }}</label>
               <input
                 id="dc-worktrees"
                 v-model.number="form.maxWorktrees"
@@ -234,7 +234,7 @@
             </div>
 
             <div class="dc-field">
-              <label class="dc-label" for="dc-idle-ttl">空闲回收阈值 (小时)</label>
+              <label class="dc-label" for="dc-idle-ttl">{{ t('config.worktreeTtl') }}</label>
               <input
                 id="dc-idle-ttl"
                 v-model.number="form.worktreeIdleTtlHours"
@@ -250,19 +250,19 @@
           <!-- 4. Webhook 通知 -->
           <div class="dc-section">
             <div class="dc-field-head">
-              <span class="dc-label">事件通知 Webhook</span>
+              <span class="dc-label">{{ t('config.webhooks') }}</span>
               <button
                 type="button"
                 class="dc-mini-btn"
                 :disabled="saving || form.webhooks.length >= 20"
                 @click="addWebhook"
               >
-                + 添加
+                {{ t('config.addWebhook') }}
               </button>
             </div>
 
             <div v-if="form.webhooks.length === 0" class="dc-empty-webhooks">
-              未配置 Webhook（支持飞书、Slack、Discord 或自定义回调）
+              {{ t('config.webhooksHint') }}
             </div>
 
             <div v-else class="dc-webhooks-list">
@@ -276,25 +276,25 @@
                     v-model="wh.name"
                     type="text"
                     class="dc-input dc-wh-name"
-                    placeholder="名称（可选，如 飞书群）"
+                    :placeholder="t('config.webhookNamePlaceholder')"
                     maxlength="40"
                     :disabled="saving"
                   />
                   <select v-model="wh.type" class="dc-select dc-wh-type" :disabled="saving">
-                    <option value="">自动识别</option>
-                    <option value="feishu">飞书</option>
+                    <option value="">{{ t('config.webhookTypeAuto') }}</option>
+                    <option value="feishu">{{ t('config.webhookTypeFeishu') }}</option>
                     <option value="slack">Slack</option>
                     <option value="discord">Discord</option>
-                    <option value="webhook">通用 Webhook</option>
+                    <option value="webhook">{{ t('config.webhookTypeGeneric') }}</option>
                   </select>
                   <label class="dc-wh-enable">
                     <input v-model="wh.enabled" type="checkbox" :disabled="saving" />
-                    <span>启用</span>
+                    <span>{{ t('config.webhookEnabled') }}</span>
                   </label>
                   <button
                     type="button"
                     class="dc-wh-remove"
-                    aria-label="删除 Webhook"
+                    :aria-label="t('config.webhookRemoveAria')"
                     :disabled="saving"
                     @click="removeWebhook(idx)"
                   >
@@ -317,7 +317,7 @@
                     v-model="wh.secret"
                     type="password"
                     class="dc-input dc-wh-secret"
-                    :placeholder="wh.hasSecret ? '已配置密钥（留空保持不变）' : '签名密钥 Secret（可选）'"
+                    :placeholder="wh.hasSecret ? t('config.webhookSecretConfigured') : t('config.webhookSecretPlaceholder')"
                     autocomplete="new-password"
                     :disabled="saving"
                   />
@@ -341,10 +341,10 @@
 
           <footer class="dc-footer">
             <button type="button" class="dc-btn-cancel" :disabled="saving" @click="close">
-              取消
+              {{ t('config.cancel') }}
             </button>
             <button type="submit" class="dc-btn-save" :disabled="saving || !!loadError">
-              {{ saving ? '保存中...' : '保存并生效' }}
+              {{ saving ? t('config.saving') : t('config.save') }}
             </button>
           </footer>
         </form>
@@ -367,6 +367,7 @@ import {
 } from '@agent/api/agent'
 import { deviceDisplayName } from '@agent/stores/agentAuth'
 import { toast } from '@agent/utils/toast'
+import { t } from '@agent/i18n'
 
 const props = withDefaults(defineProps<{
   modelValue: boolean
@@ -410,11 +411,11 @@ const form = reactive<DeviceConfig>({
   webhooks: [],
 })
 
-const webhookEventOptions = [
-  { value: 'completed', label: '完成' },
-  { value: 'failed', label: '失败' },
-  { value: 'waiting_approval', label: '待审批' },
-]
+const webhookEventOptions = computed(() => [
+  { value: 'completed', label: t('config.webhookEventCompleted') },
+  { value: 'failed', label: t('config.webhookEventFailed') },
+  { value: 'waiting_approval', label: t('config.webhookEventApproval') },
+])
 
 const ownedDevices = computed(() =>
   (props.devices || []).filter((d) => !d.grant || d.grant.role !== 'share')
@@ -426,7 +427,7 @@ const currentDevice = computed(() => {
 })
 
 const currentDeviceLabel = computed(() =>
-  currentDevice.value ? deviceDisplayName(currentDevice.value) : '当前设备'
+  currentDevice.value ? deviceDisplayName(currentDevice.value) : t('common.currentDevice')
 )
 
 const engineChoices = computed(() => {
@@ -506,7 +507,7 @@ async function fetchConfig() {
       applyConfigToForm(res.config)
     }
   } catch (err: any) {
-    loadError.value = err?.message || '读取设备配置失败'
+    loadError.value = err?.message || t('config.loadError')
   } finally {
     loading.value = false
   }
@@ -555,7 +556,7 @@ async function loadBrowseDir(path?: string) {
     browseEntries.value = Array.isArray(res.entries) ? res.entries : []
   } catch (err: any) {
     if (seq !== browseSeq) return
-    browseError.value = err?.message || '读取目录失败，可直接手动输入路径'
+    browseError.value = err?.message || t('browser.loadFailedFallback')
   } finally {
     if (seq === browseSeq) {
       browseLoading.value = false
@@ -630,11 +631,11 @@ async function handleSave() {
     if (res?.config) {
       applyConfigToForm(res.config)
     }
-    toast.success('设备配置已保存并生效')
+    toast.success(t('config.savedToast'))
     emit('saved', { deviceId: res?.deviceId || devId || '', config: res?.config || payload })
     emit('update:modelValue', false)
   } catch (err: any) {
-    saveError.value = err?.message || '保存配置失败'
+    saveError.value = err?.message || t('config.saveError')
   } finally {
     saving.value = false
   }

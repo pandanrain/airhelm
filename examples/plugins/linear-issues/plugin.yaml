@@ -1,0 +1,21 @@
+id: linear-issues
+name: Linear Issues
+description: Pull assigned or team Linear issues via LINEAR_API_KEY and dispatch to your coding agent
+icon: "📐"
+command:
+  - python3
+  - run.py
+has_detail: true
+supports_query: true
+query_label: Team key or search keyword
+query_placeholder: "e.g. ENG (optional, defaults to active issues)"
+timeout_sec: 15
+prompt_template: |
+  Investigate and resolve Linear Issue {{id}}: {{title}}
+  - URL: {{url}}
+  - Status: {{status}}
+  - Author: {{author}}
+
+  {{body}}
+
+  Please locate the root cause in the selected repository, implement a clean fix, and verify with tests.

@@ -70,15 +70,25 @@ https://github.com/user-attachments/assets/c6cd5a76-5ef3-4184-b602-6e39d590deae
 
 ---
 
-## 支持引擎
+## 支持引擎与能力矩阵
 
-| 引擎 | 本地 CLI / 运行时 | 原生会话发现与同步 | 只读模式原生参数 |
-| --- | --- | --- | --- |
-| **Claude Code** | `claude` | `~/.claude/projects/*.jsonl` | `--permission-mode plan` |
-| **OpenAI Codex** | `codex` + app-server | Codex 原生线程历史 | `--sandbox read-only` |
-| **Antigravity** | `agy` / Gemini CLI | 原生对话镜像同步 | `--approval-mode plan` |
-| **DeepSeek** | `deepseek` | 本地记录存储 | 只读系统约束 |
-| **CodeBuddy** | `codebuddy` | 原生对话镜像同步 | `--permission-mode plan` |
+| 引擎 | 本地 CLI / 运行时 | 原生会话同步 | 流式输出 / 续聊 | 只读模式原生参数 |
+| --- | --- | --- | --- | --- |
+| **Claude Code** | `claude` | `~/.claude/projects/*.jsonl` | 支持 / 支持 | `--permission-mode plan` |
+| **OpenAI Codex** | `codex` + app-server | Codex 原生线程历史 | 支持 / 支持 | `--sandbox read-only` |
+| **Antigravity** | `agy` / Gemini | 原生对话镜像同步 | 支持 / 支持 | `--approval-mode plan` |
+| **DeepSeek** | `deepseek` | 本地记录存储 | 支持 / 支持 | 只读系统约束 |
+| **CodeBuddy** | `codebuddy` | 原生对话镜像同步 | 支持 / 支持 | `--permission-mode plan` |
+| **外部引擎插件** | `~/.airhelm/engines/*` | Airhelm 托管 | NDJSON 流 / 可选 | 插件 `read_only` 透传 |
+
+仓库内置了开箱即用的外部引擎插件示例 [`examples/engines/`](examples/engines/)（`opencode`、`aider`、`gemini-cli`），复制到 `~/.airhelm/engines/<id>` 即可自动识别：
+
+```bash
+mkdir -p ~/.airhelm/engines
+cp -r examples/engines/opencode ~/.airhelm/engines/opencode
+cp -r examples/engines/aider ~/.airhelm/engines/aider
+cp -r examples/engines/gemini-cli ~/.airhelm/engines/gemini-cli
+```
 
 ---
 
@@ -99,10 +109,11 @@ https://github.com/user-attachments/assets/c6cd5a76-5ef3-4184-b602-6e39d590deae
 Airhelm 核心保持完全中立，不硬编码任何特定公司的缺陷库或 IM 工具。通过本地插件目录，你可以在**不部署中心中继、凭据全程不离开本机**的前提下，接入 GitHub Issues/PRs、Linear、Jira、Sentry 或公司内部工具：
 
 ```bash
-# 直接体验内置的 GitHub Issues / PRs 示例（带沙箱自定义 ui.html）：
+# 直接体验内置的 GitHub Issues / PRs / Linear Issues 示例：
 mkdir -p ~/.airhelm/plugins
 cp -r examples/plugins/github-issues ~/.airhelm/plugins/github-issues
 cp -r examples/plugins/github-prs ~/.airhelm/plugins/github-prs
+cp -r examples/plugins/linear-issues ~/.airhelm/plugins/linear-issues
 
 # 或一条命令创建自定义插件脚手架（plugin.yaml + run.mjs + ui.html）：
 airhelm plugin init my-tracker --name "My Tracker"
@@ -127,44 +138,38 @@ notifications:
 
 ---
 
-## 快速开始（一条命令启动）
+## 快速开始（2 分钟零服务器上手）
 
-### 安装并启动（`airhelm up`）
+### 推荐：单机一体化启动（`airhelm up`）
 
-安装官方构建产物（支持 macOS 与 Linux）：
+无需云服务器、无需 Docker、无需配置公网端口转发，macOS / Linux 一条命令安装并启动：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/pandanrain/airhelm/main/scripts/install.sh | sh
+
+# 本机 / 局域网快速体验：
 airhelm up
-```
 
-也支持直接拉取 GHCR 多架构中继镜像（`linux/amd64`、`linux/arm64`），或在 [GitHub Releases](https://github.com/pandanrain/airhelm/releases) 获取随版本自动生成的 `airhelm.rb` Homebrew Formula：
-
-```bash
-docker run -d --name airhelm-server -p 6790:6790 -v airhelm-data:/data/airhelm-server \
-  ghcr.io/pandanrain/airhelm-server:latest
-```
-
-或从源码编译运行（需 Go 1.26+ 与 Node.js 22+）：
-
-```bash
-make build
-./bin/airhelm up
+# 或后台常驻（自动注册 launchd / systemd --user）+ Tailscale HTTPS 4G/5G 远程访问：
+airhelm up -d --tunnel=tailscale
 ```
 
 **`airhelm up` 会全自动完成全部准备：**
-1. 自动扫描本地 Git 工作区与已安装的编码 CLI（`claude`、`codex`、`agy`、`deepseek`、`codebuddy`），默认启用 `ask` 安全审批门控。
-2. 在单进程内同时拉起 Web/PWA 控制台（`0.0.0.0:6790`）与本地执行守护节点，无需手动另开终端启动 `airhelm-server`。
-3. 终端直接打印本机/局域网访问链接、二维码和 8 位配对码，手机扫码即可使用。
+1. 自动扫描本地 Git 工作区与已安装的编码 CLI（`claude`、`codex`、`agy`、`deepseek`、`codebuddy` 及 `~/.airhelm/engines/*`），默认启用 `ask` 安全审批门控。
+2. 在单进程内同时拉起 Web/PWA 控制台（`0.0.0.0:6790`）与本地执行守护节点，无需额外部署 `airhelm-server`。
+3. 终端直接打印本机/HTTPS 访问链接、二维码和 8 位配对码，手机扫码即可使用。
+4. 随时执行 `airhelm down` 即可停止并卸载后台常驻服务。
 
-> **想在后台常驻运行（关终端/重启开机自启）+ 手机 4G/5G 随时访问？**
-> ```bash
-> # 后台常驻一键启动（自动注册 macOS launchd / Linux systemd --user）+ Tailscale HTTPS 穿透：
-> airhelm up -d --tunnel=tailscale
->
-> # 随时一键停止并移除常驻托管：
-> airhelm down
-> ```
+其他安装方式 — GHCR 多架构镜像（`linux/amd64`、`linux/arm64`）、[GitHub Releases](https://github.com/pandanrain/airhelm/releases) 的 `airhelm.rb` Homebrew Formula 或源码编译（需 Go 1.26+ 与 Node.js 22+）：
+
+```bash
+# 独立部署中继容器：
+docker run -d --name airhelm-server -p 6790:6790 -v airhelm-data:/data/airhelm-server \
+  ghcr.io/pandanrain/airhelm-server:latest
+
+# 从源码编译运行：
+make build && ./bin/airhelm up
+```
 
 ---
 
@@ -325,6 +330,8 @@ airhelm orch stop --id <childTaskId>
 
 ## 常见问题排查
 
+- **遇到问题先跑一次 `airhelm doctor`**
+  - `airhelm doctor` 会一次性体检本机所有引擎 CLI（`claude`、`codex`、`agy`、`deepseek`、`codebuddy` 及外部插件）、中继连通性、配对凭据和 `workspace_root` 目录权限；也可以在 Web/手机端点击设备名称旁的状态圆点直接触发远程体检。
 - **后台服务提示找不到 `claude` 或 `codex` CLI**
   - `launchd` 和 `systemd --user` 启动时不会加载 `~/.zshrc` 或 `~/.bashrc`。在安装好新的编码 CLI 后，重新执行一次 `airhelm up -d`，会自动把其所在目录写入服务环境变量 `PATH`。
 - **笔记本合盖休眠或断网时队列会丢吗？**

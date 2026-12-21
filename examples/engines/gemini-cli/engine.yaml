@@ -1,0 +1,22 @@
+id: gemini-cli
+name: Gemini CLI
+description: Google Gemini CLI coding agent running locally
+icon: "✨"
+command:
+  - python3
+  - ./run.py
+default_model: ""
+models:
+  - label: Default
+    value: ""
+    desc: Use Gemini CLI default model
+  - label: Gemini 2.5 Pro
+    value: gemini-2.5-pro
+    desc: High-reasoning coding model
+  - label: Gemini 2.5 Flash
+    value: gemini-2.5-flash
+    desc: Fast response model
+max_concurrency: 2
+probe_timeout_sec: 5
+supports_resume: false
+supports_read_only: true

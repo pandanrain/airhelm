@@ -4,6 +4,17 @@ All notable changes to **Airhelm** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.1] - 2026-12-21
+
+### Added
+- **Lightweight Bilingual i18n (`zh` / `en`)**: Added reactive `@agent/i18n` (`web/src/i18n/index.ts` + Vitest suite) that auto-follows browser language (`navigator.language`), persists user choice in `localStorage`, and exposes a Language toggle inside the `TasksView` settings popover, covering `TasksView`, `DeviceConfigModal`, and `CreateProjectModal`.
+- **External Engine & Source Plugin Examples**: Added ready-to-use external engine plugins under `examples/engines/` (`opencode`, `aider`, `gemini-cli`) matching the `engine.yaml` + NDJSON `run.py` protocol, plus a zero-dependency Linear Issues source plugin under `examples/plugins/linear-issues/`.
+
+### Changed
+- **Browser Local Timezone in Room Chat**: Generalized `RoomChatView.vue` timestamps from hardcoded `Asia/Shanghai` to the user's browser local timezone while keeping 24-hour `HH:mm` / `MM-DD HH:mm` formatting.
+- **README Onboarding & Capability Matrix**: Updated `README.md` and `README.zh-CN.md` to spotlight the 2-minute zero-server path (`airhelm up -d --tunnel=tailscale`), added an Engine Capability Matrix, linked the new engine/source examples, and highlighted `airhelm doctor` as the first troubleshooting step.
+- **Codebase Hygiene**: Removed unused legacy `SingleProjectSettingModal.vue` and added architectural doc comments on `worktree.EnsureWorktree` and `ExecutorManager.EnsureTaskWorktreeWithQuota` clarifying direct main-directory execution as the default mode.
+
 ## [1.4.0] - 2026-12-21
 
 ### Added

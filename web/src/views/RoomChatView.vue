@@ -610,24 +610,13 @@ function rowClass(msg: RoomMessage): string {
   return 'is-agent'
 }
 
-const CST_DATE_FMT = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: 'Asia/Shanghai',
+const LOCAL_DATE_FMT = new Intl.DateTimeFormat(undefined, {
   year: 'numeric',
   month: '2-digit',
   day: '2-digit',
 })
 
-const CST_TIME_FMT = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: 'Asia/Shanghai',
-  hour: '2-digit',
-  minute: '2-digit',
-  hourCycle: 'h23',
-})
-
-const CST_MD_TIME_FMT = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: 'Asia/Shanghai',
-  month: '2-digit',
-  day: '2-digit',
+const LOCAL_TIME_FMT = new Intl.DateTimeFormat(undefined, {
   hour: '2-digit',
   minute: '2-digit',
   hourCycle: 'h23',
@@ -637,10 +626,12 @@ function formatTime(iso: string): string {
   if (!iso) return ''
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return ''
-  if (CST_DATE_FMT.format(d) === CST_DATE_FMT.format(new Date())) {
-    return CST_TIME_FMT.format(d)
+  if (LOCAL_DATE_FMT.format(d) === LOCAL_DATE_FMT.format(new Date())) {
+    return LOCAL_TIME_FMT.format(d)
   }
-  return CST_MD_TIME_FMT.format(d).replace(/\//g, '-')
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  return `${mm}-${dd} ${LOCAL_TIME_FMT.format(d)}`
 }
 
 function scrollToBottom() {

@@ -11,11 +11,11 @@
         :class="{ 'is-browsing': browsingPath }"
         role="dialog"
         aria-modal="true"
-        aria-label="Create project"
+        :aria-label="t('project.title')"
         @click.stop
       >
         <header class="cp-header">
-          <h2 class="cp-title">Create project</h2>
+          <h2 class="cp-title">{{ t('project.title') }}</h2>
           <button
             type="button"
             class="cp-close-btn"
@@ -43,7 +43,7 @@
               v-model="projectName"
               type="text"
               class="cp-name-input"
-              placeholder="Project name"
+              :placeholder="t('project.namePlaceholder')"
               autocomplete="off"
               spellcheck="false"
               maxlength="64"
@@ -55,7 +55,7 @@
 
           <!-- Source folders section -->
           <div class="cp-section">
-            <div class="cp-section-label">Source folders</div>
+            <div class="cp-section-label">{{ t('project.sourceFolders') }}</div>
 
             <div
               class="cp-folder-card"
@@ -67,7 +67,7 @@
               <!-- State 1: Empty prompt (Codex style) -->
               <div v-if="!addedPath && !editingPath && !browsingPath" class="cp-folder-empty">
                 <div class="cp-folder-device-line">
-                  <span class="cp-folder-muted">Add a folder on</span>
+                  <span class="cp-folder-muted">{{ t('project.addFolderOn') }}</span>
                   <template v-if="selectableDevices.length > 1 && !lockDevice">
                     <select
                       v-model="targetDeviceId"
@@ -98,7 +98,7 @@
                     <path d="M9 13h6" />
                     <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
                   </svg>
-                  <span>Add</span>
+                  <span>{{ t('project.addBtn') }}</span>
                 </button>
               </div>
 
@@ -106,7 +106,7 @@
               <div v-else-if="browsingPath" class="cp-browser">
                 <div class="cp-browser-head">
                   <div class="cp-browser-title-row">
-                    <span class="cp-folder-muted">选择 <strong>{{ currentDeviceLabel }}</strong> 上的目录</span>
+                    <span class="cp-folder-muted">{{ t('project.browseOnDevice', { device: currentDeviceLabel }) }}</span>
                     <div class="cp-browser-head-actions">
                       <button
                         v-if="browseWorkspaceRoot"
@@ -116,7 +116,7 @@
                         :disabled="browseLoading"
                         @click="loadBrowseDir(browseWorkspaceRoot)"
                       >
-                        工作区
+                        {{ t('browser.workspace') }}
                       </button>
                       <button
                         v-if="browseHome && browseHome !== browseWorkspaceRoot"
@@ -126,7 +126,7 @@
                         :disabled="browseLoading"
                         @click="loadBrowseDir(browseHome)"
                       >
-                        主目录
+                        {{ t('browser.home') }}
                       </button>
                       <button
                         type="button"
@@ -134,7 +134,7 @@
                         :disabled="browseLoading"
                         @click="switchToManualInput"
                       >
-                        手动输入
+                        {{ t('project.manualPath') }}
                       </button>
                     </div>
                   </div>
@@ -144,14 +144,14 @@
                     <button
                       type="button"
                       class="cp-browser-up-btn"
-                      aria-label="上一级目录"
+                      :aria-label="t('browser.upAria')"
                       :disabled="browseLoading || !browseParent"
                       @click="browseParent && loadBrowseDir(browseParent)"
                     >
                       <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <path d="m15 18-6-6 6-6" />
                       </svg>
-                      <span>上级</span>
+                      <span>{{ t('browser.up') }}</span>
                     </button>
 
                     <div class="cp-breadcrumbs" :title="browseCurrentPath">
@@ -174,10 +174,10 @@
                 <!-- Directory entries list -->
                 <div class="cp-browser-list" role="listbox" aria-label="Folders">
                   <div v-if="browseLoading" class="cp-browser-state">
-                    正在读取目录...
+                    {{ t('browser.loading') }}
                   </div>
                   <div v-else-if="browseEntries.length === 0" class="cp-browser-state">
-                    当前目录下没有子文件夹
+                    {{ t('browser.empty') }}
                   </div>
                   <div
                     v-else
@@ -199,7 +199,7 @@
                       class="cp-browser-pick-btn"
                       @click.stop="selectBrowsedPath(entry.path)"
                     >
-                      选择
+                      {{ t('browser.select') }}
                     </button>
                   </div>
                 </div>
@@ -211,7 +211,7 @@
                     :disabled="submitting"
                     @click="cancelBrowsing"
                   >
-                    取消
+                    {{ t('project.cancel') }}
                   </button>
                   <button
                     type="button"
@@ -219,7 +219,7 @@
                     :disabled="browseLoading || !browseCurrentPath"
                     @click="selectBrowsedPath(browseCurrentPath)"
                   >
-                    选择当前目录
+                    {{ t('browser.selectCurrent') }}
                   </button>
                 </div>
               </div>
@@ -227,14 +227,14 @@
               <!-- State 3: Inline manual path editor -->
               <div v-else-if="editingPath" class="cp-folder-editor">
                 <div class="cp-folder-editor-head">
-                  <span class="cp-folder-muted">Folder path on <strong>{{ currentDeviceLabel }}</strong></span>
+                  <span class="cp-folder-muted">{{ t('project.folderOn', { device: currentDeviceLabel }) }}</span>
                   <button
                     type="button"
                     class="cp-browser-chip"
                     :disabled="submitting"
                     @click="openFolderBrowser(pathDraft.trim() || addedPath || undefined)"
                   >
-                    浏览目录
+                    {{ t('project.browseDir') }}
                   </button>
                 </div>
                 <p v-if="browseNotice" class="cp-browse-notice">{{ browseNotice }}</p>
@@ -244,7 +244,7 @@
                     v-model="pathDraft"
                     type="text"
                     class="cp-path-input"
-                    placeholder="e.g. ~/workspace/my-app 或 /Users/you/projects/my-app"
+                    placeholder="e.g. ~/workspace/my-app"
                     autocomplete="off"
                     spellcheck="false"
                     maxlength="512"
@@ -257,7 +257,7 @@
                     :disabled="submitting || !pathDraft.trim()"
                     @click="confirmPathDraft"
                   >
-                    确认
+                    {{ t('project.confirm') }}
                   </button>
                   <button
                     type="button"
@@ -265,11 +265,11 @@
                     :disabled="submitting"
                     @click="cancelPathDraft"
                   >
-                    取消
+                    {{ t('project.cancel') }}
                   </button>
                 </div>
                 <p class="cp-folder-hint">
-                  已有本地目录将直接绑定；不存在的目录会自动创建并初始化 Git（main 分支）。
+                  {{ t('project.pathHint') }}
                 </p>
               </div>
 
@@ -290,7 +290,7 @@
                       :disabled="submitting"
                       @click="openFolderBrowser(addedPath)"
                     >
-                      更改
+                      {{ t('project.change') }}
                     </button>
                     <button
                       type="button"
@@ -307,7 +307,7 @@
             </div>
 
             <p v-if="!addedPath && !editingPath && !browsingPath" class="cp-default-hint">
-              不添加路径时，将在 {{ currentDeviceLabel }} 的默认工作区 (workspace_root) 下新建并初始化项目。
+              {{ t('project.defaultHint', { device: currentDeviceLabel }) }}
             </p>
           </div>
 
@@ -320,14 +320,14 @@
               :disabled="submitting"
               @click="close"
             >
-              Cancel
+              {{ t('project.cancel') }}
             </button>
             <button
               type="submit"
               class="cp-btn-submit"
               :disabled="submitting || !projectName.trim()"
             >
-              {{ submitting ? 'Creating...' : 'Create project' }}
+              {{ submitting ? t('project.creating') : t('project.create') }}
             </button>
           </footer>
         </form>
@@ -345,6 +345,7 @@ import {
   type PairedDeviceInfo,
 } from '@agent/api/agent'
 import { deviceDisplayName } from '@agent/stores/agentAuth'
+import { t } from '@agent/i18n'
 
 const props = withDefaults(defineProps<{
   modelValue: boolean
@@ -396,12 +397,12 @@ const currentDevice = computed(() => {
 
 function formatDeviceLabel(dev: PairedDeviceInfo): string {
   const label = deviceDisplayName(dev)
-  return dev.online ? label : `${label} (离线)`
+  return dev.online ? label : `${label} (${t('common.offline')})`
 }
 
 const currentDeviceLabel = computed(() => {
   if (currentDevice.value) return deviceDisplayName(currentDevice.value)
-  return 'this computer'
+  return t('common.currentDevice')
 })
 
 const effectiveDeviceId = computed(() => {
@@ -503,11 +504,11 @@ async function loadBrowseDir(path?: string) {
     browseEntries.value = Array.isArray(res.entries) ? res.entries : []
   } catch (err: any) {
     if (seq !== browseReqSeq) return
-    const msg = err?.message || '无法读取设备目录'
+    const msg = err?.message || t('project.browseFailed')
     browsingPath.value = false
     editingPath.value = true
     pathDraft.value = path || addedPath.value || ''
-    browseNotice.value = `${msg}，已切换为手动输入路径。`
+    browseNotice.value = t('project.browseSwitchedManual', { msg })
     nextTick(() => {
       pathInputRef.value?.focus()
     })
@@ -574,7 +575,7 @@ async function handleSubmit() {
   const name = projectName.value.trim()
   if (!name || submitting.value) return
   if (!/^[a-zA-Z0-9_.\-]+$/.test(name) || name === '.' || name === '..' || name.includes('..')) {
-    errorMsg.value = '项目名称仅支持字母、数字、下划线、点与中划线'
+    errorMsg.value = t('project.invalidName')
     return
   }
 
@@ -586,7 +587,7 @@ async function handleSubmit() {
         : addedPath.value
   ).trim()
   if (resolvedPath.length > 512 || /[\r\n\t\0]/.test(resolvedPath)) {
-    errorMsg.value = '项目路径格式不合法'
+    errorMsg.value = t('project.invalidPath')
     return
   }
 
@@ -603,7 +604,7 @@ async function handleSubmit() {
     })
     emit('update:modelValue', false)
   } catch (err: any) {
-    errorMsg.value = err?.message || '创建项目失败'
+    errorMsg.value = err?.message || t('project.createFailed')
   } finally {
     submitting.value = false
   }

@@ -250,7 +250,13 @@ func (m *ExecutorManager) CancelAllQueuedTasks() []string {
 	return queued
 }
 
-// EnsureTaskWorktreeWithQuota 确保任务工作区就绪，包含磁盘配额 (max: 9) 核验、安全 LRU 淘汰与断点幂等重建
+// EnsureTaskWorktreeWithQuota prepares an isolated Git worktree for optional worktree-mode tasks,
+// enforcing the active worktree disk quota (default max: 9), safe LRU eviction of clean/baseline
+// worktrees, and idempotent reconstruction across restarts.
+//
+// Standard interactive tasks execute directly in the repository's main working directory by default
+// (serialized per repository for write tasks); this method remains for isolated worktree tasks and
+// quota/eviction management.
 func (m *ExecutorManager) EnsureTaskWorktreeWithQuota(task *model.Task, cfg *config.AgentConfig) (string, string, error) {
 	if cfg == nil {
 		cfg = config.DefaultConfig()

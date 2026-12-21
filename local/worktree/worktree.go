@@ -234,7 +234,13 @@ func DetectRepoMainBranch(repoPath string) string {
 	return ResolveRepoBaseBranch("", repoPath, "")
 }
 
-// EnsureWorktree 创建并初始化隔离的 Git Worktree 工作区，返回基线 Commit SHA
+// EnsureWorktree creates and initializes an isolated Git worktree for optional isolated-mode tasks
+// and returns its baseline commit SHA.
+//
+// Note on default execution mode: Airhelm runs normal coding tasks directly in the repository's
+// main working directory (with per-repository write serialization via executor slots) so agents
+// work on the user's current branch without unnecessary branch/worktree overhead. This helper is
+// retained for explicitly isolated worktree workflows and test coverage.
 func EnsureWorktree(repoPath, branchName, worktreeDir, baseBranch string) (string, error) {
 	if _, err := os.Stat(repoPath); os.IsNotExist(err) {
 		return "", fmt.Errorf("本地仓库路径不存在: %s", repoPath)

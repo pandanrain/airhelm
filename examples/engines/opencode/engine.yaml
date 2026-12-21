@@ -1,0 +1,16 @@
+id: opencode
+name: OpenCode
+description: Open-source terminal coding agent powered by OpenCode CLI
+icon: "⚡"
+command:
+  - python3
+  - ./run.py
+default_model: ""
+models:
+  - label: Default
+    value: ""
+    desc: Use OpenCode configured default model
+max_concurrency: 2
+probe_timeout_sec: 5
+supports_resume: true
+supports_read_only: true

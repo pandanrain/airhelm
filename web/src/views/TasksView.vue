@@ -7,8 +7,8 @@
           v-if="agentAuth.authenticated"
           type="button"
           class="btn-nav-action btn-nav-rooms"
-          title="Agent 群聊"
-          aria-label="Agent 群聊"
+          :title="t('nav.rooms')"
+          :aria-label="t('nav.rooms')"
           @click="router.push('/rooms')"
         >
           <svg class="nav-rooms-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -62,8 +62,8 @@
               type="button"
               class="btn-nav-action btn-nav-settings"
               :class="{ 'is-open': showSettingsMenu }"
-              title="设置"
-              aria-label="设置"
+              :title="t('nav.settings')"
+              :aria-label="t('nav.settings')"
               aria-haspopup="menu"
               :aria-expanded="showSettingsMenu"
               @click.stop="toggleSettingsMenu"
@@ -90,9 +90,26 @@
                     <svg v-else viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <path d="M20.9 13.1A9 9 0 0 1 10.9 3a9 9 0 1 0 10 10.1Z" />
                     </svg>
-                    <span>外观主题</span>
+                    <span>{{ t('settings.theme') }}</span>
                   </span>
-                  <span class="nav-settings-item-meta">{{ agentTheme === 'dark' ? '深色' : '浅色' }}</span>
+                  <span class="nav-settings-item-meta">{{ agentTheme === 'dark' ? t('settings.themeDark') : t('settings.themeLight') }}</span>
+                </button>
+
+                <button
+                  type="button"
+                  class="nav-settings-item"
+                  role="menuitem"
+                  @click="handleToggleLocaleFromMenu"
+                >
+                  <span class="nav-settings-item-left">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="12" cy="12" r="10" />
+                      <line x1="2" y1="12" x2="22" y2="12" />
+                      <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+                    </svg>
+                    <span>{{ t('settings.language') }}</span>
+                  </span>
+                  <span class="nav-settings-item-meta">{{ t('settings.langValue') }}</span>
                 </button>
 
                 <button
@@ -114,9 +131,9 @@
                       <line x1="9" y1="8" x2="15" y2="8" />
                       <line x1="17" y1="16" x2="23" y2="16" />
                     </svg>
-                    <span>设备配置</span>
+                    <span>{{ t('settings.deviceConfig') }}</span>
                   </span>
-                  <span class="nav-settings-item-meta">目录与配额</span>
+                  <span class="nav-settings-item-meta">{{ t('settings.deviceConfigMeta') }}</span>
                 </button>
               </div>
             </transition>
@@ -211,7 +228,7 @@
         <!-- A. Pinned 置顶区域 (仅在存在置顶会话时展示，无置顶时彻底隐藏不占位) -->
         <div v-if="pinnedTasks.length > 0" class="codex-section pinned-section">
           <div class="section-accordion-header" @click="isPinnedExpanded = !isPinnedExpanded">
-            <span class="section-title">Pinned</span>
+            <span class="section-title">{{ t('section.pinned') }}</span>
             <svg
               class="chevron-arrow-svg"
               :class="{ 'is-expanded': isPinnedExpanded }"
@@ -248,13 +265,13 @@
         <!-- B. Projects 区域 (对齐截图：Projects 标题 + 文件夹列表 + 右侧 ✎ 图标) -->
         <div class="codex-section projects-section">
           <div class="section-static-header projects-section-header">
-            <span class="section-title">Projects</span>
+            <span class="section-title">{{ t('section.projects') }}</span>
             <button
               v-if="agentAuth.authenticated && agentAuth.isDeviceOwner(selectedDeviceId)"
               type="button"
               class="btn-section-add-project"
-              title="创建或添加本地项目"
-              aria-label="Create project"
+              :title="t('section.createProject')"
+              :aria-label="t('section.createProject')"
               @click="openAddProjectModal"
             >
               <svg class="add-project-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -349,11 +366,11 @@
                     class="btn-load-more-project-sessions"
                     @click.stop="loadMoreProjectSessions(proj.repoName)"
                   >
-                    More ({{ remainingProjectSessions(proj) }})
+                    {{ t('section.more', { count: remainingProjectSessions(proj) }) }}
                   </button>
                 </template>
                 <div v-else class="project-empty-placeholder" @click="startChatOnProject(proj.repoName)">
-                  <span>No sessions yet — tap ✎ to start</span>
+                  <span>{{ t('section.noSessions') }}</span>
                 </div>
               </div>
             </div>
@@ -369,7 +386,7 @@
                 class="btn-toggle-more-projects"
                 @click="toggleEmptyProjectsExpand"
               >
-                <span>{{ emptyProjectsExpanded ? 'Collapse' : `More (${emptyProjectGroups.length})` }}</span>
+                <span>{{ emptyProjectsExpanded ? t('section.collapse') : t('section.more', { count: emptyProjectGroups.length }) }}</span>
                 <span class="more-arrow">{{ emptyProjectsExpanded ? '▴' : '▾' }}</span>
               </button>
 
@@ -408,7 +425,7 @@
 
                   <div v-if="isProjectExpanded(proj.repoName)" class="project-sessions-list">
                     <div class="project-empty-placeholder" @click="startChatOnProject(proj.repoName)">
-                      <span>No sessions yet — tap ✎ to start</span>
+                      <span>{{ t('section.noSessions') }}</span>
                     </div>
                   </div>
                 </div>
@@ -421,7 +438,7 @@
         <div v-if="viewMode === 'active'" class="codex-section recents-section">
           <div class="section-accordion-header recents-header" @click="isRecentsExpanded = !isRecentsExpanded">
             <div class="recents-header-left">
-              <span class="section-title">Recents</span>
+              <span class="section-title">{{ t('section.recents') }}</span>
               <svg
                 class="chevron-arrow-svg"
                 :class="{ 'is-expanded': isRecentsExpanded }"
@@ -504,7 +521,7 @@
       v-model="claimInput"
       :task-id="pendingTaskId"
       :repo-name="selectedRepo"
-      :placeholder="selectedRepo ? `Work on ${selectedRepo}...` : `Ask ${currentPlatformName}...`"
+      :placeholder="selectedRepo ? t('composer.workOn', { repo: selectedRepo }) : t('composer.ask', { platform: currentPlatformName })"
       :is-task-running="false"
       :action-submitting="submitting"
       :engine-label="currentEngineLabel"
@@ -522,17 +539,17 @@
             tabindex="0"
             class="compose-repo-badge"
             :class="{ 'has-selected': !!selectedRepo }"
-            title="Select repository"
+            :title="t('composer.selectRepo')"
             @click="showRepoPickerSheet = true"
             @keydown.enter.prevent="showRepoPickerSheet = true"
           >
             <span class="repo-badge-icon">📁</span>
-            <span class="repo-badge-name">{{ selectedRepo || 'Select repository' }}</span>
+            <span class="repo-badge-name">{{ selectedRepo || t('composer.selectRepo') }}</span>
             <button
               v-if="selectedRepo"
               type="button"
               class="btn-clear-repo-inline"
-              title="Clear repository"
+              :title="t('composer.clearRepo')"
               @click.stop="chooseRepo('')"
             >✕</button>
             <span v-else class="repo-badge-arrow">▾</span>
@@ -551,7 +568,7 @@
                 class="compose-env-toggle"
                 aria-haspopup="menu"
                 :aria-expanded="showEnvMenu"
-                :aria-label="selectedEnv ? `Environment scope (${selectedEnvLabel})` : 'Set environment scope'"
+                :aria-label="selectedEnv ? t('env.ariaCurrent', { label: selectedEnvLabel }) : t('env.ariaSet')"
                 @click.stop="toggleEnvMenu"
               >
                 <span v-if="selectedEnv" class="env-dot" aria-hidden="true"></span>
@@ -561,7 +578,7 @@
                 v-if="selectedEnv"
                 type="button"
                 class="compose-env-clear"
-                aria-label="Clear environment"
+                :aria-label="t('env.clear')"
                 @click.stop="selectEnvOption('')"
               ><span aria-hidden="true">×</span></button>
             </div>
@@ -841,6 +858,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useAgentTasksPage } from '@agent/composables/useAgentTasksPage'
 import { toast } from '@agent/utils/toast'
 import { agentTheme, toggleAgentTheme } from '@agent/theme'
+import { toggleLocale, t } from '@agent/i18n'
 
 defineOptions({ name: 'TasksView' })
 
@@ -922,16 +940,16 @@ const settingsMenuRef = ref<HTMLElement | null>(null)
 const showEnvMenu = ref(false)
 const envMenuRef = ref<HTMLElement | null>(null)
 
-const envScopeOptions: Array<{ value: '' | 'test' | 'prod'; label: string; desc: string; dotClass: string }> = [
-  { value: '', label: 'Default', desc: '不指定环境', dotClass: 'is-default' },
-  { value: 'test', label: 'Non-Prod', desc: '限制生产读取', dotClass: 'is-test' },
-  { value: 'prod', label: 'Prod Read', desc: '允许只读生产数据', dotClass: 'is-prod' }
-]
+const envScopeOptions = computed<Array<{ value: '' | 'test' | 'prod'; label: string; desc: string; dotClass: string }>>(() => [
+  { value: '', label: t('env.defaultLabel'), desc: t('env.defaultDesc'), dotClass: 'is-default' },
+  { value: 'test', label: t('env.nonProdLabel'), desc: t('env.nonProdDesc'), dotClass: 'is-test' },
+  { value: 'prod', label: t('env.prodReadLabel'), desc: t('env.prodReadDesc'), dotClass: 'is-prod' }
+])
 
 const selectedEnvLabel = computed(() => {
-  if (selectedEnv.value === 'test') return 'Non-Prod'
-  if (selectedEnv.value === 'prod') return 'Prod Read'
-  return 'Env'
+  if (selectedEnv.value === 'test') return t('env.nonProdLabel')
+  if (selectedEnv.value === 'prod') return t('env.prodReadLabel')
+  return t('env.unset')
 })
 
 function toggleSettingsMenu() {
@@ -951,6 +969,11 @@ function selectEnvOption(env: '' | 'test' | 'prod') {
 
 function handleToggleThemeFromMenu() {
   toggleAgentTheme()
+  showSettingsMenu.value = false
+}
+
+function handleToggleLocaleFromMenu() {
+  toggleLocale()
   showSettingsMenu.value = false
 }
 

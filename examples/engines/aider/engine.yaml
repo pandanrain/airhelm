@@ -1,0 +1,22 @@
+id: aider
+name: Aider
+description: AI pair programming in your terminal via Aider CLI
+icon: "🛠️"
+command:
+  - python3
+  - ./run.py
+default_model: ""
+models:
+  - label: Default
+    value: ""
+    desc: Use Aider configured default model
+  - label: Claude Sonnet
+    value: sonnet
+    desc: Anthropic Claude Sonnet via Aider
+  - label: DeepSeek
+    value: deepseek
+    desc: DeepSeek Coder via Aider
+max_concurrency: 1
+probe_timeout_sec: 5
+supports_resume: false
+supports_read_only: true
