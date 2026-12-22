@@ -448,6 +448,7 @@ func TestStreamTranscriptDeepSeek(t *testing.T) {
 }
 
 func TestBuildCodexExecArgsIncludesModelAndEffortOnResume(t *testing.T) {
+	t.Setenv("CODEX_HOME", t.TempDir())
 	resumeArgs := buildCodexExecArgs(&model.Task{
 		NativeSessionID: "01a21877-a218-7be0-99f8-eaeac0057a99",
 		ReasoningEffort: "high",

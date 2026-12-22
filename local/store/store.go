@@ -293,6 +293,7 @@ func (s *LocalStore) flushDirtyStreamingTasksLocked() error {
 			delete(s.streamingDirty, id)
 			continue
 		}
+		compactTaskForStorage(t, now)
 		if err := s.upsertSQLiteTaskLocked(db, t); err != nil {
 			return err
 		}
@@ -332,6 +333,42 @@ func cloneTask(t *model.Task) *model.Task {
 	if len(t.LogSummary) > 0 {
 		cp.LogSummary = make([]string, len(t.LogSummary))
 		copy(cp.LogSummary, t.LogSummary)
+	}
+	return &cp
+}
+
+// cloneTaskLite 轻量克隆任务元数据，跳过 ChatHistory/DiffSummary/LogSummary 深拷贝，用于心跳中非活跃历史任务
+func cloneTaskLite(t *model.Task) *model.Task {
+	if t == nil {
+		return nil
+	}
+	cp := *t
+	if cp.LastMessageAt.IsZero() && len(t.ChatHistory) > 0 {
+		last := t.ChatHistory[len(t.ChatHistory)-1]
+		if !last.CreatedAt.IsZero() {
+			cp.LastMessageAt = last.CreatedAt
+		} else {
+			cp.LastMessageAt = t.UpdatedAt
+		}
+		if cp.LastMessageRole == "" {
+			cp.LastMessageRole = last.Role
+		}
+	}
+	cp.DetailOmitted = true
+	cp.ChatHistory = nil
+	cp.DiffSummary = ""
+	cp.LogSummary = nil
+	if len(t.Attachments) > 0 {
+		cp.Attachments = make([]model.TaskAttachment, len(t.Attachments))
+		copy(cp.Attachments, t.Attachments)
+	}
+	if t.LastAction != nil {
+		lastAction := *t.LastAction
+		cp.LastAction = &lastAction
+	}
+	if len(t.QueuedPrompts) > 0 {
+		cp.QueuedPrompts = make([]model.QueuedPromptItem, len(t.QueuedPrompts))
+		copy(cp.QueuedPrompts, t.QueuedPrompts)
 	}
 	return &cp
 }
@@ -413,7 +450,6 @@ func (s *LocalStore) UpdateTaskStreaming(id string, fn func(t *model.Task)) erro
 	now := time.Now()
 	fn(t)
 	t.UpdatedAt = now
-	compactTaskForStorage(t, now)
 
 	interval := s.streamingFlushInterval
 	if interval <= 0 {
@@ -426,6 +462,7 @@ func (s *LocalStore) UpdateTaskStreaming(id string, fn func(t *model.Task)) erro
 		s.streamingLastFlushAt = make(map[string]time.Time)
 	}
 	if last, ok := s.streamingLastFlushAt[id]; !ok || now.Sub(last) >= interval {
+		compactTaskForStorage(t, now)
 		if err := s.upsertTaskLocked(t); err != nil {
 			s.streamingDirty[id] = true
 			return err
@@ -513,6 +550,37 @@ func (s *LocalStore) ListTasks() ([]*model.Task, error) {
 			continue
 		}
 		list = append(list, cloneTask(t))
+	}
+
+	sort.Slice(list, func(i, j int) bool {
+		return list[i].CreatedAt.After(list[j].CreatedAt)
+	})
+	return list, nil
+}
+
+// ListTasksForHeartbeat 按需克隆任务列表：仅对满足 includeDetail 的任务执行完整深拷贝，
+// 其余历史/空闲任务仅返回轻量元数据，避免高频心跳反复深拷贝大段 ChatHistory。
+func (s *LocalStore) ListTasksForHeartbeat(includeDetail func(*model.Task) bool) ([]*model.Task, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	cutoff7d := time.Now().Add(-7 * 24 * time.Hour)
+	list := make([]*model.Task, 0, len(s.tasks))
+	for _, t := range s.tasks {
+		if t == nil {
+			continue
+		}
+		if s.isTaskDeletedLocked(t.ID) {
+			continue
+		}
+		if !t.UpdatedAt.IsZero() && t.UpdatedAt.Before(cutoff7d) {
+			continue
+		}
+		if includeDetail == nil || includeDetail(t) {
+			list = append(list, cloneTask(t))
+		} else {
+			list = append(list, cloneTaskLite(t))
+		}
 	}
 
 	sort.Slice(list, func(i, j int) bool {

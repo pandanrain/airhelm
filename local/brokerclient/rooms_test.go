@@ -109,3 +109,21 @@ func TestSyncRoomTaskStatusesDeduplicates(t *testing.T) {
 		t.Fatalf("expected exactly 2 deduplicated callbacks, got %d", calls.Load())
 	}
 }
+
+func TestNormalizeRoomApprovalMode(t *testing.T) {
+	cases := map[string]string{
+		"":          "read-only",
+		"read-only": "read-only",
+		"READ-ONLY": "read-only",
+		"ask":       "ask",
+		" ASK ":     "ask",
+		"auto":      "auto",
+		"Auto":      "auto",
+		"unknown":   "read-only",
+	}
+	for in, want := range cases {
+		if got := normalizeRoomApprovalMode(in); got != want {
+			t.Fatalf("normalizeRoomApprovalMode(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

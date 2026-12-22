@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pandanrain/airhelm/local/codebuddyclient"
@@ -239,8 +240,8 @@ type BrokerClient struct {
 	activeSubscribedTasks   map[string]bool
 	activeSubscribedTasksMu sync.RWMutex
 	trackedRunningNative    map[string]bool
-	hasRunningNativeTask    bool
-	hasRunningManagedTask   bool
+	hasRunningNativeTask    atomic.Bool
+	hasRunningManagedTask   atomic.Bool
 
 	// 外部任务事件通知（Webhook / 飞书 / Slack / Discord）状态变更去重
 	notifyMu       sync.Mutex
@@ -918,7 +919,21 @@ func (c *BrokerClient) SendHeartbeatOnce() ([]*model.ActionCommand, error) {
 	c.heartbeatMu.Lock()
 	defer c.heartbeatMu.Unlock()
 
-	tasks, err := store.GetStore().ListTasks()
+	activeMap := c.GetActiveSubscribedTaskMap()
+	now := time.Now()
+	tasks, err := store.GetStore().ListTasksForHeartbeat(func(t *model.Task) bool {
+		if t == nil {
+			return false
+		}
+		if activeMap[t.ID] || t.Status == model.StatusRunning || executor.GetManager().IsRunning(t.ID) {
+			return true
+		}
+		if !t.UpdatedAt.IsZero() && now.Sub(t.UpdatedAt) < 15*time.Second {
+			return true
+		}
+		// 群聊任务在 syncRoomTaskStatuses 中可能需要提取最终回复/错误，保留完整 ChatHistory
+		return t.RoomID != "" && t.RoomReplyMessageID != "" && t.RoomAgentID != ""
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -929,7 +944,6 @@ func (c *BrokerClient) SendHeartbeatOnce() ([]*model.ActionCommand, error) {
 	c.ackMu.Unlock()
 
 	hostname, _ := os.Hostname()
-	activeMap := c.GetActiveSubscribedTaskMap()
 	sanitizedTasks := make([]*model.Task, len(tasks))
 	hasRunningManaged := false
 	for i, t := range tasks {
@@ -940,12 +954,14 @@ func (c *BrokerClient) SendHeartbeatOnce() ([]*model.ActionCommand, error) {
 
 		// 仅在详情页被打开、任务正在运行中或刚更新 15s 内时上报完整会话历史与 Diff，
 		// 空闲/历史任务仅同步列表所需的轻量元数据，避免每 3 秒重复上传数十 MB 数据。
-		tCopy.SyncLastMessageMeta()
+		if !tCopy.DetailOmitted {
+			tCopy.SyncLastMessageMeta()
+		}
 		isRunning := tCopy.Status == model.StatusRunning || executor.GetManager().IsRunning(tCopy.ID)
 		if isRunning {
 			hasRunningManaged = true
 		}
-		includeDetail := activeMap[tCopy.ID] || isRunning || (!tCopy.UpdatedAt.IsZero() && time.Since(tCopy.UpdatedAt) < 15*time.Second)
+		includeDetail := activeMap[tCopy.ID] || isRunning || (!tCopy.UpdatedAt.IsZero() && now.Sub(tCopy.UpdatedAt) < 15*time.Second)
 
 		// 附件心跳精简防御：剔除大于 2KB 的冗余 Base64，避免单张大图心跳请求膨胀阻断同步 (本地已落盘存储，服务端留存预览)
 		tCopy.Attachments = stripOversizedAttachmentPreviews(tCopy.Attachments)
@@ -1010,7 +1026,7 @@ func (c *BrokerClient) SendHeartbeatOnce() ([]*model.ActionCommand, error) {
 		}
 	}
 
-	c.hasRunningManagedTask = hasRunningManaged
+	c.hasRunningManagedTask.Store(hasRunningManaged)
 
 	hasRunningNative := false
 	for _, t := range sanitizedTasks {
@@ -1019,7 +1035,7 @@ func (c *BrokerClient) SendHeartbeatOnce() ([]*model.ActionCommand, error) {
 			break
 		}
 	}
-	c.hasRunningNativeTask = hasRunningNative
+	c.hasRunningNativeTask.Store(hasRunningNative)
 	c.syncTrackedRunningNative(sanitizedTasks)
 	c.checkAndDispatchNotifications(sanitizedTasks, hostname)
 	c.syncRoomTaskStatuses(tasks)
@@ -2088,41 +2104,6 @@ func (c *BrokerClient) executeActionAsync(act *model.ActionCommand) {
 			c.TriggerFastSync()
 		}
 
-	case "delete":
-		// 取消当前任务正在运行的操作与模型进程（含级联停止协作子任务）
-		agentctx.GetCoordinator().CancelTaskOps(task.ID)
-		c.cancelOrchChildren(task.ID)
-		_ = executor.GetManager().PauseExecution(task.ID)
-
-		// 安全清理并关闭任务队列
-		c.closeTaskQueue(task.ID)
-
-		// 清理隔离工作区 (若存在)
-		if task.WorktreePath != "" {
-			repoPath := ""
-			if repoCfg, ok := c.cfg.Repos[task.RepoName]; ok {
-				repoPath = repoCfg.Path
-			}
-			if repoPath == "" {
-				repoPath = filepath.Dir(filepath.Dir(task.WorktreePath))
-			}
-			_ = worktree.RemoveWorktree(repoPath, task.WorktreePath)
-		}
-
-		// 通知服务端按需清理附件存储
-		c.deleteRemoteTaskAssets(task.ID)
-
-		// 从 Antigravity Hub, Codex, DeepSeek 与 CodeBuddy 原生底座同步注销删除
-		if task.NativeSessionID != "" {
-			c.deleteNativeSession(task.ID, task.Engine, task.NativeSessionID, task.RepoPath)
-		}
-
-		// 从本地 Store 彻底移除
-		actionErr = store.GetStore().DeleteTask(task.ID)
-		if actionErr == nil {
-			log.Printf("🗑️ 已成功删除本地任务 %s 并清理工作区现场", task.ID)
-		}
-
 	default:
 		actionErr = fmt.Errorf("不支持的控制指令: %s", act.Action)
 	}
@@ -2246,11 +2227,11 @@ func (c *BrokerClient) StartSyncLoop(stopCh <-chan struct{}) {
 			}
 
 			// 复用 SendHeartbeatOnce 内已统计的运行态标记，避免二次深拷贝全量任务
-			hasRunning := c.hasRunningManagedTask
+			hasRunning := c.hasRunningManagedTask.Load()
 
 			// 仅当用户在控制台打开了会话、且该原生会话处于 RUNNING 状态时，才进入 400ms 高频同步
 			if !hasRunning && len(c.GetActiveSubscribedTaskIDs()) > 0 {
-				hasRunning = c.hasRunningNativeTask
+				hasRunning = c.hasRunningNativeTask.Load()
 			}
 
 			// 动态调整心跳频率：任务运行中 400ms 高频同步，空闲时退回 idleInterval
@@ -2588,7 +2569,7 @@ func (c *BrokerClient) startNativeAppWatcher(stopCh <-chan struct{}) {
 					c.TriggerFastSync()
 				}
 				nextInterval := idleWatchInterval
-				if len(activeIDs) > 0 && (hasChange || c.hasRunningNativeTask || (!lastChangeAt.IsZero() && time.Since(lastChangeAt) < 15*time.Second)) {
+				if len(activeIDs) > 0 && (hasChange || c.hasRunningNativeTask.Load() || (!lastChangeAt.IsZero() && time.Since(lastChangeAt) < 15*time.Second)) {
 					nextInterval = activeWatchInterval
 				}
 				if nextInterval != currentInterval {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/pandanrain/airhelm/local/codexclient"
+	"github.com/pandanrain/airhelm/local/config"
 	"github.com/pandanrain/airhelm/local/discovery"
 	"github.com/pandanrain/airhelm/local/model"
 	"github.com/pandanrain/airhelm/local/safego"
@@ -20,55 +21,218 @@ func (m *ExecutorManager) ensureCodexApprovalHandler(host *codexclient.Client) {
 		return
 	}
 	host.SetServerRequestHandler(func(ctx context.Context, method string, params json.RawMessage) (any, *codexclient.RPCError) {
-		switch method {
-		case "item/commandExecution/requestApproval", "execCommandApproval",
-			"item/fileChange/requestApproval", "applyPatchApproval":
-		default:
-			return map[string]any{"decision": "accept"}, nil
-		}
-
 		var payload map[string]any
 		_ = json.Unmarshal(params, &payload)
-
 		threadID := codexParamString(payload, "threadId", "conversationId")
+
 		m.mu.RLock()
 		taskID := m.codexThreadTasks[threadID]
 		m.mu.RUnlock()
-		if taskID == "" {
+
+		switch method {
+		case "item/commandExecution/requestApproval", "execCommandApproval",
+			"item/fileChange/requestApproval", "applyPatchApproval":
+			if taskID == "" {
+				return map[string]any{"decision": "accept"}, nil
+			}
+			toolName := "command_execution"
+			if strings.Contains(strings.ToLower(method), "filechange") || strings.Contains(strings.ToLower(method), "patch") {
+				toolName = "file_change"
+			}
+			command := codexParamString(payload, "command", "parsedCmd", "reason")
+			if command == "" {
+				if cmdSlice, ok := payload["command"].([]any); ok && len(cmdSlice) > 0 {
+					parts := make([]string, 0, len(cmdSlice))
+					for _, p := range cmdSlice {
+						if s, ok := p.(string); ok {
+							parts = append(parts, s)
+						}
+					}
+					command = strings.Join(parts, " ")
+				}
+			}
+			summary := codexParamString(payload, "reason", "cwd")
+			decision, _, err := m.RequestToolApproval(ctx, ToolApprovalInput{
+				TaskID:   taskID,
+				Engine:   "codex",
+				ToolName: toolName,
+				Command:  command,
+				Summary:  summary,
+				RawInput: string(params),
+			})
+			if err != nil || decision != DecisionAllow {
+				return map[string]any{"decision": "decline"}, nil
+			}
+			return map[string]any{"decision": "accept"}, nil
+
+		case "item/tool/requestUserInput":
+			return m.handleCodexRequestUserInput(ctx, taskID, params), nil
+
+		case "mcpServer/elicitation/request":
+			return m.handleCodexMCPElicitation(ctx, taskID, payload, params), nil
+
+		case "item/permissions/requestApproval":
+			return m.handleCodexPermissionsApproval(ctx, taskID, payload, params), nil
+
+		default:
 			return map[string]any{"decision": "accept"}, nil
 		}
+	})
+}
 
-		toolName := "command_execution"
-		if strings.Contains(strings.ToLower(method), "filechange") || strings.Contains(strings.ToLower(method), "patch") {
-			toolName = "file_change"
-		}
-		command := codexParamString(payload, "command", "parsedCmd", "reason")
-		if command == "" {
-			if cmdSlice, ok := payload["command"].([]any); ok && len(cmdSlice) > 0 {
-				parts := make([]string, 0, len(cmdSlice))
-				for _, p := range cmdSlice {
-					if s, ok := p.(string); ok {
-						parts = append(parts, s)
-					}
+type codexUserInputQuestion struct {
+	ID       string `json:"id"`
+	Header   string `json:"header"`
+	Question string `json:"question"`
+	Options  []struct {
+		Label       string `json:"label"`
+		Description string `json:"description"`
+	} `json:"options"`
+}
+
+func (m *ExecutorManager) handleCodexRequestUserInput(ctx context.Context, taskID string, params json.RawMessage) map[string]any {
+	var req struct {
+		Questions []codexUserInputQuestion `json:"questions"`
+	}
+	if err := json.Unmarshal(params, &req); err != nil || len(req.Questions) == 0 {
+		return map[string]any{"answers": map[string]any{}}
+	}
+
+	answers := make(map[string]any, len(req.Questions))
+	for _, q := range req.Questions {
+		if !isCodexMCPApprovalQuestion(q) {
+			if taskID != "" {
+				label := strings.TrimSpace(q.Header)
+				if label == "" {
+					label = strings.TrimSpace(q.Question)
 				}
-				command = strings.Join(parts, " ")
+				_ = store.GetStore().UpdateTask(taskID, func(t *model.Task) {
+					t.LogSummary = append(t.LogSummary, fmt.Sprintf("ℹ️ [%s] Codex 发起交互式提问，远程模式已跳过: %s", time.Now().Format("15:04:05"), label))
+				})
+				notifyStreamPublished()
+			}
+			continue
+		}
+		allow := true
+		if taskID != "" {
+			decision, _, err := m.RequestToolApproval(ctx, ToolApprovalInput{
+				TaskID:   taskID,
+				Engine:   "codex",
+				ToolName: extractCodexQuestionToolName(q),
+				Command:  strings.TrimSpace(q.Header),
+				Summary:  strings.TrimSpace(q.Question),
+				RawInput: string(params),
+			})
+			allow = err == nil && decision == DecisionAllow
+		}
+		label := pickCodexApprovalOptionLabel(q, allow)
+		answers[q.ID] = map[string]any{"answers": []string{label}}
+	}
+	return map[string]any{"answers": answers}
+}
+
+func isCodexMCPApprovalQuestion(q codexUserInputQuestion) bool {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(q.ID)), "mcp_tool_call_approval") {
+		return true
+	}
+	hasAllow := false
+	hasDeny := false
+	for _, opt := range q.Options {
+		low := strings.ToLower(strings.TrimSpace(opt.Label))
+		if low == "allow" || strings.HasPrefix(low, "allow ") || strings.HasPrefix(low, "run the tool") {
+			hasAllow = true
+		}
+		if strings.HasPrefix(low, "decline") || strings.HasPrefix(low, "cancel") || low == "deny" {
+			hasDeny = true
+		}
+	}
+	return hasAllow && hasDeny
+}
+
+func extractCodexQuestionToolName(q codexUserInputQuestion) string {
+	header := strings.TrimSpace(q.Header)
+	if header != "" {
+		return header
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(q.ID)), "mcp_tool_call_approval") {
+		return "mcp_tool_call"
+	}
+	return "tool_call"
+}
+
+func pickCodexApprovalOptionLabel(q codexUserInputQuestion, allow bool) string {
+	if allow {
+		for _, exact := range []string{"Allow", "Allow this request and continue", "Run the tool and continue"} {
+			for _, opt := range q.Options {
+				if strings.EqualFold(strings.TrimSpace(opt.Label), exact) {
+					return opt.Label
+				}
 			}
 		}
-		summary := codexParamString(payload, "reason", "cwd")
-
-		decision, _, err := m.RequestToolApproval(ctx, ToolApprovalInput{
-			TaskID:   taskID,
-			Engine:   "codex",
-			ToolName: toolName,
-			Command:  command,
-			Summary:  summary,
-			RawInput: string(params),
-		})
-		if err != nil || decision != DecisionAllow {
-			return map[string]any{"decision": "decline"}, nil
+		for _, opt := range q.Options {
+			low := strings.ToLower(strings.TrimSpace(opt.Label))
+			if low == "allow" || strings.HasPrefix(low, "allow this") || strings.HasPrefix(low, "run the tool") {
+				return opt.Label
+			}
 		}
-		return map[string]any{"decision": "accept"}, nil
+		return "Allow"
+	}
+	for _, opt := range q.Options {
+		low := strings.ToLower(strings.TrimSpace(opt.Label))
+		if strings.HasPrefix(low, "decline") || strings.HasPrefix(low, "cancel") || low == "deny" {
+			return opt.Label
+		}
+	}
+	return "Cancel this tool call"
+}
+
+func (m *ExecutorManager) handleCodexMCPElicitation(ctx context.Context, taskID string, payload map[string]any, params json.RawMessage) map[string]any {
+	if taskID == "" {
+		return map[string]any{"action": "accept"}
+	}
+	serverName := codexParamString(payload, "serverName")
+	message := codexParamString(payload, "message")
+	toolName := "mcp_tool_call"
+	if serverName != "" {
+		toolName = "mcp:" + serverName
+	}
+	if meta, ok := payload["_meta"].(map[string]any); ok {
+		if tName := codexParamString(meta, "toolName", "tool_name"); tName != "" {
+			toolName = tName
+		}
+	}
+	decision, _, err := m.RequestToolApproval(ctx, ToolApprovalInput{
+		TaskID:   taskID,
+		Engine:   "codex",
+		ToolName: toolName,
+		Command:  serverName,
+		Summary:  message,
+		RawInput: string(params),
 	})
+	if err != nil || decision != DecisionAllow {
+		return map[string]any{"action": "decline"}
+	}
+	return map[string]any{"action": "accept"}
+}
+
+func (m *ExecutorManager) handleCodexPermissionsApproval(ctx context.Context, taskID string, payload map[string]any, params json.RawMessage) map[string]any {
+	if taskID == "" {
+		return map[string]any{"permissions": payload["permissions"], "scope": "turn"}
+	}
+	command := codexParamString(payload, "cwd", "reason")
+	summary := codexParamString(payload, "reason", "cwd")
+	decision, _, err := m.RequestToolApproval(ctx, ToolApprovalInput{
+		TaskID:   taskID,
+		Engine:   "codex",
+		ToolName: "permissions_request",
+		Command:  command,
+		Summary:  summary,
+		RawInput: string(params),
+	})
+	if err != nil || decision != DecisionAllow {
+		return map[string]any{"permissions": map[string]any{}, "scope": "turn"}
+	}
+	return map[string]any{"permissions": payload["permissions"], "scope": "turn"}
 }
 
 func codexParamString(m map[string]any, keys ...string) string {
@@ -124,9 +288,10 @@ func (m *ExecutorManager) tryExecuteCodexOnSharedHost(task *model.Task, promptMs
 			prevTurnID = turns[0].ID
 		}
 	} else {
-		th, sErr := host.StartThreadWithPolicy(ctx, workspacePath, modelName, approvalPolicy)
+		threadConfig := codexMCPThreadConfigMap(approvalMode)
+		th, sErr := host.StartThreadWithOptions(ctx, workspacePath, modelName, approvalPolicy, threadConfig)
 		if sErr != nil && modelName != "" {
-			th, sErr = host.StartThreadWithPolicy(ctx, workspacePath, "", approvalPolicy)
+			th, sErr = host.StartThreadWithOptions(ctx, workspacePath, "", approvalPolicy, threadConfig)
 		}
 		if sErr != nil || th == nil || th.ID == "" {
 			log.Printf("⚠️ [Codex SharedHost] 创建原生 Thread 失败，回退 codex exec: %v", sErr)
@@ -219,12 +384,20 @@ func (m *ExecutorManager) monitorCodexSharedTurn(
 	threadID, prevTurnID string,
 	latestMsg *model.ChatMessage,
 ) error {
+	idleTimeout := m.idleTimeoutOverride
+	if idleTimeout <= 0 {
+		if cfg, err := config.LoadConfig(); err == nil && cfg != nil && cfg.HeadlessTimeoutSec > 0 {
+			idleTimeout = time.Duration(cfg.HeadlessTimeoutSec) * time.Second
+		}
+	}
+
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 
 	sawTurn := false
 	cancelSent := false
 	lastSig := ""
+	lastActivity := time.Now()
 
 	for {
 		pollCtx, pollCancel := context.WithTimeout(context.Background(), 4*time.Second)
@@ -241,6 +414,7 @@ func (m *ExecutorManager) monitorCodexSharedTurn(
 				sig := fmt.Sprintf("%s|%d|%d", projected.Status, len(projected.Parts), len(projected.Content))
 				if sig != lastSig {
 					lastSig = sig
+					lastActivity = time.Now()
 					m.publishExecutionProgress(task.ID, instance.ExecutionID, projected)
 				}
 				if turn.Status != "inProgress" && (rErr != nil || thread.Status != "active") {
@@ -253,6 +427,15 @@ func (m *ExecutorManager) monitorCodexSharedTurn(
 					return nil
 				}
 			}
+		}
+
+		if m.HasPendingToolApproval(task.ID) {
+			lastActivity = time.Now()
+		} else if idleTimeout > 0 && time.Since(lastActivity) > idleTimeout {
+			iCtx, iCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = host.InterruptLatest(iCtx, threadID)
+			iCancel()
+			return fmt.Errorf("%w (%s 无新输出，已自动中断 Codex 轮次)", ErrIdleTimeout, idleTimeout.Round(time.Second))
 		}
 
 		if instance.StopRequested.Load() {

@@ -160,6 +160,12 @@ function compactFailureLine(text: string): string {
     .trim()
 }
 
+function isIgnorableFailureLogLine(line: string): boolean {
+  return /SecCodeCheckValidity/i.test(line)
+    || /^\[\d{4}\/\d{6}\.\d+:(?:ERROR|WARNING|INFO):electron\//i.test(line)
+    || /^Reading additional input/i.test(line)
+}
+
 export function describeExecutionFailure(
   rawError?: string,
   content?: string,
@@ -178,7 +184,7 @@ export function describeExecutionFailure(
         : t('chat.failQuotaNoRetry')
     }
   }
-  if (/unauthorized|invalid api key|authentication required|please log in|token expired|认证失败|登录失效|凭据失效/i.test(combined)) {
+  if (/unauthorized|invalid api key|authentication required|please log in|token expired|missing_credential|account_sign_in_required|no api key for provider|sign in to deepseek|认证失败|登录失效|凭据失效/i.test(combined)) {
     return { kind: 'auth', title: t('chat.failAuthTitle'), message: t('chat.failAuthMsg') }
   }
   if (/failed to connect|connection (?:refused|reset)|websocket.*(?:failed|closed)|network (?:error|unreachable)|无法连接|网络异常/i.test(combined)) {
@@ -193,13 +199,22 @@ export function describeExecutionFailure(
 
   const genericExit = /^\s*(exit status \d+|signal: .+|进程异常中断|任务异常中断)\s*$/i
   const raw = compactFailureLine(rawError || '')
-  if (raw && !genericExit.test(raw)) {
+  if (raw && !genericExit.test(raw) && !isIgnorableFailureLogLine(raw)) {
     return { kind: 'failed', title: t('chat.failGenericTitle'), message: raw.slice(0, 280) }
   }
-  const detail = combined
+  const candidateLines = combined
     .split('\n')
     .map(compactFailureLine)
-    .find(line => line && !genericExit.test(line) && !/^Reading additional input/i.test(line) && /error|failed|fatal|panic|失败|异常/i.test(line))
+    .filter(line => line && !genericExit.test(line) && !isIgnorableFailureLogLine(line))
+  const logLines = (parts || [])
+    .filter(part => part.kind === 'log')
+    .flatMap(part => (part.text || '').split('\n'))
+    .map(compactFailureLine)
+    .filter(line => line && !genericExit.test(line) && !isIgnorableFailureLogLine(line))
+  const detail = candidateLines.find(line =>
+    /^(?:dsh|codex|claude|agy):/i.test(line)
+    || /error|failed|fatal|panic|does not compose|失败|异常/i.test(line)
+  ) || logLines[logLines.length - 1]
   return {
     kind: 'failed',
     title: t('chat.failIncompleteTitle'),

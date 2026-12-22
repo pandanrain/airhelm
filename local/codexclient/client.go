@@ -89,6 +89,7 @@ type ServerRequestHandler func(ctx context.Context, method string, params json.R
 type Client struct {
 	cmd              *exec.Cmd
 	shared           bool
+	socketPath       string
 	stdin            io.Closer
 	readMessage      func() ([]byte, error)
 	writeMessage     func([]byte) error
@@ -350,12 +351,23 @@ func HasAliveClient() bool {
 	return alive
 }
 
+// ResetDefaultClientForTest closes and clears the cached singleton client for test isolation.
+func ResetDefaultClientForTest() {
+	clientMu.Lock()
+	c := defaultClient
+	defaultClient = nil
+	clientMu.Unlock()
+	if c != nil {
+		_ = c.Close()
+	}
+}
+
 // GetActiveClient 获取或创建全局单例 Client (优先复用共享宿主 socket，不存在时回退本地 app-server --stdio)
 func GetActiveClient() (*Client, error) {
 	sharedSock := DetectSharedSocket()
 
 	clientMu.RLock()
-	if defaultClient != nil && defaultClient.IsAlive() && (defaultClient.IsShared() || sharedSock == "") {
+	if defaultClient != nil && defaultClient.IsAlive() && ((defaultClient.IsShared() && defaultClient.socketPath == sharedSock) || sharedSock == "") {
 		defer clientMu.RUnlock()
 		return defaultClient, nil
 	}
@@ -364,7 +376,7 @@ func GetActiveClient() (*Client, error) {
 	clientMu.Lock()
 	defer clientMu.Unlock()
 
-	if defaultClient != nil && defaultClient.IsAlive() && (defaultClient.IsShared() || sharedSock == "") {
+	if defaultClient != nil && defaultClient.IsAlive() && ((defaultClient.IsShared() && defaultClient.socketPath == sharedSock) || sharedSock == "") {
 		return defaultClient, nil
 	}
 
@@ -378,7 +390,7 @@ func GetActiveClient() (*Client, error) {
 		}
 	}
 
-	if defaultClient != nil && defaultClient.IsAlive() {
+	if defaultClient != nil && defaultClient.IsAlive() && sharedSock == "" {
 		return defaultClient, nil
 	}
 
@@ -580,10 +592,11 @@ func (c *Client) Close() error {
 	c.closeOnce.Do(func() {
 		c.mu.Lock()
 		c.closed = true
-		c.mu.Unlock()
 		if c.stdin != nil {
 			_ = c.stdin.Close()
+			c.stdin = nil
 		}
+		c.mu.Unlock()
 		if c.cmd != nil && c.cmd.Process != nil {
 			_ = c.cmd.Process.Kill()
 			_ = c.cmd.Wait()
@@ -725,7 +738,13 @@ func (c *Client) StartThread(ctx context.Context, cwd, model string) (*ThreadInf
 	return c.StartThreadWithPolicy(ctx, cwd, model, "")
 }
 
+// StartThreadWithPolicy creates a Codex thread with an explicit approval policy.
 func (c *Client) StartThreadWithPolicy(ctx context.Context, cwd, model, approvalPolicy string) (*ThreadInfo, error) {
+	return c.StartThreadWithOptions(ctx, cwd, model, approvalPolicy, nil)
+}
+
+// StartThreadWithOptions creates a Codex thread with optional approval policy and per-thread config overrides.
+func (c *Client) StartThreadWithOptions(ctx context.Context, cwd, model, approvalPolicy string, configOverrides map[string]any) (*ThreadInfo, error) {
 	params := map[string]interface{}{}
 	if cwd != "" {
 		params["cwd"] = cwd
@@ -735,6 +754,9 @@ func (c *Client) StartThreadWithPolicy(ctx context.Context, cwd, model, approval
 	}
 	if approvalPolicy != "" {
 		params["approvalPolicy"] = approvalPolicy
+	}
+	if len(configOverrides) > 0 {
+		params["config"] = configOverrides
 	}
 
 	var resp struct {

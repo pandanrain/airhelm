@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -163,6 +164,9 @@ func (s *streamTranscript) log(text string, now time.Time) {
 		return
 	}
 	clean := strings.TrimSpace(text)
+	if isIgnorableRuntimeLogLine(clean) {
+		return
+	}
 	if clean == "error: interrupted" || strings.HasPrefix(clean, "error: interrupted") {
 		text = "⏸️ 任务执行已平滑暂停，工作区现场已完整落盘"
 	}
@@ -617,6 +621,10 @@ func readTranscript(r io.Reader, s *streamTranscript, publish func(model.ChatMes
 }
 
 func readTranscriptWithIdleTimeout(r io.Reader, s *streamTranscript, idleTimeout time.Duration, publish func(model.ChatMessage)) error {
+	return readTranscriptWithIdleTimeoutAndGuard(r, s, idleTimeout, nil, publish)
+}
+
+func readTranscriptWithIdleTimeoutAndGuard(r io.Reader, s *streamTranscript, idleTimeout time.Duration, shouldPauseIdle func() bool, publish func(model.ChatMessage)) error {
 	lines := make(chan string, 32)
 	scanErrCh := make(chan error, 1)
 	done := make(chan struct{})
@@ -646,6 +654,18 @@ func readTranscriptWithIdleTimeout(r io.Reader, s *streamTranscript, idleTimeout
 		defer idleTimer.Stop()
 		idleCh = idleTimer.C
 	}
+	resetIdle := func() {
+		if idleTimer == nil {
+			return
+		}
+		if !idleTimer.Stop() {
+			select {
+			case <-idleTimer.C:
+			default:
+			}
+		}
+		idleTimer.Reset(idleTimeout)
+	}
 
 	dirty := false
 	for {
@@ -657,15 +677,7 @@ func readTranscriptWithIdleTimeout(r io.Reader, s *streamTranscript, idleTimeout
 				}
 				return <-scanErrCh
 			}
-			if idleTimer != nil {
-				if !idleTimer.Stop() {
-					select {
-					case <-idleTimer.C:
-					default:
-					}
-				}
-				idleTimer.Reset(idleTimeout)
-			}
+			resetIdle()
 			if strings.TrimSpace(line) == "" {
 				continue
 			}
@@ -677,12 +689,150 @@ func readTranscriptWithIdleTimeout(r io.Reader, s *streamTranscript, idleTimeout
 				dirty = false
 			}
 		case <-idleCh:
+			if shouldPauseIdle != nil && shouldPauseIdle() {
+				resetIdle()
+				continue
+			}
 			if dirty {
 				publish(s.snapshot())
 			}
 			return fmt.Errorf("%w (%s 无新输出，已自动终止子进程)", ErrIdleTimeout, idleTimeout.Round(time.Second))
 		}
 	}
+}
+
+func isIgnorableRuntimeLogLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return false
+	}
+	if strings.Contains(trimmed, "SecCodeCheckValidity") {
+		return true
+	}
+	// Chromium/Electron macOS launcher stderr chatter: [MMDD/HHMMSS.xxxxxx:LEVEL:electron/...]
+	if strings.HasPrefix(trimmed, "[") && strings.Contains(trimmed, ":electron/") {
+		return true
+	}
+	return false
+}
+
+// consumeDeepSeekSDKEvent maps a `session.event` payload from `dsh --profile sdk-preset`
+// into the normalized Airhelm chat transcript. Returns tool call metadata if the
+// event is a `tool/call` so subsequent `approval/request` prompts can enrich inputs.
+func (s *streamTranscript) consumeDeepSeekSDKEvent(ev map[string]any, now time.Time) (toolCallID, toolName string, rawArgs string) {
+	if ev == nil {
+		return "", "", ""
+	}
+	typ := value(ev, "type")
+	data := object(ev["data"])
+	switch typ {
+	case "turn/start", "step/start":
+		return "", "", ""
+
+	case "assistant/attempt":
+		if u := extractDSHStreamUsage(data["stream"]); u != nil {
+			s.mergeUsage(u, 0)
+		}
+
+	case "assistant/message":
+		if u := object(data["usage"]); u != nil {
+			s.mergeUsage(u, 0)
+		} else if u := extractDSHStreamUsage(data["stream"]); u != nil {
+			s.mergeUsage(u, 0)
+		}
+		msgObj := object(data["message"])
+		seqKey := value(ev, "seq")
+		if seqKey == "" {
+			seqKey = strconv.Itoa(s.sequence)
+		}
+		if content, ok := msgObj["content"].([]any); ok {
+			for idx, rawBlock := range content {
+				block := object(rawBlock)
+				switch value(block, "type") {
+				case "reasoning":
+					if txt := value(block, "text"); txt != "" {
+						s.log("💭 "+txt, now)
+					}
+				case "text":
+					if txt := value(block, "text"); txt != "" {
+						s.text(fmt.Sprintf("dsh:%s:%d", seqKey, idx), txt, false, now)
+					}
+				}
+			}
+		}
+
+	case "tool/call":
+		callID := value(data, "callId", "id")
+		name := value(data, "name", "tool")
+		raw := value(data, "arguments")
+		var inputVal any
+		if raw != "" {
+			var parsed any
+			if json.Unmarshal([]byte(raw), &parsed) == nil {
+				inputVal = parsed
+			} else {
+				inputVal = raw
+			}
+		}
+		s.tool(callID, name, inputVal, nil, "running", now)
+		return callID, name, raw
+
+	case "tool/result":
+		if op := value(ev, "surfaceOp"); op != "" && op != "append" {
+			return "", "", ""
+		}
+		msgObj := object(data["message"])
+		callID := value(msgObj, "toolCallId", "callId")
+		var parts []string
+		if content, ok := msgObj["content"].([]any); ok {
+			for _, rawBlock := range content {
+				block := object(rawBlock)
+				if value(block, "type") == "text" {
+					if txt := value(block, "text"); txt != "" {
+						parts = append(parts, txt)
+					}
+				}
+			}
+		}
+		out := strings.Join(parts, "\n")
+		if out == "" && data["error"] != nil {
+			out = displayValue(data["error"])
+		}
+		status := "completed"
+		if msgObj["isError"] == true {
+			status = "failed"
+		}
+		s.tool(callID, value(msgObj, "name"), nil, out, status, now)
+
+	case "turn/end":
+		if reason := object(data["reason"]); value(reason, "kind") == "error" {
+			errVal := reason["error"]
+			if errVal == nil {
+				errVal = "DeepSeek Harness 执行失败"
+			}
+			s.fail(errVal, now)
+		}
+	}
+	return "", "", ""
+}
+
+func extractDSHStreamUsage(raw any) map[string]any {
+	items, ok := raw.([]any)
+	if !ok {
+		return nil
+	}
+	for i := len(items) - 1; i >= 0; i-- {
+		chunk := object(items[i])
+		if chunk == nil {
+			continue
+		}
+		if value(chunk, "type") == "usage" {
+			if u := object(chunk["usage"]); u != nil {
+				return u
+			}
+		}
+	}
+	return nil
 }
 
 func replaceExecutionMessage(task *model.Task, message model.ChatMessage) {

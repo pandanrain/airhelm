@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/pandanrain/airhelm/local/model"
 )
@@ -304,5 +305,36 @@ func TestRevertFileAndRollbackToBaseline(t *testing.T) {
 	}
 	if _, err := os.Stat(taskMd); err != nil {
 		t.Fatalf("expected .agent_task.md preserved after RollbackToBaseline: %v", err)
+	}
+}
+
+func TestGetDiff_TruncatesOversizedDiff(t *testing.T) {
+	tempBase := t.TempDir()
+	repo := initTestGitRepo(t, filepath.Join(tempBase, "repo"))
+	worktreeDir := filepath.Join(tempBase, "worktrees", "task-bigdiff")
+	baseSHA, err := EnsureWorktree(repo, "fix/bigdiff", worktreeDir, "main")
+	if err != nil {
+		t.Fatalf("EnsureWorktree failed: %v", err)
+	}
+
+	// 写入超过 256KB 的多字节 UTF-8 修改内容，验证流式读取与安全 UTF-8 截断
+	line := strings.Repeat("中", 100) + "\n"  // 301 bytes per line
+	bigContent := strings.Repeat(line, 1200) // ~361KB
+	if err := os.WriteFile(filepath.Join(worktreeDir, "README.md"), []byte(bigContent), 0644); err != nil {
+		t.Fatalf("write big README: %v", err)
+	}
+
+	diff, err := GetDiff(worktreeDir, baseSHA)
+	if err != nil {
+		t.Fatalf("GetDiff failed: %v", err)
+	}
+	if !strings.HasSuffix(diff, "... (Diff 已截断)") {
+		t.Fatalf("expected oversized diff to be truncated with suffix, len=%d", len(diff))
+	}
+	if len(diff) > maxRawGitDiffBytes+64 {
+		t.Fatalf("expected truncated diff bounded near %d bytes, got %d", maxRawGitDiffBytes, len(diff))
+	}
+	if !utf8.ValidString(diff) {
+		t.Fatalf("expected truncated diff to remain valid UTF-8")
 	}
 }

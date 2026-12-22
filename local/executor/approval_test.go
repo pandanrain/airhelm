@@ -24,7 +24,7 @@ func TestNeedsApprovalGate_Lifecycle(t *testing.T) {
 	cfg := &config.AgentConfig{ApprovalMode: "ask"}
 	task := &model.Task{
 		ID:             "TASK-APR-1",
-		Engine:         "deepseek",
+		Engine:         "antigravity",
 		RepoName:       "backend-api",
 		BranchName:     "task/apr-1",
 		CurrentVersion: 2,
@@ -66,7 +66,7 @@ func TestNeedsApprovalGate_Lifecycle(t *testing.T) {
 
 func TestNeedsApprovalGate_BypassedForRuntimeToolApprovalEngines(t *testing.T) {
 	cfg := &config.AgentConfig{ApprovalMode: "ask"}
-	for _, engine := range []string{"claude", "codex"} {
+	for _, engine := range []string{"claude", "codex", "deepseek"} {
 		task := &model.Task{
 			ID:             "TASK-RT-" + engine,
 			Engine:         engine,

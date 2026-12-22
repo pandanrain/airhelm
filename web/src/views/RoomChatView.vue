@@ -46,7 +46,7 @@
           type="button"
           class="rc-agent-chip"
           :class="{ 'is-online': ag.online, 'is-mine': ag.ownerSessionId === snapshot.mySessionId }"
-          :title="t('roomChat.agentTooltip', { owner: ag.ownerName || t('roomChat.memberFallback'), engine: ag.engine, repo: ag.repoName ? ' · ' + ag.repoName : '' })"
+          :title="t('roomChat.agentTooltip', { owner: ag.ownerName || t('roomChat.memberFallback'), engine: ag.engine, repo: ag.repoName ? ' · ' + ag.repoName : '', perm: permLabel(ag.approvalMode) })"
           @click="insertMention(ag.mentionName)"
         >
           <span class="rc-dot"></span>
@@ -71,7 +71,7 @@
 
     <template v-else-if="snapshot">
       <!-- 群聊消息时间线（仅展示最终回调结果，不展示中间思考与工具细节） -->
-      <main ref="messagesScrollRef" class="rc-messages-scroll">
+      <main ref="messagesScrollRef" class="rc-messages-scroll" @scroll="handleMessagesScroll">
         <div class="rc-messages-inner">
           <div v-if="snapshot.agents.length === 0" class="rc-onboard-banner">
             <div>{{ t('roomChat.emptyAgentsBanner') }}</div>
@@ -150,6 +150,12 @@
           </div>
         </div>
       </main>
+
+      <div v-if="hasUnreadNewMessages" class="rc-new-msg-bar">
+        <button type="button" class="rc-new-msg-pill" @click="jumpToLatestMessages">
+          ↓ 有新消息
+        </button>
+      </div>
 
       <!-- 底部 @mention 与图片输入区 -->
       <footer class="rc-composer-wrap" @dragover.prevent @drop.prevent="handleComposerDrop">
@@ -291,9 +297,20 @@
                     <span class="rc-owner-label">{{ ag.ownerName }} · {{ ag.deviceName || t('roomChat.localDevice') }}</span>
                   </div>
 
-                  <!-- 设备主人本人可调整模型、回复次数上限或移除 -->
+                  <!-- 设备主人本人可调整权限、模型、回复次数上限或移除 -->
                   <div v-if="ag.ownerSessionId === snapshot.mySessionId" class="rc-owner-controls">
-                    <span class="rc-perm-badge">{{ t('roomChat.readOnlyPerm') }}</span>
+                    <div class="rc-perm-segmented" role="group" :aria-label="t('roomChat.switchPermAria')">
+                      <button
+                        v-for="opt in permOptions"
+                        :key="opt.value"
+                        type="button"
+                        class="rc-perm-pill"
+                        :class="{ 'is-active': (ag.approvalMode || 'read-only') === opt.value, 'is-warn': opt.value === 'auto' }"
+                        @click="handleUpdateAgentApprovalMode(ag, opt.value)"
+                      >
+                        {{ opt.label }}
+                      </button>
+                    </div>
                     <div class="rc-owner-actions">
                       <select
                         v-if="modelsForEngine(ag.engine).length > 0"
@@ -332,8 +349,8 @@
                     </div>
                   </div>
                   <div v-else class="rc-readonly-perm">
-                    <span class="rc-perm-badge">{{ t('roomChat.readOnlyPerm') }}</span>
-                    <span class="rc-perm-note">{{ t('roomChat.permNote') }}</span>
+                    <span class="rc-perm-badge" :class="`is-${ag.approvalMode || 'read-only'}`">{{ permLabel(ag.approvalMode) }}</span>
+                    <span class="rc-perm-note">{{ permNote(ag.approvalMode) }}</span>
                   </div>
                 </div>
               </div>
@@ -419,8 +436,25 @@
                   </label>
                 </div>
 
-                <div class="rc-safe-hint">
-                  {{ t('roomChat.safeHint') }}
+                <div class="rc-field">
+                  <span>{{ t('roomChat.permLabel') }}</span>
+                  <div class="rc-perm-segmented is-full" role="group" :aria-label="t('roomChat.permLabel')">
+                    <button
+                      v-for="opt in permOptions"
+                      :key="opt.value"
+                      type="button"
+                      class="rc-perm-pill"
+                      :class="{ 'is-active': bindForm.approvalMode === opt.value, 'is-warn': opt.value === 'auto' }"
+                      @click="bindForm.approvalMode = opt.value"
+                    >
+                      <span>{{ opt.label }}</span>
+                      <small>{{ opt.sub }}</small>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="rc-safe-hint" :class="{ 'is-warn': bindForm.approvalMode === 'auto' }">
+                  {{ permHint(bindForm.approvalMode) }}
                 </div>
 
                 <button type="submit" class="rc-bind-submit" :disabled="binding || !bindForm.mentionName.trim()">
@@ -492,6 +526,7 @@ import {
   sendRoomMessage,
   updateRoomAgent,
   type RoomAgent,
+  type RoomApprovalMode,
   type RoomAttachment,
   type RoomMessage,
   type RoomSnapshot
@@ -574,12 +609,37 @@ const availableEngines = ref<EngineInfo[]>([
 ])
 const availableRepos = ref<string[]>([])
 
+const permOptions = computed<Array<{ value: RoomApprovalMode; label: string; sub: string }>>(() => [
+  { value: 'read-only', label: t('roomChat.permReadOnly'), sub: t('roomChat.permReadOnlySub') },
+  { value: 'ask', label: t('roomChat.permAsk'), sub: t('roomChat.permAskSub') },
+  { value: 'auto', label: t('roomChat.permAuto'), sub: t('roomChat.permAutoSub') },
+])
+
+function permLabel(mode?: string): string {
+  if (mode === 'ask') return t('roomChat.permAsk')
+  if (mode === 'auto') return t('roomChat.permAuto')
+  return t('roomChat.permReadOnly')
+}
+
+function permNote(mode?: string): string {
+  if (mode === 'ask') return t('roomChat.permNoteAsk')
+  if (mode === 'auto') return t('roomChat.permNoteAuto')
+  return t('roomChat.permNote')
+}
+
+function permHint(mode?: string): string {
+  if (mode === 'ask') return t('roomChat.permHintAsk')
+  if (mode === 'auto') return t('roomChat.permHintAuto')
+  return t('roomChat.safeHint')
+}
+
 const bindForm = ref({
   deviceId: '',
   mentionName: '',
   engine: 'claude',
   model: '',
   repoName: '',
+  approvalMode: 'read-only' as RoomApprovalMode,
   maxReplies: 0,
 })
 
@@ -635,7 +695,27 @@ function formatTime(iso: string): string {
   return `${mm}-${dd} ${LOCAL_TIME_FMT.format(d)}`
 }
 
+const hasUnreadNewMessages = ref(false)
+
+function isNearBottom(): boolean {
+  const el = messagesScrollRef.value
+  if (!el) return true
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 120
+}
+
+function handleMessagesScroll() {
+  if (hasUnreadNewMessages.value && isNearBottom()) {
+    hasUnreadNewMessages.value = false
+  }
+}
+
+function jumpToLatestMessages() {
+  hasUnreadNewMessages.value = false
+  scrollToBottom()
+}
+
 function scrollToBottom() {
+  hasUnreadNewMessages.value = false
   nextTick(() => {
     const el = messagesScrollRef.value
     if (el) {
@@ -648,11 +728,16 @@ async function fetchSnapshot() {
   if (!roomId.value || !agentAuth.authenticated) return
   try {
     const prevCount = snapshot.value?.messages.length || 0
+    const shouldStick = prevCount === 0 || isNearBottom()
     const next = await getRoomDetail(roomId.value)
     snapshot.value = next
     loadError.value = ''
     if (next.messages.length > prevCount) {
-      scrollToBottom()
+      if (shouldStick) {
+        scrollToBottom()
+      } else {
+        hasUnreadNewMessages.value = true
+      }
     }
   } catch (e: any) {
     loadError.value = e?.message || t('roomChat.loadFail')
@@ -666,11 +751,16 @@ function connectSSE() {
   src.addEventListener('snapshot', (ev: MessageEvent) => {
     try {
       const prevCount = snapshot.value?.messages.length || 0
+      const shouldStick = prevCount === 0 || isNearBottom()
       const parsed = JSON.parse(ev.data) as RoomSnapshot
       snapshot.value = parsed
       loadError.value = ''
       if (parsed.messages.length > prevCount) {
-        scrollToBottom()
+        if (shouldStick) {
+          scrollToBottom()
+        } else {
+          hasUnreadNewMessages.value = true
+        }
       }
     } catch {}
   })
@@ -1038,16 +1128,29 @@ async function handleBindAgent() {
       engine: bindForm.value.engine,
       model: bindForm.value.model || undefined,
       repoName: bindForm.value.repoName,
+      approvalMode: bindForm.value.approvalMode,
       maxReplies: Math.max(0, Math.floor(Number(bindForm.value.maxReplies) || 0)),
     })
     snapshot.value = snap
     bindForm.value.mentionName = ''
     bindForm.value.model = ''
+    bindForm.value.approvalMode = 'read-only'
     toast.success(t('roomChat.boundSuccess'))
   } catch (e: any) {
     toast.error(e?.message || t('roomChat.bindFail'))
   } finally {
     binding.value = false
+  }
+}
+
+async function handleUpdateAgentApprovalMode(ag: RoomAgent, mode: RoomApprovalMode) {
+  if (!roomId.value || (ag.approvalMode || 'read-only') === mode) return
+  try {
+    const snap = await updateRoomAgent(roomId.value, { agentId: ag.id, approvalMode: mode })
+    snapshot.value = snap
+    toast.success(t('roomChat.permSwitched', { name: ag.mentionName, mode: permLabel(mode) }))
+  } catch (e: any) {
+    toast.error(e?.message || t('roomChat.permSwitchFail'))
   }
 }
 
@@ -1138,6 +1241,7 @@ async function onPaired() {
 }
 
 watch(roomId, async () => {
+  hasUnreadNewMessages.value = false
   if (agentAuth.authenticated) {
     await fetchSnapshot()
     connectSSE()
@@ -1161,16 +1265,48 @@ onMounted(async () => {
 onUnmounted(() => {
   closeSSE()
   if (fallbackTimer) clearInterval(fallbackTimer)
+  if (copyMsgTimer) {
+    clearTimeout(copyMsgTimer)
+    copyMsgTimer = null
+  }
+  for (const img of pendingImages.value) {
+    if (img.previewUrl?.startsWith('blob:')) {
+      try { URL.revokeObjectURL(img.previewUrl) } catch {}
+    }
+  }
 })
 </script>
 
 <style scoped>
 .room-chat-page {
   height: 100vh;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
   background: var(--agent-canvas, #f8fafc);
   color: var(--agent-text, #111827);
+}
+
+.rc-new-msg-bar {
+  display: flex;
+  justify-content: center;
+  padding: 0 14px 8px;
+  margin-top: -36px;
+  pointer-events: none;
+  z-index: 20;
+}
+
+.rc-new-msg-pill {
+  pointer-events: auto;
+  border: 1px solid var(--theme-primary-border, #c7d2fe);
+  background: var(--theme-primary, #4f46e5);
+  color: #ffffff;
+  border-radius: 999px;
+  padding: 5px 14px;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 4px 12px rgba(79, 70, 229, 0.25);
+  cursor: pointer;
 }
 
 .rc-header {
@@ -2007,6 +2143,11 @@ onUnmounted(() => {
   font-weight: 600;
 }
 
+.rc-perm-pill.is-warn.is-active {
+  background: var(--agent-amber-text, #d97706);
+  color: #ffffff;
+}
+
 .rc-perm-badge {
   display: inline-block;
   padding: 2px 9px;
@@ -2015,6 +2156,17 @@ onUnmounted(() => {
   color: var(--theme-primary-text, #4338ca);
   font-size: 11.5px;
   font-weight: 500;
+  margin-right: 6px;
+}
+
+.rc-perm-badge.is-ask {
+  background: rgba(37, 99, 235, 0.1);
+  color: var(--agent-blue-text, #2563eb);
+}
+
+.rc-perm-badge.is-auto {
+  background: rgba(217, 119, 6, 0.12);
+  color: var(--agent-amber-text, #b45309);
 }
 
 .rc-safe-hint {
@@ -2025,6 +2177,12 @@ onUnmounted(() => {
   border-radius: 10px;
   padding: 8px 11px;
   line-height: 1.45;
+}
+
+.rc-safe-hint.is-warn {
+  border-color: rgba(217, 119, 6, 0.35);
+  background: rgba(217, 119, 6, 0.06);
+  color: var(--agent-amber-text, #b45309);
 }
 
 .rc-perm-note {

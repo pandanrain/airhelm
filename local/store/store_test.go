@@ -261,3 +261,116 @@ func TestLocalStore_PrunesExpiredAndCompactsHistoricalTasks(t *testing.T) {
 			len(hist.ChatHistory[0].Parts[0].Input), len(hist.ChatHistory[0].Parts[0].Output))
 	}
 }
+
+func TestLocalStore_ListTasksForHeartbeat_LiteVsFull(t *testing.T) {
+	tmpDir := t.TempDir()
+	s := NewLocalStore(filepath.Join(tmpDir, "tasks.json"))
+	msgTime := time.Now().Add(-2 * time.Minute).UTC().Truncate(time.Second)
+
+	active := &model.Task{
+		ID:          "T-ACTIVE",
+		Title:       "Active Task",
+		Status:      model.StatusRunning,
+		DiffSummary: "diff --git a/a.go b/a.go",
+		LogSummary:  []string{"step 1"},
+		ChatHistory: []model.ChatMessage{
+			{ID: "m1", Role: "user", Content: "hi", CreatedAt: msgTime},
+		},
+		CreatedAt: msgTime,
+	}
+	idle := &model.Task{
+		ID:          "T-IDLE",
+		Title:       "Idle Task",
+		Status:      model.StatusFinished,
+		DiffSummary: "diff --git a/b.go b/b.go",
+		LogSummary:  []string{"done"},
+		ChatHistory: []model.ChatMessage{
+			{ID: "m2", Role: "assistant", Content: "finished", CreatedAt: msgTime},
+		},
+		CreatedAt: msgTime.Add(-time.Minute),
+	}
+	if err := s.SaveTask(active); err != nil {
+		t.Fatalf("SaveTask active: %v", err)
+	}
+	if err := s.SaveTask(idle); err != nil {
+		t.Fatalf("SaveTask idle: %v", err)
+	}
+
+	tasks, err := s.ListTasksForHeartbeat(func(tk *model.Task) bool {
+		return tk.ID == "T-ACTIVE"
+	})
+	if err != nil {
+		t.Fatalf("ListTasksForHeartbeat: %v", err)
+	}
+	if len(tasks) != 2 {
+		t.Fatalf("expected 2 tasks, got %d", len(tasks))
+	}
+	byID := map[string]*model.Task{}
+	for _, tk := range tasks {
+		byID[tk.ID] = tk
+	}
+
+	gotActive := byID["T-ACTIVE"]
+	if gotActive.DetailOmitted || len(gotActive.ChatHistory) != 1 || gotActive.DiffSummary == "" || len(gotActive.LogSummary) != 1 {
+		t.Fatalf("expected full detail for active task, got %+v", gotActive)
+	}
+
+	gotIdle := byID["T-IDLE"]
+	if !gotIdle.DetailOmitted || gotIdle.ChatHistory != nil || gotIdle.DiffSummary != "" || gotIdle.LogSummary != nil {
+		t.Fatalf("expected lite clone for idle task, got DetailOmitted=%v chat=%d diff=%q logs=%d",
+			gotIdle.DetailOmitted, len(gotIdle.ChatHistory), gotIdle.DiffSummary, len(gotIdle.LogSummary))
+	}
+	if !gotIdle.LastMessageAt.Equal(msgTime) || gotIdle.LastMessageRole != "assistant" {
+		t.Fatalf("expected LastMessageAt=%v role=assistant preserved, got %v %q",
+			msgTime, gotIdle.LastMessageAt, gotIdle.LastMessageRole)
+	}
+
+	// Original stored task must remain intact with full detail
+	storedIdle, err := s.GetTask("T-IDLE")
+	if err != nil || len(storedIdle.ChatHistory) != 1 || storedIdle.DetailOmitted {
+		t.Fatalf("expected stored idle task untouched, got err=%v task=%+v", err, storedIdle)
+	}
+}
+
+func TestLocalStore_UpdateTaskStreaming_DefersCompactionUntilFlush(t *testing.T) {
+	tmpDir := t.TempDir()
+	s := NewLocalStore(filepath.Join(tmpDir, "tasks.json"))
+	s.streamingFlushInterval = time.Hour // keep subsequent ticks buffered
+
+	if err := s.SaveTask(&model.Task{
+		ID:     "T-STREAM",
+		Title:  "Streaming Task",
+		Status: model.StatusRunning,
+	}); err != nil {
+		t.Fatalf("SaveTask: %v", err)
+	}
+
+	// SaveTask already set streamingLastFlushAt[id] = now, so this streaming update is buffered (not flushed).
+	bigDiff := strings.Repeat("d", maxStoredDiffBytes+1000)
+	if err := s.UpdateTaskStreaming("T-STREAM", func(tk *model.Task) {
+		tk.DiffSummary = bigDiff
+	}); err != nil {
+		t.Fatalf("UpdateTaskStreaming: %v", err)
+	}
+
+	// Before flush, compaction is deferred so memory still has the raw diff without O(N) compaction per token.
+	mid, err := s.GetTask("T-STREAM")
+	if err != nil {
+		t.Fatalf("GetTask mid: %v", err)
+	}
+	if len(mid.DiffSummary) != len(bigDiff) {
+		t.Fatalf("expected compaction deferred while buffered, got len=%d want=%d", len(mid.DiffSummary), len(bigDiff))
+	}
+
+	// FlushPending compacts and persists to SQLite.
+	if err := s.FlushPending(); err != nil {
+		t.Fatalf("FlushPending: %v", err)
+	}
+	after, err := s.GetTask("T-STREAM")
+	if err != nil {
+		t.Fatalf("GetTask after flush: %v", err)
+	}
+	if len(after.DiffSummary) > maxStoredDiffBytes+64 || !strings.HasSuffix(after.DiffSummary, "... (Diff 已截断)") {
+		t.Fatalf("expected diff compacted on FlushPending, got len=%d", len(after.DiffSummary))
+	}
+}

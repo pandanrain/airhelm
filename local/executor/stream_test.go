@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -150,6 +151,29 @@ func TestReadTranscriptWithIdleTimeout(t *testing.T) {
 	err := readTranscriptWithIdleTimeout(pr, s, 120*time.Millisecond, func(model.ChatMessage) {})
 	if !errors.Is(err, ErrIdleTimeout) {
 		t.Fatalf("expected ErrIdleTimeout, got %v", err)
+	}
+}
+
+func TestReadTranscriptWithIdleTimeoutAndGuard(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+
+	var paused atomic.Bool
+	paused.Store(true)
+	go func() {
+		time.Sleep(180 * time.Millisecond)
+		paused.Store(false)
+	}()
+
+	start := time.Now()
+	s := newStreamTranscript("idle-guard-1", start)
+	err := readTranscriptWithIdleTimeoutAndGuard(pr, s, 90*time.Millisecond, paused.Load, func(model.ChatMessage) {})
+	if !errors.Is(err, ErrIdleTimeout) {
+		t.Fatalf("expected ErrIdleTimeout after guard cleared, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < 180*time.Millisecond {
+		t.Fatalf("timed out too early while approval guard was active: %v", elapsed)
 	}
 }
 

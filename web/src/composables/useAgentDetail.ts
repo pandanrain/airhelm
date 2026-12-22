@@ -99,6 +99,12 @@ function loadOrchChildrenFromCache() {
   } catch {}
 }
 
+function mayHaveOrchChildren(t: AgentTask | null | undefined): boolean {
+  if (!t || t.parentTaskId || isNativeAgentTask(t)) return false
+  if (orchChildren.value.length > 0) return true
+  return (t.chatHistory || []).some((m: any) => m && (m.messageKind === 'orch_report' || m.messageKind === 'orch_directive'))
+}
+
 async function refreshOrchChildren(force = false) {
   const pid = taskId.value
   if (!pid || !agentAuth.authenticated) return
@@ -1378,7 +1384,13 @@ function onDetailFilesSelected(e: Event) {
     } else {
       const reader = new FileReader()
       reader.onload = (re) => {
-        item.content = (re.target?.result as string)?.slice(0, 4000)
+        const raw = String(re.target?.result || '')
+        if (raw.length > 4000) {
+          item.content = raw.slice(0, 4000) + '\n... (已截断，仅保留前 4000 字符)'
+          toast.warning(`附件 ${file.name} 共 ${raw.length} 字符，已截断为前 4000 字符`)
+        } else {
+          item.content = raw
+        }
         detailFiles.value.push(item)
       }
       reader.readAsText(file)
@@ -1835,11 +1847,6 @@ async function handleSend(isUrgent = false) {
     }
     userPrompt.value = savedText
     detailFiles.value = savedFiles
-    if (actionReceipt.value) {
-      actionReceipt.value.status = 'failed'
-      actionReceipt.value.title = t('detail.receiptSendFailTitle')
-      actionReceipt.value.detail = err.message || t('detail.receiptNetErr')
-    }
     toast.error(err.message || t('detail.receiptSendFailed'))
   } finally {
     actionSubmitting.value = false
@@ -2154,6 +2161,42 @@ function formatKCount(count: number): string {
 
 
 
+function copyCodeBlockFromButton(btn: HTMLElement) {
+  try {
+    const codeBlock = btn.closest('.chat-code-block')
+    const codeEl = codeBlock?.querySelector('pre code')
+    const text = codeEl?.textContent || ''
+    if (!text) return
+    const onSuccess = () => {
+      const original = btn.textContent || t('chat.copyBtn')
+      btn.textContent = t('chat.copiedBtn')
+      btn.classList.add('is-copied')
+      setTimeout(() => {
+        btn.textContent = original
+        btn.classList.remove('is-copied')
+      }, 1500)
+    }
+    const fallbackCopy = () => {
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      document.body.removeChild(ta)
+      onSuccess()
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(onSuccess).catch(fallbackCopy)
+    } else {
+      fallbackCopy()
+    }
+  } catch (e) {
+    console.error('Failed to copy code block', e)
+  }
+}
+
 function handleChatClick(e: MouseEvent) {
   const target = e.target as HTMLElement | null
   if (!target) return
@@ -2172,9 +2215,7 @@ function handleChatClick(e: MouseEvent) {
   // 1. 代码块复制按钮事件代理
   const copyBtn = target.closest('.btn-copy-code') as HTMLElement | null
   if (copyBtn) {
-    if ((window as any).__copyCodeBlock) {
-      (window as any).__copyCodeBlock(copyBtn)
-    }
+    copyCodeBlockFromButton(copyBtn)
     return
   }
 
@@ -2206,54 +2247,7 @@ function handleVisibilityChange() {
 }
 
 onMounted(async () => {
-  window.addEventListener('visibilitychange', handleVisibilityChange);
-  (window as any).__previewChatImage = (src: string, title?: string) => {
-    openImagePreview(src, title)
-  }
-
-  (window as any).__copyCodeBlock = (btn: HTMLElement) => {
-    try {
-      const codeBlock = btn.closest('.chat-code-block')
-      const codeEl = codeBlock?.querySelector('pre code')
-      const text = codeEl?.textContent || ''
-      if (text) {
-        const onSuccess = () => {
-          const original = btn.textContent || t('chat.copyBtn')
-          btn.textContent = t('chat.copiedBtn')
-          btn.classList.add('is-copied')
-          setTimeout(() => {
-            btn.textContent = original
-            btn.classList.remove('is-copied')
-          }, 1500)
-        }
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(text).then(onSuccess).catch(() => {
-            const ta = document.createElement('textarea')
-            ta.value = text
-            ta.style.position = 'fixed'
-            ta.style.opacity = '0'
-            document.body.appendChild(ta)
-            ta.select()
-            document.execCommand('copy')
-            document.body.removeChild(ta)
-            onSuccess()
-          })
-        } else {
-          const ta = document.createElement('textarea')
-          ta.value = text
-          ta.style.position = 'fixed'
-          ta.style.opacity = '0'
-          document.body.appendChild(ta)
-          ta.select()
-          document.execCommand('copy')
-          document.body.removeChild(ta)
-          onSuccess()
-        }
-      }
-    } catch (e) {
-      console.error('Failed to copy code block', e)
-    }
-  }
+  window.addEventListener('visibilitychange', handleVisibilityChange)
 
   mountTimestamp = Date.now()
   isAwaitingAssistant.value = false
@@ -2292,9 +2286,11 @@ async function startDetailSync() {
 
   void syncWebPushSubscriptionIfEnabled()
   loadOrchChildrenFromCache()
-  refreshOrchChildren(true)
   // 2. 异步网络刷新
   fetchTask().then(() => {
+    if (mayHaveOrchChildren(task.value)) {
+      void refreshOrchChildren(true)
+    }
     // 普通受管任务当前直接在项目根目录执行，进入详情时从实际工作目录刷新 Diff。
     if (task.value?.id && !task.value.isExternalMirror && (task.value.worktreePath || task.value.repoPath)) {
       sendTaskAction(task.value.id, 'refresh_diff').catch(() => {})
@@ -2329,10 +2325,6 @@ onUnmounted(() => {
     } catch {}
   }
   window.removeEventListener('visibilitychange', handleVisibilityChange)
-  try {
-    delete (window as any).__previewChatImage
-    delete (window as any).__copyCodeBlock
-  } catch {}
   if (sseSource) {
     taskSseConnected.value = false
     taskSseReconnecting.value = false
@@ -2390,11 +2382,13 @@ watch([taskId, routeDeviceId], ([newId]) => {
     }
     displayedMessageCount.value = 15
     void syncWebPushSubscriptionIfEnabled()
-  loadOrchChildrenFromCache()
-    refreshOrchChildren(true)
+    loadOrchChildrenFromCache()
     connectTaskSSE()
     mountTimestamp = Date.now()
     fetchTask().then(() => {
+      if (mayHaveOrchChildren(task.value)) {
+        void refreshOrchChildren(true)
+      }
       if (task.value?.id && !task.value.isExternalMirror && (task.value.worktreePath || task.value.repoPath)) {
         sendTaskAction(task.value.id, 'refresh_diff').catch(() => {})
       }

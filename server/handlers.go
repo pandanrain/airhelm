@@ -705,479 +705,526 @@ func (s *Server) HandleHeartbeat(w http.ResponseWriter, r *http.Request) {
 
 	deletePrefix := deleteActionPrefix(deviceID)
 	b := s.broker
-	b.mu.Lock()
-	defer b.mu.Unlock()
 
-	if b.deletionStateErr != nil {
-		writeError(w, http.StatusServiceUnavailable, "会话删除记录不可用")
-		return
+	type heartbeatOutcome struct {
+		errStatus  int
+		errMsg     string
+		respBytes  []byte
+		pushEvents []webPushEvent
 	}
-	wasOnline, _, _ := b.deviceStatusLocked(deviceID)
-	prevTasksDigest := b.deviceTasksHomeDigestLocked(deviceID)
-	prevRepos := b.clientRepos[deviceID]
+	outcome := func() heartbeatOutcome {
+		b.mu.Lock()
+		defer b.mu.Unlock()
 
-	// 智能合并任务历史与队列元信息
-	ackedInHeartbeat := make(map[string]bool, len(req.CompletedActions))
-	for _, ack := range req.CompletedActions {
-		if ack.ID != "" {
-			ackedInHeartbeat[ack.ID] = true
+		if b.deletionStateErr != nil {
+			return heartbeatOutcome{errStatus: http.StatusServiceUnavailable, errMsg: "会话删除记录不可用"}
 		}
-	}
-	pendingResumeByTask := make(map[string]string)
-	for _, pAct := range b.pendingActions[deviceID] {
-		if pAct == nil || pAct.TaskID == "" || ackedInHeartbeat[pAct.ID] {
-			continue
-		}
-		switch pAct.Action {
-		case "correct", "prompt", "chat", "resume", "retry", "approve_gate", "approve_readonly":
-			pendingResumeByTask[pAct.TaskID] = pAct.Action
-		}
-	}
-	var oldTaskMap map[string]*proto.Task
-	if oldTasks, exists := b.clientTasks[deviceID]; exists && len(oldTasks) > 0 {
-		oldTaskMap = make(map[string]*proto.Task, len(oldTasks))
-		for _, ot := range oldTasks {
-			if ot != nil {
-				oldTaskMap[ot.ID] = ot
+		wasOnline, _, _ := b.deviceStatusLocked(deviceID)
+		prevTasksDigest := b.deviceTasksHomeDigestLocked(deviceID)
+		prevRepos := b.clientRepos[deviceID]
+
+		// 智能合并任务历史与队列元信息
+		ackedInHeartbeat := make(map[string]bool, len(req.CompletedActions))
+		for _, ack := range req.CompletedActions {
+			if ack.ID != "" {
+				ackedInHeartbeat[ack.ID] = true
 			}
 		}
-		for _, nt := range req.Tasks {
-			if nt == nil {
+		pendingStageByTask := make(map[string]string)
+		for _, pAct := range b.pendingActions[deviceID] {
+			if pAct == nil || pAct.TaskID == "" || ackedInHeartbeat[pAct.ID] {
 				continue
 			}
-			ot, ok := oldTaskMap[nt.ID]
-			if !ok || ot == nil {
-				continue
+			switch pAct.Action {
+			case "correct", "prompt", "chat", "resume", "retry", "approve_gate", "approve_readonly", "reject_gate":
+				pendingStageByTask[pAct.TaskID] = pAct.Action
 			}
-			isNativeTask := nt.IsExternalMirror || proto.IsNativeTaskID(nt.ID)
-			if isNativeTask {
-				if !nt.NativeHistoryReady {
-					nt.ChatHistory = ot.ChatHistory
+		}
+		var oldTaskMap map[string]*proto.Task
+		if oldTasks, exists := b.clientTasks[deviceID]; exists && len(oldTasks) > 0 {
+			oldTaskMap = make(map[string]*proto.Task, len(oldTasks))
+			for _, ot := range oldTasks {
+				if ot != nil {
+					oldTaskMap[ot.ID] = ot
 				}
-				nt.LastAction, nt.ActionPending = ot.LastAction, ot.ActionPending
-			} else {
-				for idx := range nt.Attachments {
-					if nt.Attachments[idx].Key == "" && idx < len(ot.Attachments) {
-						if ot.Attachments[idx].Name == nt.Attachments[idx].Name || nt.Attachments[idx].Name == "" {
-							nt.Attachments[idx].Key = ot.Attachments[idx].Key
-							nt.Attachments[idx].URL = ot.Attachments[idx].URL
-							nt.Attachments[idx].PreviewURL = ot.Attachments[idx].PreviewURL
-						}
-					}
+			}
+			for _, nt := range req.Tasks {
+				if nt == nil {
+					continue
 				}
-				if nt.DetailOmitted {
-					if len(ot.ChatHistory) > 0 {
+				ot, ok := oldTaskMap[nt.ID]
+				if !ok || ot == nil {
+					continue
+				}
+				isNativeTask := nt.IsExternalMirror || proto.IsNativeTaskID(nt.ID)
+				if isNativeTask {
+					if !nt.NativeHistoryReady {
 						nt.ChatHistory = ot.ChatHistory
 					}
-					if nt.DiffSummary == "" && ot.DiffSummary != "" {
-						nt.DiffSummary = ot.DiffSummary
-					}
-					if len(nt.LogSummary) == 0 && len(ot.LogSummary) > 0 {
-						nt.LogSummary = ot.LogSummary
-					}
-					nt.DetailOmitted = ot.DetailOmitted
-				} else if len(nt.ChatHistory) == 0 && len(ot.ChatHistory) > 0 {
-					nt.ChatHistory = ot.ChatHistory
+					nt.LastAction, nt.ActionPending = ot.LastAction, ot.ActionPending
 				} else {
-					for cIdx := range nt.ChatHistory {
-						if cIdx < len(ot.ChatHistory) {
-							for aIdx := range nt.ChatHistory[cIdx].Attachments {
-								if nt.ChatHistory[cIdx].Attachments[aIdx].Key == "" && aIdx < len(ot.ChatHistory[cIdx].Attachments) {
-									nt.ChatHistory[cIdx].Attachments[aIdx].Key = ot.ChatHistory[cIdx].Attachments[aIdx].Key
-									nt.ChatHistory[cIdx].Attachments[aIdx].URL = ot.ChatHistory[cIdx].Attachments[aIdx].URL
-									nt.ChatHistory[cIdx].Attachments[aIdx].PreviewURL = ot.ChatHistory[cIdx].Attachments[aIdx].PreviewURL
-								}
+					for idx := range nt.Attachments {
+						if nt.Attachments[idx].Key == "" && idx < len(ot.Attachments) {
+							if ot.Attachments[idx].Name == nt.Attachments[idx].Name || nt.Attachments[idx].Name == "" {
+								nt.Attachments[idx].Key = ot.Attachments[idx].Key
+								nt.Attachments[idx].URL = ot.Attachments[idx].URL
+								nt.Attachments[idx].PreviewURL = ot.Attachments[idx].PreviewURL
 							}
 						}
 					}
-					if len(ot.ChatHistory) > len(nt.ChatHistory) {
-						for idx := len(nt.ChatHistory); idx < len(ot.ChatHistory); idx++ {
-							candidate := ot.ChatHistory[idx]
-							candNorm := cleanContentForCompare(candidate.Content)
-							if candidate.Role != "user" || candNorm == "" || (!candidate.CreatedAt.IsZero() && time.Since(candidate.CreatedAt) > 30*time.Second) {
-								continue
-							}
-							isDup := false
-							for j := len(nt.ChatHistory) - 1; j >= 0 && j >= len(nt.ChatHistory)-5; j-- {
-								if nt.ChatHistory[j].Role == "user" && cleanContentForCompare(nt.ChatHistory[j].Content) == candNorm {
-									isDup = true
-									break
-								}
-							}
-							if !isDup {
-								nt.ChatHistory = append(nt.ChatHistory, candidate)
-							}
+					if nt.DetailOmitted {
+						if len(ot.ChatHistory) > 0 {
+							nt.ChatHistory = ot.ChatHistory
 						}
-					}
-
-					if len(nt.ChatHistory) > 1 {
-						cleaned := make([]proto.ChatMessage, 0, len(nt.ChatHistory))
-						for _, msg := range nt.ChatHistory {
-							if msg.Role == "user" && len(cleaned) > 0 {
-								msgNorm := cleanContentForCompare(msg.Content)
-								last := cleaned[len(cleaned)-1]
-								if last.Role == "user" && cleanContentForCompare(last.Content) == msgNorm {
-									continue
-								}
-								if last.Role == "assistant" && strings.TrimSpace(last.Content) == "" && len(last.Parts) == 0 && len(cleaned) > 1 {
-									prevUser := cleaned[len(cleaned)-2]
-									if prevUser.Role == "user" && cleanContentForCompare(prevUser.Content) == msgNorm {
-										cleaned = cleaned[:len(cleaned)-1]
-										continue
+						if nt.DiffSummary == "" && ot.DiffSummary != "" {
+							nt.DiffSummary = ot.DiffSummary
+						}
+						if len(nt.LogSummary) == 0 && len(ot.LogSummary) > 0 {
+							nt.LogSummary = ot.LogSummary
+						}
+						nt.DetailOmitted = ot.DetailOmitted
+					} else if len(nt.ChatHistory) == 0 && len(ot.ChatHistory) > 0 {
+						nt.ChatHistory = ot.ChatHistory
+					} else {
+						for cIdx := range nt.ChatHistory {
+							if cIdx < len(ot.ChatHistory) {
+								for aIdx := range nt.ChatHistory[cIdx].Attachments {
+									if nt.ChatHistory[cIdx].Attachments[aIdx].Key == "" && aIdx < len(ot.ChatHistory[cIdx].Attachments) {
+										nt.ChatHistory[cIdx].Attachments[aIdx].Key = ot.ChatHistory[cIdx].Attachments[aIdx].Key
+										nt.ChatHistory[cIdx].Attachments[aIdx].URL = ot.ChatHistory[cIdx].Attachments[aIdx].URL
+										nt.ChatHistory[cIdx].Attachments[aIdx].PreviewURL = ot.ChatHistory[cIdx].Attachments[aIdx].PreviewURL
 									}
 								}
 							}
-							cleaned = append(cleaned, msg)
 						}
-						nt.ChatHistory = cleaned
-					}
-				}
-			}
-
-			if len(ot.QueuedPrompts) > 0 {
-				consumedUserPrompts := make(map[string]bool)
-				for _, ch := range nt.ChatHistory {
-					if ch.Role == "user" && strings.TrimSpace(ch.Content) != "" {
-						consumedUserPrompts[strings.TrimSpace(ch.Content)] = true
-					}
-				}
-				if len(nt.QueuedPrompts) == 0 {
-					if nt.Status == proto.StatusRunning || nt.ActionPending == "prompt" {
-						for _, oq := range ot.QueuedPrompts {
-							p := strings.TrimSpace(oq.Prompt)
-							if p != "" && consumedUserPrompts[p] {
-								continue
+						if len(ot.ChatHistory) > len(nt.ChatHistory) {
+							for idx := len(nt.ChatHistory); idx < len(ot.ChatHistory); idx++ {
+								candidate := ot.ChatHistory[idx]
+								candNorm := cleanContentForCompare(candidate.Content)
+								if candidate.Role != "user" || candNorm == "" || (!candidate.CreatedAt.IsZero() && time.Since(candidate.CreatedAt) > 30*time.Second) {
+									continue
+								}
+								isDup := false
+								for j := len(nt.ChatHistory) - 1; j >= 0 && j >= len(nt.ChatHistory)-5; j-- {
+									if nt.ChatHistory[j].Role == "user" && cleanContentForCompare(nt.ChatHistory[j].Content) == candNorm {
+										isDup = true
+										break
+									}
+								}
+								if !isDup {
+									nt.ChatHistory = append(nt.ChatHistory, candidate)
+								}
 							}
-							nt.QueuedPrompts = append(nt.QueuedPrompts, oq)
+						}
+
+						if len(nt.ChatHistory) > 1 {
+							cleaned := make([]proto.ChatMessage, 0, len(nt.ChatHistory))
+							for _, msg := range nt.ChatHistory {
+								if msg.Role == "user" && len(cleaned) > 0 {
+									msgNorm := cleanContentForCompare(msg.Content)
+									last := cleaned[len(cleaned)-1]
+									if last.Role == "user" && cleanContentForCompare(last.Content) == msgNorm {
+										continue
+									}
+									if last.Role == "assistant" && strings.TrimSpace(last.Content) == "" && len(last.Parts) == 0 && len(cleaned) > 1 {
+										prevUser := cleaned[len(cleaned)-2]
+										if prevUser.Role == "user" && cleanContentForCompare(prevUser.Content) == msgNorm {
+											cleaned = cleaned[:len(cleaned)-1]
+											continue
+										}
+									}
+								}
+								cleaned = append(cleaned, msg)
+							}
+							nt.ChatHistory = cleaned
 						}
 					}
-				} else {
-					for i := range nt.QueuedPrompts {
-						nq := &nt.QueuedPrompts[i]
-						for _, oq := range ot.QueuedPrompts {
-							if oq.ID == nq.ID || (oq.Prompt != "" && strings.TrimSpace(oq.Prompt) == strings.TrimSpace(nq.Prompt)) {
-								if len(oq.Attachments) > 0 {
-									if len(nq.Attachments) == 0 {
-										nq.Attachments = oq.Attachments
-									} else {
-										for aIdx := range nq.Attachments {
-											if aIdx < len(oq.Attachments) {
-												if nq.Attachments[aIdx].Key == "" && oq.Attachments[aIdx].Key != "" {
-													nq.Attachments[aIdx].Key = oq.Attachments[aIdx].Key
-												}
-												if nq.Attachments[aIdx].URL == "" && oq.Attachments[aIdx].URL != "" {
-													nq.Attachments[aIdx].URL = oq.Attachments[aIdx].URL
-												}
-												if nq.Attachments[aIdx].PreviewURL == "" && oq.Attachments[aIdx].PreviewURL != "" {
-													nq.Attachments[aIdx].PreviewURL = oq.Attachments[aIdx].PreviewURL
-												}
-												if nq.Attachments[aIdx].Path == "" && oq.Attachments[aIdx].Path != "" {
-													nq.Attachments[aIdx].Path = oq.Attachments[aIdx].Path
-												}
-												if (nq.Attachments[aIdx].Type == "" || strings.HasPrefix(nq.Attachments[aIdx].Type, ".")) && oq.Attachments[aIdx].Type != "" {
-													nq.Attachments[aIdx].Type = oq.Attachments[aIdx].Type
+				}
+
+				if len(ot.QueuedPrompts) > 0 {
+					consumedUserPrompts := make(map[string]bool)
+					for _, ch := range nt.ChatHistory {
+						if ch.Role == "user" && strings.TrimSpace(ch.Content) != "" {
+							consumedUserPrompts[strings.TrimSpace(ch.Content)] = true
+						}
+					}
+					if len(nt.QueuedPrompts) == 0 {
+						if nt.Status == proto.StatusRunning || nt.ActionPending == "prompt" {
+							for _, oq := range ot.QueuedPrompts {
+								p := strings.TrimSpace(oq.Prompt)
+								if p != "" && consumedUserPrompts[p] {
+									continue
+								}
+								nt.QueuedPrompts = append(nt.QueuedPrompts, oq)
+							}
+						}
+					} else {
+						for i := range nt.QueuedPrompts {
+							nq := &nt.QueuedPrompts[i]
+							for _, oq := range ot.QueuedPrompts {
+								if oq.ID == nq.ID || (oq.Prompt != "" && strings.TrimSpace(oq.Prompt) == strings.TrimSpace(nq.Prompt)) {
+									if len(oq.Attachments) > 0 {
+										if len(nq.Attachments) == 0 {
+											nq.Attachments = oq.Attachments
+										} else {
+											for aIdx := range nq.Attachments {
+												if aIdx < len(oq.Attachments) {
+													if nq.Attachments[aIdx].Key == "" && oq.Attachments[aIdx].Key != "" {
+														nq.Attachments[aIdx].Key = oq.Attachments[aIdx].Key
+													}
+													if nq.Attachments[aIdx].URL == "" && oq.Attachments[aIdx].URL != "" {
+														nq.Attachments[aIdx].URL = oq.Attachments[aIdx].URL
+													}
+													if nq.Attachments[aIdx].PreviewURL == "" && oq.Attachments[aIdx].PreviewURL != "" {
+														nq.Attachments[aIdx].PreviewURL = oq.Attachments[aIdx].PreviewURL
+													}
+													if nq.Attachments[aIdx].Path == "" && oq.Attachments[aIdx].Path != "" {
+														nq.Attachments[aIdx].Path = oq.Attachments[aIdx].Path
+													}
+													if (nq.Attachments[aIdx].Type == "" || strings.HasPrefix(nq.Attachments[aIdx].Type, ".")) && oq.Attachments[aIdx].Type != "" {
+														nq.Attachments[aIdx].Type = oq.Attachments[aIdx].Type
+													}
 												}
 											}
 										}
 									}
+									break
 								}
-								break
+							}
+						}
+
+						ntIDSet := make(map[string]bool)
+						ntPromptSet := make(map[string]bool)
+						for _, q := range nt.QueuedPrompts {
+							if q.ID != "" {
+								ntIDSet[q.ID] = true
+							}
+							if p := strings.TrimSpace(q.Prompt); p != "" {
+								ntPromptSet[p] = true
+							}
+						}
+						for _, oq := range ot.QueuedPrompts {
+							trimmedPrompt := strings.TrimSpace(oq.Prompt)
+							if !ntIDSet[oq.ID] && !ntPromptSet[trimmedPrompt] && strings.HasPrefix(oq.ID, "q-") {
+								nt.QueuedPrompts = append(nt.QueuedPrompts, oq)
+								if oq.ID != "" {
+									ntIDSet[oq.ID] = true
+								}
+								if trimmedPrompt != "" {
+									ntPromptSet[trimmedPrompt] = true
+								}
 							}
 						}
 					}
+				}
 
-					ntIDSet := make(map[string]bool)
-					ntPromptSet := make(map[string]bool)
+				for i := range nt.QueuedPrompts {
+					nq := &nt.QueuedPrompts[i]
+					for aIdx := range nq.Attachments {
+						att := &nq.Attachments[aIdx]
+						if att.Key == "" && (att.URL == "" || !strings.HasPrefix(att.URL, "http")) {
+							allPool := append([]proto.TaskAttachment(nil), nt.Attachments...)
+							if ot != nil {
+								allPool = append(allPool, ot.Attachments...)
+							}
+							for _, ta := range allPool {
+								if (ta.Name != "" && ta.Name == att.Name) || (ta.Path != "" && strings.HasSuffix(ta.Path, att.Name)) {
+									if ta.Key != "" {
+										att.Key = ta.Key
+									}
+									if ta.URL != "" {
+										att.URL = ta.URL
+									}
+									if ta.PreviewURL != "" {
+										att.PreviewURL = ta.PreviewURL
+									}
+									if ta.Path != "" {
+										att.Path = ta.Path
+									}
+									if ta.Type != "" {
+										att.Type = ta.Type
+									}
+									break
+								}
+							}
+						}
+					}
+				}
+
+				if len(nt.QueuedPrompts) > 0 {
+					consumedUserPrompts := make(map[string]bool)
+					for _, ch := range nt.ChatHistory {
+						if ch.Role == "user" && strings.TrimSpace(ch.Content) != "" {
+							consumedUserPrompts[strings.TrimSpace(ch.Content)] = true
+						}
+					}
+					deduped := make([]proto.QueuedPromptItem, 0, len(nt.QueuedPrompts))
+					seenIDs := make(map[string]bool)
+					seenPrompts := make(map[string]bool)
 					for _, q := range nt.QueuedPrompts {
+						p := strings.TrimSpace(q.Prompt)
+						if p == "" && len(q.Attachments) == 0 {
+							continue
+						}
+						if p != "" && consumedUserPrompts[p] {
+							continue
+						}
+						if (q.ID != "" && seenIDs[q.ID]) || (p != "" && seenPrompts[p]) {
+							continue
+						}
 						if q.ID != "" {
-							ntIDSet[q.ID] = true
+							seenIDs[q.ID] = true
 						}
-						if p := strings.TrimSpace(q.Prompt); p != "" {
-							ntPromptSet[p] = true
+						if p != "" {
+							seenPrompts[p] = true
 						}
+						deduped = append(deduped, q)
 					}
-					for _, oq := range ot.QueuedPrompts {
-						trimmedPrompt := strings.TrimSpace(oq.Prompt)
-						if !ntIDSet[oq.ID] && !ntPromptSet[trimmedPrompt] && strings.HasPrefix(oq.ID, "q-") {
-							nt.QueuedPrompts = append(nt.QueuedPrompts, oq)
-							if oq.ID != "" {
-								ntIDSet[oq.ID] = true
-							}
-							if trimmedPrompt != "" {
-								ntPromptSet[trimmedPrompt] = true
-							}
-						}
-					}
+					nt.QueuedPrompts = deduped
 				}
-			}
-
-			for i := range nt.QueuedPrompts {
-				nq := &nt.QueuedPrompts[i]
-				for aIdx := range nq.Attachments {
-					att := &nq.Attachments[aIdx]
-					if att.Key == "" && (att.URL == "" || !strings.HasPrefix(att.URL, "http")) {
-						allPool := append([]proto.TaskAttachment(nil), nt.Attachments...)
-						if ot != nil {
-							allPool = append(allPool, ot.Attachments...)
-						}
-						for _, ta := range allPool {
-							if (ta.Name != "" && ta.Name == att.Name) || (ta.Path != "" && strings.HasSuffix(ta.Path, att.Name)) {
-								if ta.Key != "" {
-									att.Key = ta.Key
-								}
-								if ta.URL != "" {
-									att.URL = ta.URL
-								}
-								if ta.PreviewURL != "" {
-									att.PreviewURL = ta.PreviewURL
-								}
-								if ta.Path != "" {
-									att.Path = ta.Path
-								}
-								if ta.Type != "" {
-									att.Type = ta.Type
-								}
-								break
-							}
-						}
-					}
-				}
-			}
-
-			if len(nt.QueuedPrompts) > 0 {
-				consumedUserPrompts := make(map[string]bool)
-				for _, ch := range nt.ChatHistory {
-					if ch.Role == "user" && strings.TrimSpace(ch.Content) != "" {
-						consumedUserPrompts[strings.TrimSpace(ch.Content)] = true
-					}
-				}
-				deduped := make([]proto.QueuedPromptItem, 0, len(nt.QueuedPrompts))
-				seenIDs := make(map[string]bool)
-				seenPrompts := make(map[string]bool)
-				for _, q := range nt.QueuedPrompts {
-					p := strings.TrimSpace(q.Prompt)
-					if p == "" && len(q.Attachments) == 0 {
-						continue
-					}
-					if p != "" && consumedUserPrompts[p] {
-						continue
-					}
-					if (q.ID != "" && seenIDs[q.ID]) || (p != "" && seenPrompts[p]) {
-						continue
-					}
-					if q.ID != "" {
-						seenIDs[q.ID] = true
-					}
-					if p != "" {
-						seenPrompts[p] = true
-					}
-					deduped = append(deduped, q)
-				}
-				nt.QueuedPrompts = deduped
-			}
-			if len(nt.QueuedPrompts) > 0 && nt.Status != proto.StatusPaused && nt.Status != proto.StatusFailed {
-				nt.Status = proto.StatusRunning
-			}
-			if pendingAction, hasPending := pendingResumeByTask[nt.ID]; hasPending {
-				if nt.ActionPending == "" {
-					nt.ActionPending = pendingAction
-				}
-				if nt.Status != proto.StatusRunning && nt.Status != proto.StatusPaused && nt.Status != proto.StatusFailed {
+				if len(nt.QueuedPrompts) > 0 && nt.Status != proto.StatusPaused && nt.Status != proto.StatusFailed {
 					nt.Status = proto.StatusRunning
 				}
-			}
-		}
-	}
-
-	filteredTasks := make([]*proto.Task, 0, len(req.Tasks))
-	reportedMap := make(map[string]bool, len(req.Tasks))
-	for _, t := range req.Tasks {
-		if t == nil {
-			continue
-		}
-		if b.isTaskDeletedLocked(deviceID, t) {
-			hasPendingDel := false
-			for _, pAct := range b.pendingActions[deviceID] {
-				if pAct != nil && (pAct.TaskID == t.ID || proto.StripEnginePrefix(pAct.TaskID) == proto.StripEnginePrefix(t.ID)) && pAct.Action == "delete" {
-					hasPendingDel = true
-					break
+				if pendingAction, hasPending := pendingStageByTask[nt.ID]; hasPending {
+					if nt.ActionPending == "" {
+						nt.ActionPending = pendingAction
+					}
+					switch pendingAction {
+					case "reject_gate":
+						if nt.Status == proto.StatusWaitingApproval {
+							nt.Status = proto.StatusPaused
+							nt.PendingApproval = nil
+							if ot != nil && ot.CurrentStage != "" {
+								nt.CurrentStage = ot.CurrentStage
+							}
+						}
+					case "approve_gate", "approve_readonly":
+						wasWaiting := nt.Status == proto.StatusWaitingApproval
+						nt.PendingApproval = nil
+						if pendingAction == "approve_readonly" {
+							nt.ApprovalMode = "read-only"
+						}
+						if nt.Status != proto.StatusRunning && nt.Status != proto.StatusPaused && nt.Status != proto.StatusFailed {
+							nt.Status = proto.StatusRunning
+						}
+						if wasWaiting && ot != nil && ot.CurrentStage != "" {
+							nt.CurrentStage = ot.CurrentStage
+						}
+					default:
+						if nt.Status != proto.StatusRunning && nt.Status != proto.StatusPaused && nt.Status != proto.StatusFailed {
+							nt.Status = proto.StatusRunning
+						}
+					}
 				}
 			}
-			if !hasPendingDel {
-				for _, hAct := range b.actionHistory {
-					if hAct != nil && strings.HasPrefix(hAct.ID, deletePrefix) && (hAct.TaskID == t.ID || proto.StripEnginePrefix(hAct.TaskID) == proto.StripEnginePrefix(t.ID)) && hAct.Action == "delete" && (strings.EqualFold(hAct.Status, "ACKED") || strings.EqualFold(hAct.Status, "completed")) {
+		}
+
+		filteredTasks := make([]*proto.Task, 0, len(req.Tasks))
+		reportedMap := make(map[string]bool, len(req.Tasks))
+		for _, t := range req.Tasks {
+			if t == nil {
+				continue
+			}
+			if b.isTaskDeletedLocked(deviceID, t) {
+				hasPendingDel := false
+				for _, pAct := range b.pendingActions[deviceID] {
+					if pAct != nil && (pAct.TaskID == t.ID || proto.StripEnginePrefix(pAct.TaskID) == proto.StripEnginePrefix(t.ID)) && pAct.Action == "delete" {
 						hasPendingDel = true
 						break
 					}
 				}
-			}
-			if !hasPendingDel {
-				delCmd := &proto.ActionCommand{
-					ID:        fmt.Sprintf("%s%s-%d", deletePrefix, t.ID, time.Now().UnixNano()),
-					TaskID:    t.ID,
-					Action:    "delete",
-					Status:    "pending",
-					CreatedAt: time.Now(),
+				if !hasPendingDel {
+					for _, hAct := range b.actionHistory {
+						if hAct != nil && strings.HasPrefix(hAct.ID, deletePrefix) && (hAct.TaskID == t.ID || proto.StripEnginePrefix(hAct.TaskID) == proto.StripEnginePrefix(t.ID)) && hAct.Action == "delete" && (strings.EqualFold(hAct.Status, "ACKED") || strings.EqualFold(hAct.Status, "completed")) {
+							hasPendingDel = true
+							break
+						}
+					}
 				}
-				b.pendingActions[deviceID] = append(b.pendingActions[deviceID], delCmd)
-				b.actionHistory[delCmd.ID] = delCmd
-				b.deletionStateDirty = true
+				if !hasPendingDel {
+					delCmd := &proto.ActionCommand{
+						ID:        fmt.Sprintf("%s%s-%d", deletePrefix, t.ID, time.Now().UnixNano()),
+						TaskID:    t.ID,
+						Action:    "delete",
+						Status:    "pending",
+						CreatedAt: time.Now(),
+					}
+					b.pendingActions[deviceID] = append(b.pendingActions[deviceID], delCmd)
+					b.actionHistory[delCmd.ID] = delCmd
+					b.deletionStateDirty = true
+				}
+				continue
 			}
-			continue
+			filteredTasks = append(filteredTasks, t)
+			reportedMap[t.ID] = true
 		}
-		filteredTasks = append(filteredTasks, t)
-		reportedMap[t.ID] = true
-	}
-	acceptedTasks := filteredTasks
+		acceptedTasks := filteredTasks
 
-	if oldTasks, exists := b.clientTasks[deviceID]; exists {
-		for _, ot := range oldTasks {
-			if ot != nil && !reportedMap[ot.ID] && time.Since(ot.CreatedAt) < 60*time.Second {
-				if !b.isTaskDeletedLocked(deviceID, ot) {
-					filteredTasks = append([]*proto.Task{ot}, filteredTasks...)
-					reportedMap[ot.ID] = true
+		if oldTasks, exists := b.clientTasks[deviceID]; exists {
+			for _, ot := range oldTasks {
+				if ot != nil && !reportedMap[ot.ID] && time.Since(ot.CreatedAt) < 60*time.Second {
+					if !b.isTaskDeletedLocked(deviceID, ot) {
+						filteredTasks = append([]*proto.Task{ot}, filteredTasks...)
+						reportedMap[ot.ID] = true
+					}
 				}
 			}
 		}
-	}
 
-	b.clientTasks[deviceID] = filteredTasks
-	b.clientHostname[deviceID] = req.Hostname
-	reposChanged := false
-	if req.AvailableRepos != nil {
-		reposChanged = !slices.Equal(prevRepos, req.AvailableRepos)
-		b.clientRepos[deviceID] = req.AvailableRepos
-		if len(req.AvailableRepos) == 0 {
-			delete(b.clientRepoDetails, deviceID)
-		}
-	}
-	if req.RepoDetails != nil {
-		rdMap := make(map[string]proto.RepoSummary)
-		for _, rd := range req.RepoDetails {
-			if rd.Name != "" {
-				rdMap[rd.Name] = rd
+		b.clientTasks[deviceID] = filteredTasks
+		b.clientHostname[deviceID] = req.Hostname
+		reposChanged := false
+		if req.AvailableRepos != nil {
+			reposChanged = !slices.Equal(prevRepos, req.AvailableRepos)
+			b.clientRepos[deviceID] = req.AvailableRepos
+			if len(req.AvailableRepos) == 0 {
+				delete(b.clientRepoDetails, deviceID)
 			}
 		}
-		b.clientRepoDetails[deviceID] = rdMap
-	}
-	if req.SourcePlugins != nil {
-		b.clientSourcePlugins[deviceID] = req.SourcePlugins
-	}
-	if len(req.SourceItems) > 0 {
-		if b.clientSourceItems[deviceID] == nil {
-			b.clientSourceItems[deviceID] = make(map[string][]proto.SourceItem)
+		if req.RepoDetails != nil {
+			rdMap := make(map[string]proto.RepoSummary)
+			for _, rd := range req.RepoDetails {
+				if rd.Name != "" {
+					rdMap[rd.Name] = rd
+				}
+			}
+			b.clientRepoDetails[deviceID] = rdMap
 		}
-		for pluginID, items := range req.SourceItems {
-			b.clientSourceItems[deviceID][pluginID] = items
+		if req.SourcePlugins != nil {
+			b.clientSourcePlugins[deviceID] = req.SourcePlugins
 		}
-	}
-	for _, res := range req.SourceResults {
-		if res.PluginID != "" && len(res.Items) > 0 && res.Error == "" {
+		if len(req.SourceItems) > 0 {
 			if b.clientSourceItems[deviceID] == nil {
 				b.clientSourceItems[deviceID] = make(map[string][]proto.SourceItem)
 			}
-			b.clientSourceItems[deviceID][res.PluginID] = res.Items
+			for pluginID, items := range req.SourceItems {
+				b.clientSourceItems[deviceID][pluginID] = items
+			}
 		}
-		if res.RequestID != "" {
-			if ch, ok := b.sourceWaiters[res.RequestID]; ok {
-				select {
-				case ch <- res:
-				default:
+		for _, res := range req.SourceResults {
+			if res.PluginID != "" && len(res.Items) > 0 && res.Error == "" {
+				if b.clientSourceItems[deviceID] == nil {
+					b.clientSourceItems[deviceID] = make(map[string][]proto.SourceItem)
 				}
-				delete(b.sourceWaiters, res.RequestID)
+				b.clientSourceItems[deviceID][res.PluginID] = res.Items
 			}
-		}
-	}
-	if len(req.Engines) > 0 {
-		b.clientEngines[deviceID] = req.Engines
-	}
-	if req.DoctorReport != nil {
-		b.clientDoctor[deviceID] = req.DoctorReport
-	}
-	b.lastHeartbeat[deviceID] = time.Now()
-
-	anyTaskChanged := len(filteredTasks) != len(oldTaskMap)
-	anyStructuralChange := anyTaskChanged
-	var pushEvents []webPushEvent
-	for _, t := range acceptedTasks {
-		if t != nil && t.ID != "" {
-			t.SyncLastMessageMeta()
-			b.SetTaskDevice(t.ID, deviceID)
-			prev := oldTaskMap[t.ID]
-			if ev, shouldPush := buildTaskWebPushEvent(deviceID, prev, t, wasOnline); shouldPush {
-				pushEvents = append(pushEvents, ev)
-			}
-			if prev == nil || prev.Status != t.Status || prev.IsArchived != t.IsArchived ||
-				prev.IsPinned != t.IsPinned || prev.Title != t.Title || prev.ActionPending != t.ActionPending ||
-				(len(prev.ChatHistory) == 0 && len(t.ChatHistory) > 0) {
-				anyStructuralChange = true
-			}
-			if taskSnapshotChanged(prev, t) {
-				anyTaskChanged = true
-				b.BroadcastTask(deviceID, t)
-			} else if prev != nil {
-				t.SyncRevision = prev.SyncRevision
-			}
-		}
-	}
-	nextTasksDigest := b.deviceTasksHomeDigestLocked(deviceID)
-	if anyTaskChanged || reposChanged || !wasOnline || prevTasksDigest != nextTasksDigest {
-		b.InvalidateDeviceCachesLocked(deviceID)
-	}
-	if !wasOnline {
-		b.NotifyHomeEvent(deviceID, "devices")
-	} else if prevTasksDigest != nextTasksDigest {
-		b.NotifyHomeEvent(deviceID, "tasks")
-	}
-
-	if len(req.CompletedActions) > 0 {
-		for _, ack := range req.CompletedActions {
-			if ack.Action == proto.AgentUpdateAction {
-				continue
-			}
-			if proto.IsNativeTaskID(ack.TaskID) && ack.Action != "delete" {
-				b.acceptNativeACKLocked(deviceID, ack)
-				continue
-			}
-			if ack.ID != "" {
-				if ch, ok := b.actionWaiters[ack.ID]; ok {
-					delete(b.actionWaiters, ack.ID)
+			if res.RequestID != "" {
+				if ch, ok := b.sourceWaiters[res.RequestID]; ok {
 					select {
-					case ch <- ack:
+					case ch <- res:
 					default:
 					}
+					delete(b.sourceWaiters, res.RequestID)
 				}
 			}
-			var act *proto.ActionCommand
-			if existing, exists := b.actionHistory[ack.ID]; exists {
-				if existing.Action == "delete" && strings.HasPrefix(existing.ID, "act-del-") && !strings.HasPrefix(existing.ID, deletePrefix) {
+		}
+		if len(req.Engines) > 0 {
+			b.clientEngines[deviceID] = req.Engines
+		}
+		if req.DoctorReport != nil {
+			b.clientDoctor[deviceID] = req.DoctorReport
+		}
+		b.lastHeartbeat[deviceID] = time.Now()
+
+		anyTaskChanged := len(filteredTasks) != len(oldTaskMap)
+		anyStructuralChange := anyTaskChanged
+		var pushEvents []webPushEvent
+		for _, t := range acceptedTasks {
+			if t != nil && t.ID != "" {
+				t.SyncLastMessageMeta()
+				b.SetTaskDevice(t.ID, deviceID)
+				prev := oldTaskMap[t.ID]
+				if ev, shouldPush := buildTaskWebPushEvent(deviceID, prev, t, wasOnline); shouldPush {
+					pushEvents = append(pushEvents, ev)
+				}
+				if prev == nil || prev.Status != t.Status || prev.IsArchived != t.IsArchived ||
+					prev.IsPinned != t.IsPinned || prev.Title != t.Title || prev.ActionPending != t.ActionPending ||
+					(len(prev.ChatHistory) == 0 && len(t.ChatHistory) > 0) {
+					anyStructuralChange = true
+				}
+				if taskSnapshotChanged(prev, t) {
+					anyTaskChanged = true
+					b.BroadcastTask(deviceID, t)
+				} else if prev != nil {
+					t.SyncRevision = prev.SyncRevision
+				}
+			}
+		}
+		nextTasksDigest := b.deviceTasksHomeDigestLocked(deviceID)
+		if anyTaskChanged || reposChanged || !wasOnline || prevTasksDigest != nextTasksDigest {
+			b.InvalidateDeviceCachesLocked(deviceID)
+		}
+		if !wasOnline {
+			b.NotifyHomeEvent(deviceID, "devices")
+		} else if prevTasksDigest != nextTasksDigest {
+			b.NotifyHomeEvent(deviceID, "tasks")
+		}
+
+		if len(req.CompletedActions) > 0 {
+			for _, ack := range req.CompletedActions {
+				if ack.Action == proto.AgentUpdateAction {
 					continue
 				}
-				act = existing
-				act.Status = strings.ToLower(ack.Status)
-				act.ErrorMessage = ack.Error
-				act.CompletedAt = time.Now()
-			}
-			if strings.EqualFold(ack.Status, "failed") {
-				actionName := ack.Action
-				if actionName == "" && act != nil {
-					actionName = act.Action
+				if proto.IsNativeTaskID(ack.TaskID) && ack.Action != "delete" {
+					b.acceptNativeACKLocked(deviceID, ack)
+					continue
 				}
-				if actionName == "claim" {
+				if ack.ID != "" {
+					if ch, ok := b.actionWaiters[ack.ID]; ok {
+						delete(b.actionWaiters, ack.ID)
+						select {
+						case ch <- ack:
+						default:
+						}
+					}
+				}
+				var act *proto.ActionCommand
+				if existing, exists := b.actionHistory[ack.ID]; exists {
+					if existing.Action == "delete" && strings.HasPrefix(existing.ID, "act-del-") && !strings.HasPrefix(existing.ID, deletePrefix) {
+						continue
+					}
+					act = existing
+					act.Status = strings.ToLower(ack.Status)
+					act.ErrorMessage = ack.Error
+					act.CompletedAt = time.Now()
+				}
+				if strings.EqualFold(ack.Status, "failed") {
+					actionName := ack.Action
+					if actionName == "" && act != nil {
+						actionName = act.Action
+					}
+					if actionName == "claim" {
+						targetTaskID := ack.TaskID
+						if targetTaskID == "" && act != nil {
+							targetTaskID = act.TaskID
+							if targetTaskID == "" && act.Payload != nil {
+								targetTaskID, _ = act.Payload["task_id"].(string)
+							}
+						}
+						if targetTaskID != "" {
+							for _, t := range b.clientTasks[deviceID] {
+								if t != nil && t.ID == targetTaskID {
+									t.Status = proto.StatusFailed
+									t.ErrorMessage = ack.Error
+									t.CurrentStage = fmt.Sprintf("❌ 任务建单失败: %s", ack.Error)
+									t.LogSummary = append(t.LogSummary, fmt.Sprintf("❌ 本地调度执行失败: %s", ack.Error))
+									t.UpdatedAt = time.Now()
+									b.BroadcastTask(deviceID, t)
+									break
+								}
+							}
+						}
+					}
+				} else if strings.EqualFold(ack.Status, "acked") || strings.EqualFold(ack.Status, "completed") {
 					targetTaskID := ack.TaskID
 					if targetTaskID == "" && act != nil {
 						targetTaskID = act.TaskID
-						if targetTaskID == "" && act.Payload != nil {
-							targetTaskID, _ = act.Payload["task_id"].(string)
-						}
 					}
-					if targetTaskID != "" {
+					if targetTaskID != "" && act != nil && (act.Action == "pause" || act.Action == "stop") {
 						for _, t := range b.clientTasks[deviceID] {
 							if t != nil && t.ID == targetTaskID {
-								t.Status = proto.StatusFailed
-								t.ErrorMessage = ack.Error
-								t.CurrentStage = fmt.Sprintf("❌ 任务建单失败: %s", ack.Error)
-								t.LogSummary = append(t.LogSummary, fmt.Sprintf("❌ 本地调度执行失败: %s", ack.Error))
+								t.Status = proto.StatusPaused
+								t.CurrentStage = "⏸️ 排查进程已平滑中止"
 								t.UpdatedAt = time.Now()
 								b.BroadcastTask(deviceID, t)
 								break
@@ -1185,140 +1232,142 @@ func (s *Server) HandleHeartbeat(w http.ResponseWriter, r *http.Request) {
 						}
 					}
 				}
-			} else if strings.EqualFold(ack.Status, "acked") || strings.EqualFold(ack.Status, "completed") {
-				targetTaskID := ack.TaskID
-				if targetTaskID == "" && act != nil {
-					targetTaskID = act.TaskID
-				}
-				if targetTaskID != "" && act != nil && (act.Action == "pause" || act.Action == "stop") {
-					for _, t := range b.clientTasks[deviceID] {
-						if t != nil && t.ID == targetTaskID {
-							t.Status = proto.StatusPaused
-							t.CurrentStage = "⏸️ 排查进程已平滑中止"
-							t.UpdatedAt = time.Now()
-							b.BroadcastTask(deviceID, t)
-							break
+
+				if pendingList, ok := b.pendingActions[deviceID]; ok {
+					newPending := make([]*proto.ActionCommand, 0, len(pendingList))
+					for _, pAct := range pendingList {
+						if pAct == nil {
+							continue
 						}
-					}
-				}
-			}
-
-			if pendingList, ok := b.pendingActions[deviceID]; ok {
-				newPending := make([]*proto.ActionCommand, 0, len(pendingList))
-				for _, pAct := range pendingList {
-					if pAct == nil {
-						continue
-					}
-					if pAct.ID == ack.ID {
-						if pAct.Action == "delete" {
-							b.deletionStateDirty = true
+						if pAct.ID == ack.ID {
+							if pAct.Action == "delete" {
+								b.deletionStateDirty = true
+							}
+							continue
 						}
-						continue
+						newPending = append(newPending, pAct)
 					}
-					newPending = append(newPending, pAct)
-				}
-				b.pendingActions[deviceID] = newPending
-			}
-		}
-	}
-
-	if b.deletionStateDirty {
-		if err := b.persistDeletionsLocked(); err != nil {
-			log.Printf("[AgentServer] 无法保存会话删除记录: %v", err)
-			writeError(w, http.StatusServiceUnavailable, "无法保存会话删除记录，请重试")
-			return
-		}
-		b.deletionStateDirty = false
-	}
-
-	pending := b.pendingActions[deviceID]
-	actions := pending[:0]
-	for _, act := range pending {
-		if act == nil {
-			continue
-		}
-		if act.Action == "refresh_engines" && time.Since(act.CreatedAt) >= engineRefreshTimeout {
-			continue
-		}
-		if act.Action == "room_prompt" && act.TaskID != "" && b.isTaskDeletedLocked(deviceID, &proto.Task{ID: act.TaskID}) {
-			act.TaskID = ""
-			if act.Payload != nil {
-				act.Payload["localTaskId"] = ""
-			}
-		}
-		if act.Action != "delete" && b.isTaskDeletedLocked(deviceID, &proto.Task{ID: act.TaskID}) {
-			delete(b.actionHistory, act.ID)
-			continue
-		}
-		if act.Status == "pending" {
-			act.Status = "delivered"
-		}
-		actions = append(actions, act)
-	}
-	clear(pending[len(actions):])
-	b.pendingActions[deviceID] = actions
-
-	for k, lastTime := range b.lastHeartbeat {
-		if time.Since(lastTime) > 7*24*time.Hour {
-			delete(b.clientTasks, k)
-			delete(b.clientHostname, k)
-			delete(b.clientRepos, k)
-			delete(b.clientRepoDetails, k)
-			delete(b.clientDoctor, k)
-			delete(b.clientEngines, k)
-			delete(b.agentRuntimes, k)
-			delete(b.lastHeartbeat, k)
-			var pendingDeletes []*proto.ActionCommand
-			for _, act := range b.pendingActions[k] {
-				if act != nil && act.Action == "delete" {
-					pendingDeletes = append(pendingDeletes, act)
+					b.pendingActions[deviceID] = newPending
 				}
 			}
-			if len(pendingDeletes) == 0 {
-				delete(b.pendingActions, k)
-			} else {
-				b.pendingActions[k] = pendingDeletes
+		}
+
+		if b.deletionStateDirty {
+			if err := b.persistDeletionsLocked(); err != nil {
+				log.Printf("[AgentServer] 无法保存会话删除记录: %v", err)
+				return heartbeatOutcome{errStatus: http.StatusServiceUnavailable, errMsg: "无法保存会话删除记录，请重试"}
 			}
-			if b.sqlite != nil && len(pendingDeletes) == 0 {
-				_ = b.sqlite.deleteDevice(k)
+			b.deletionStateDirty = false
+		}
+
+		pending := b.pendingActions[deviceID]
+		actions := pending[:0]
+		for _, act := range pending {
+			if act == nil {
+				continue
+			}
+			if act.Action == "refresh_engines" && time.Since(act.CreatedAt) >= engineRefreshTimeout {
+				continue
+			}
+			if act.Action == "room_prompt" && act.TaskID != "" && b.isTaskDeletedLocked(deviceID, &proto.Task{ID: act.TaskID}) {
+				act.TaskID = ""
+				if act.Payload != nil {
+					act.Payload["localTaskId"] = ""
+				}
+			}
+			if act.Action != "delete" && b.isTaskDeletedLocked(deviceID, &proto.Task{ID: act.TaskID}) {
+				delete(b.actionHistory, act.ID)
+				continue
+			}
+			if act.Status == "pending" {
+				act.Status = "delivered"
+			}
+			actions = append(actions, act)
+		}
+		clear(pending[len(actions):])
+		b.pendingActions[deviceID] = actions
+
+		for k, lastTime := range b.lastHeartbeat {
+			if time.Since(lastTime) > 7*24*time.Hour {
+				delete(b.clientTasks, k)
+				delete(b.clientHostname, k)
+				delete(b.clientRepos, k)
+				delete(b.clientRepoDetails, k)
+				delete(b.clientDoctor, k)
+				delete(b.clientEngines, k)
+				delete(b.agentRuntimes, k)
+				delete(b.lastHeartbeat, k)
+				var pendingDeletes []*proto.ActionCommand
+				for _, act := range b.pendingActions[k] {
+					if act != nil && act.Action == "delete" {
+						pendingDeletes = append(pendingDeletes, act)
+					}
+				}
+				if len(pendingDeletes) == 0 {
+					delete(b.pendingActions, k)
+				} else {
+					b.pendingActions[k] = pendingDeletes
+				}
+				if b.sqlite != nil && len(pendingDeletes) == 0 {
+					_ = b.sqlite.deleteDevice(k)
+				}
 			}
 		}
-	}
 
-	if len(b.actionHistory) > 2000 {
-		cutoff := time.Now().Add(-24 * time.Hour)
-		for id, act := range b.actionHistory {
-			if act == nil || (act.Action != "delete" && act.CreatedAt.Before(cutoff)) {
-				delete(b.actionHistory, id)
+		if len(b.actionHistory) > 2000 {
+			cutoff := time.Now().Add(-24 * time.Hour)
+			for id, act := range b.actionHistory {
+				if act == nil || (act.Action != "delete" && act.CreatedAt.Before(cutoff)) {
+					delete(b.actionHistory, id)
+				}
 			}
 		}
-	}
-	if len(b.deletedTasks) > 1000 {
-		cutoffDel := time.Now().Add(-60 * 24 * time.Hour)
-		for key, ts := range b.deletedTasks {
-			if !ts.IsZero() && ts.Before(cutoffDel) {
-				delete(b.deletedTasks, key)
-				b.deletionStateDirty = true
+		if len(b.deletedTasks) > 1000 {
+			cutoffDel := time.Now().Add(-60 * 24 * time.Hour)
+			for key, ts := range b.deletedTasks {
+				if !ts.IsZero() && ts.Before(cutoffDel) {
+					delete(b.deletedTasks, key)
+					b.deletionStateDirty = true
+				}
 			}
 		}
-	}
 
-	activeSubscribedTasks := b.GetActiveSubscribedTasks(deviceID)
-	update := b.observeAgentUpdateLocked(deviceID, req.AgentRuntime, req.CompletedActions, len(actions) == 0)
-	b.persistDeviceLocked(deviceID, !wasOnline || anyStructuralChange || reposChanged || len(req.CompletedActions) > 0 || len(actions) > 0)
-	if len(pushEvents) > 0 {
-		s.dispatchWebPushEvents(pushEvents)
-	}
+		activeSubscribedTasks := b.GetActiveSubscribedTasks(deviceID)
+		update := b.observeAgentUpdateLocked(deviceID, req.AgentRuntime, req.CompletedActions, len(actions) == 0)
+		b.persistDeviceLocked(deviceID, !wasOnline || anyStructuralChange || reposChanged || len(req.CompletedActions) > 0 || len(actions) > 0)
 
+		respBytes, encErr := json.Marshal(proto.HeartbeatResponse{
+			AgentUpdate:           update,
+			Code:                  0,
+			Message:               "success",
+			Actions:               actions,
+			ActiveSubscribedTasks: activeSubscribedTasks,
+			NeedMetaSync:          !wasOnline,
+		})
+		if encErr != nil {
+			return heartbeatOutcome{
+				errStatus:  http.StatusInternalServerError,
+				errMsg:     "encode heartbeat response failed",
+				pushEvents: pushEvents,
+			}
+		}
+		return heartbeatOutcome{
+			respBytes:  respBytes,
+			pushEvents: pushEvents,
+		}
+	}()
+
+	// Dispatch WebPush notifications and write the HTTP response outside b.mu
+	// to avoid lock-order inversion with PairingStore (ps.mu <-> b.mu).
+	if len(outcome.pushEvents) > 0 {
+		s.dispatchWebPushEvents(outcome.pushEvents)
+	}
+	if outcome.errStatus != 0 {
+		writeError(w, outcome.errStatus, outcome.errMsg)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(proto.HeartbeatResponse{
-		AgentUpdate:           update,
-		Code:                  0,
-		Message:               "success",
-		Actions:               actions,
-		ActiveSubscribedTasks: activeSubscribedTasks,
-		NeedMetaSync:          !wasOnline,
-	})
+	_, _ = w.Write(outcome.respBytes)
 }
 
 // ============================================================================
@@ -1356,6 +1405,11 @@ func (s *Server) HandleGetStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+const (
+	maxSessionTasksCacheEntries = 256
+	sessionTasksCacheTTL        = 10 * time.Minute
+)
+
 func (s *Server) HandleGetTasks(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -1378,7 +1432,7 @@ func (s *Server) HandleGetTasks(w http.ResponseWriter, r *http.Request) {
 	if !isRefresh {
 		b.mu.RLock()
 		if cached, ok := b.sessionTasksCache[cacheKey]; ok &&
-			slices.Equal(cached.deviceIDs, deviceIDs) && time.Since(cached.cachedAt) < 10*time.Minute {
+			slices.Equal(cached.deviceIDs, deviceIDs) && time.Since(cached.cachedAt) < sessionTasksCacheTTL {
 			activeClients, activeHost := b.getActiveClientInfoLocked(deviceIDs)
 			tasks := cached.tasks
 			total := cached.total
@@ -1553,13 +1607,40 @@ func (s *Server) HandleGetTasks(w http.ResponseWriter, r *http.Request) {
 	b.mu.RUnlock()
 
 	b.mu.Lock()
+	now := time.Now()
+	if _, exists := b.sessionTasksCache[cacheKey]; !exists && len(b.sessionTasksCache) >= maxSessionTasksCacheEntries {
+		for k, entry := range b.sessionTasksCache {
+			if entry == nil || now.Sub(entry.cachedAt) >= sessionTasksCacheTTL {
+				delete(b.sessionTasksCache, k)
+			}
+		}
+		if len(b.sessionTasksCache) >= maxSessionTasksCacheEntries {
+			var oldestKey sessionDeviceKey
+			var oldestTime time.Time
+			first := true
+			for k, entry := range b.sessionTasksCache {
+				if first || entry == nil || entry.cachedAt.Before(oldestTime) {
+					oldestKey = k
+					if entry != nil {
+						oldestTime = entry.cachedAt
+					} else {
+						oldestTime = time.Time{}
+					}
+					first = false
+				}
+			}
+			if !first {
+				delete(b.sessionTasksCache, oldestKey)
+			}
+		}
+	}
 	b.sessionTasksCache[cacheKey] = &sessionTasksCacheEntry{
 		deviceIDs:      deviceIDs,
 		tasks:          tasksSnapshot,
 		total:          len(tasksSnapshot),
 		availableRepos: availableRepos,
 		repoDetails:    repoDetails,
-		cachedAt:       time.Now(),
+		cachedAt:       now,
 	}
 	b.mu.Unlock()
 

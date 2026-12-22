@@ -40,8 +40,26 @@ func randomInviteCode() string {
 	return out.String()
 }
 
-func normalizeRoomApprovalMode(_ string) string {
-	return "read-only"
+func normalizeRoomApprovalMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "ask":
+		return "ask"
+	case "auto":
+		return "auto"
+	default:
+		return "read-only"
+	}
+}
+
+func roomApprovalModeLabel(mode string) string {
+	switch normalizeRoomApprovalMode(mode) {
+	case "ask":
+		return "写入需审批"
+	case "auto":
+		return "自动执行"
+	default:
+		return "安全只读"
+	}
 }
 
 func normalizeMentionName(raw string) string {
@@ -597,7 +615,7 @@ func (s *Server) HandleRoomAgents(w http.ResponseWriter, r *http.Request) {
 			Kind:       "system",
 			SenderType: "system",
 			SenderName: "系统",
-			Content:    fmt.Sprintf("%s 将 @%s（%s · 安全只读）接入了群聊。", member.DisplayName, agent.MentionName, engineDesc),
+			Content:    fmt.Sprintf("%s 将 @%s（%s · %s）接入了群聊。", member.DisplayName, agent.MentionName, engineDesc, roomApprovalModeLabel(agent.ApprovalMode)),
 			CreatedAt:  now,
 			UpdatedAt:  now,
 		})
@@ -645,7 +663,9 @@ func (s *Server) HandleRoomAgents(w http.ResponseWriter, r *http.Request) {
 		if req.RepoName != nil {
 			existing.RepoName = strings.TrimSpace(*req.RepoName)
 		}
-		existing.ApprovalMode = normalizeRoomApprovalMode(req.ApprovalMode)
+		if strings.TrimSpace(req.ApprovalMode) != "" {
+			existing.ApprovalMode = normalizeRoomApprovalMode(req.ApprovalMode)
+		}
 		if req.MaxReplies != nil {
 			if *req.MaxReplies < 0 {
 				writeError(w, http.StatusBadRequest, "最多回复次数不能小于 0（0 表示不限）")
@@ -826,8 +846,18 @@ func buildRoomAgentPrompt(room proto.Room, target proto.RoomAgent, senderName st
 		questionText = fmt.Sprintf("请查看附带的 %d 张图片/附件并给出分析回复。", len(triggerMsg.Attachments))
 	}
 
+	var modeInstruction string
+	switch normalizeRoomApprovalMode(target.ApprovalMode) {
+	case "ask":
+		modeInstruction = "当前处于群聊「写入需审批模式」（可读代码文件与执行只读检查；如需修改/写入文件或执行变更命令，请按正常工具流程发起，系统会自动向设备主人请求审批）"
+	case "auto":
+		modeInstruction = "当前处于群聊「自动执行模式」（可按需读取、修改代码与执行验证命令，请保持改动最小化并在最终回复中清晰说明改动摘要）"
+	default:
+		modeInstruction = "当前处于群聊「安全只读模式」（可读代码文件，可执行 git show/diff/log、grep 等只读检查命令；严禁修改/写入任何文件或切换分支）"
+	}
+
 	return fmt.Sprintf(`你正在参与 Airhelm 团队群聊「%s」，你作为成员 %s 设备上的协作 Agent（群内点名 ID: @%s）。
-当前处于群聊「安全只读模式」（可读代码文件，可执行 git show/diff/log、grep 等只读检查命令；严禁修改/写入任何文件或切换分支），%s
+%s，%s
 
 以下是你自上次发言以来群聊中新增的对话记录：
 ---
@@ -840,6 +870,7 @@ func buildRoomAgentPrompt(room proto.Room, target proto.RoomAgent, senderName st
 		room.Name,
 		target.OwnerName,
 		target.MentionName,
+		modeInstruction,
 		scopeNote,
 		transcript.String(),
 		senderName,

@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,15 +18,11 @@ import (
 	"github.com/pandanrain/airhelm/local/codebuddyclient"
 	"github.com/pandanrain/airhelm/local/codexclient"
 	"github.com/pandanrain/airhelm/local/config"
-	"github.com/pandanrain/airhelm/local/daemonipc"
-	"github.com/pandanrain/airhelm/local/deepseekclient"
 	"github.com/pandanrain/airhelm/local/discovery"
 	"github.com/pandanrain/airhelm/local/engines"
 	"github.com/pandanrain/airhelm/local/hubclient"
 	"github.com/pandanrain/airhelm/local/model"
-	"github.com/pandanrain/airhelm/local/paths"
 	"github.com/pandanrain/airhelm/local/safego"
-	"github.com/pandanrain/airhelm/local/sandbox"
 	"github.com/pandanrain/airhelm/local/store"
 	"github.com/pandanrain/airhelm/local/worktree"
 )
@@ -151,7 +146,28 @@ func appendCodexModelFlags(args []string, modelName, effort string) []string {
 	return args
 }
 
+func appendCodexExecConfigFlags(args []string, modelName, effort, approvalMode string, interactive bool) []string {
+	args = appendCodexModelFlags(args, modelName, effort)
+	if !interactive {
+		for _, ov := range codexMCPApprovalOverrides(approvalMode) {
+			args = append(args, "-c", fmt.Sprintf("%s=%q", ov.Key, ov.Value))
+		}
+	}
+	return args
+}
+
 func buildCodexExecArgs(task *model.Task, modelName, promptMsg string, interactive, readOnly bool, imagePaths ...string) []string {
+	approvalMode := ""
+	if readOnly {
+		approvalMode = ApprovalModeReadOnly
+	} else if !interactive {
+		approvalMode = ResolveApprovalMode(task, nil)
+	}
+	return buildCodexExecArgsForMode(task, modelName, promptMsg, approvalMode, interactive, imagePaths...)
+}
+
+func buildCodexExecArgsForMode(task *model.Task, modelName, promptMsg, approvalMode string, interactive bool, imagePaths ...string) []string {
+	readOnly := approvalMode == ApprovalModeReadOnly
 	var imgFlags []string
 	for _, p := range imagePaths {
 		if clean := strings.TrimSpace(p); clean != "" {
@@ -160,11 +176,11 @@ func buildCodexExecArgs(task *model.Task, modelName, promptMsg string, interacti
 	}
 	if task.NativeSessionID != "" {
 		if readOnly {
-			args := appendCodexModelFlags([]string{"exec", "--sandbox", "read-only", "resume", task.NativeSessionID, "--json"}, modelName, task.ReasoningEffort)
+			args := appendCodexExecConfigFlags([]string{"exec", "--sandbox", "read-only", "resume", task.NativeSessionID, "--json"}, modelName, task.ReasoningEffort, approvalMode, interactive)
 			args = append(args, imgFlags...)
 			return append(args, "--skip-git-repo-check", promptMsg)
 		}
-		args := appendCodexModelFlags([]string{"exec", "resume", task.NativeSessionID, "--json"}, modelName, task.ReasoningEffort)
+		args := appendCodexExecConfigFlags([]string{"exec", "resume", task.NativeSessionID, "--json"}, modelName, task.ReasoningEffort, approvalMode, interactive)
 		args = append(args, imgFlags...)
 		return append(args, "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", promptMsg)
 	}
@@ -172,7 +188,7 @@ func buildCodexExecArgs(task *model.Task, modelName, promptMsg string, interacti
 		args := appendCodexModelFlags(nil, modelName, task.ReasoningEffort)
 		return append(args, promptMsg)
 	}
-	args := appendCodexModelFlags([]string{"exec", "--json"}, modelName, task.ReasoningEffort)
+	args := appendCodexExecConfigFlags([]string{"exec", "--json"}, modelName, task.ReasoningEffort, approvalMode, interactive)
 	if readOnly {
 		args = append(args, "--sandbox", "read-only")
 		if task.RepoName == "" {
@@ -698,7 +714,7 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 			m.mu.Unlock()
 			return m.executeCodexViaQueue(task, codexPath, promptMsg)
 		}
-		cmd = exec.Command(codexPath, buildCodexExecArgs(task, modelName, promptMsg, interactive, readOnly, savedImagePaths...)...)
+		cmd = exec.Command(codexPath, buildCodexExecArgsForMode(task, modelName, promptMsg, approvalMode, interactive, savedImagePaths...)...)
 
 	case "claude":
 		claudePath, err := claudeclient.LookClaudePath()
@@ -770,25 +786,8 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 		}
 
 	case "deepseek":
-		dshPath, err := deepseekclient.LookDshPath()
-		if err != nil {
-			m.mu.Unlock()
-			return fmt.Errorf("未探查到 dsh 可执行文件 (请检查 DeepSeek Harness 是否已安装): %w", err)
-		}
-		if task.NativeSessionID != "" && deepseekclient.IsSessionLocked(task.NativeSessionID, workspacePath) {
-			m.mu.Unlock()
-			return fmt.Errorf("DeepSeek 会话 %s 正在原生端运行，请在原生端操作", task.NativeSessionID)
-		}
-		args := []string{"--profile", "headless", "--json"}
-		if task.NativeSessionID != "" {
-			args = append(args, "--session-id", task.NativeSessionID)
-		}
-		permMode := "workspace-write"
-		if readOnly {
-			permMode = "read-only"
-		}
-		args = append(args, "--permission-mode", permMode, "--approval-policy", "never", promptMsg)
-		cmd = exec.Command(dshPath, args...)
+		m.mu.Unlock()
+		return m.executeDeepSeekSDK(task, cfg, workspacePath, promptMsg, approvalMode, nativeContinuation)
 
 	case "antigravity":
 		antigravityBin, err := config.LookAntigravityPath()
@@ -897,40 +896,9 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 		cmd = extCmd
 		instanceEngineMaxConc = mf.MaxConcurrency
 	}
-	policy := sandbox.ResolvePolicy(task, nativeContinuation)
-	scopedCredsDir, scopedCleanup, _ := sandbox.PrepareScopedCredsDir(task.ID, policy)
-	combinedCleanup := func() {
-		if scopedCleanup != nil {
-			scopedCleanup()
-		}
-		if hookCleanup != nil {
-			hookCleanup()
-		}
-	}
-	cmd.Env = sandbox.BuildChildEnv(cmd.Environ(), scopedCredsDir, policy)
-	if task.Env != "" || task.Model != "" || task.ReasoningEffort != "" {
-		cmd.Env = append(cmd.Env,
-			"AIRHELM_TASK_ENV="+task.Env,
-			"AIRHELM_MODEL="+task.Model,
-			"AIRHELM_REASONING_EFFORT="+task.ReasoningEffort,
-		)
-	}
-	cmd.Env = append(cmd.Env,
-		"AIRHELM_TASK_ID="+task.ID,
-		"AIRHELM_TOOL_APPROVAL_TASK_ID="+task.ID,
-		"AIRHELM_ORCH_DEPTH="+strconv.Itoa(task.OrchDepth),
-		"AIRHELM_SOCKET="+daemonipc.GetSocketPath(),
-	)
-
-	cmd.Dir = task.WorktreePath
-	if cmd.Dir == "" {
-		if task.RepoPath != "" {
-			cmd.Dir = task.RepoPath
-		} else {
-			cmd.Dir = paths.TaskSessionDir(task.ID)
-			_ = os.MkdirAll(cmd.Dir, 0755)
-		}
-	}
+	env, workDir, combinedCleanup := prepareChildCommandEnvAndDir(cmd.Environ(), task, nativeContinuation, hookCleanup)
+	cmd.Env = env
+	cmd.Dir = workDir
 	// 启用独立的进程组，支持向负 PGID 发送终止信号
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
@@ -1021,37 +989,59 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 
 	// 异步监听输出并维护生命周期 (唯一的 cmd.Wait 调用者)
 	safego.Go(func() {
-		readErr := readTranscriptWithIdleTimeout(stdoutPipe, transcript, idleTimeout, func(message model.ChatMessage) {
-			m.publishExecutionProgress(task.ID, executionID, message)
-		})
-		var waitErr error
+		readErr := readTranscriptWithIdleTimeoutAndGuard(
+			stdoutPipe,
+			transcript,
+			idleTimeout,
+			func() bool { return m.HasPendingToolApproval(task.ID) },
+			func(message model.ChatMessage) {
+				m.publishExecutionProgress(task.ID, executionID, message)
+			},
+		)
+		waitErr := waitProcessWithTimeout(cmd, pgid, readErr != nil)
 		if readErr != nil {
-			_ = syscall.Kill(-pgid, syscall.SIGTERM)
-			killDone := make(chan struct{})
-			go func() {
-				select {
-				case <-killDone:
-				case <-time.After(1500 * time.Millisecond):
-					_ = syscall.Kill(-pgid, syscall.SIGKILL)
-				}
-			}()
-			waitErr = cmd.Wait()
-			close(killDone)
 			if errors.Is(readErr, ErrIdleTimeout) {
 				waitErr = readErr
 			} else {
 				waitErr = fmt.Errorf("读取模型输出失败: %w", readErr)
 			}
-		} else {
-			waitErr = cmd.Wait()
 		}
-		if transcript.err != "" && waitErr == nil {
+		if transcript.err != "" && (waitErr == nil || isGenericExitStatusError(waitErr)) {
 			waitErr = fmt.Errorf("%s", transcript.err)
 		}
 		m.finalizeExecution(task, instance, instance.Cmd.Dir, transcript.snapshot(), waitErr)
 	})
 
 	return nil
+}
+
+// waitProcessWithTimeout bounds cmd.Wait() so a hung child process cannot leak
+// an execution slot. When terminateFirst is true it sends SIGTERM immediately.
+func waitProcessWithTimeout(cmd *exec.Cmd, pgid int, terminateFirst bool) error {
+	if terminateFirst && pgid > 0 {
+		_ = syscall.Kill(-pgid, syscall.SIGTERM)
+	}
+	waitDone := make(chan error, 1)
+	safego.Go(func() {
+		waitDone <- cmd.Wait()
+	})
+	select {
+	case err := <-waitDone:
+		return err
+	case <-time.After(1500 * time.Millisecond):
+		if pgid > 0 {
+			_ = syscall.Kill(-pgid, syscall.SIGTERM)
+		}
+		select {
+		case err := <-waitDone:
+			return err
+		case <-time.After(1500 * time.Millisecond):
+			if pgid > 0 {
+				_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			}
+			return <-waitDone
+		}
+	}
 }
 
 func (m *ExecutorManager) publishExecutionProgress(taskID, executionID string, message model.ChatMessage) {

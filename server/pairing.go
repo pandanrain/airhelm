@@ -1021,132 +1021,143 @@ func (ps *PairingStore) GetPairInfo(codeOrShort string) (*proto.PairInfoResponse
 }
 
 func (ps *PairingStore) ConfirmPair(codeOrShort, label string, existing *SessionRecord, isOnlineFn func(string) (bool, int64, string)) (string, *proto.PairConfirmResponse, error) {
-	ps.mu.Lock()
-	defer ps.mu.Unlock()
-
-	rec, ok := ps.lookupPairLocked(codeOrShort)
-	if !ok {
-		return "", nil, fmt.Errorf("配对码不存在或已失效，请重新生成")
-	}
-	if time.Now().After(rec.ExpiresAt) {
-		return "", nil, fmt.Errorf("配对码已过期，请重新生成")
-	}
-	if rec.Confirmed {
-		return "", nil, fmt.Errorf("该配对码已被使用，请重新生成")
-	}
-
-	now := time.Now().Unix()
-	var sess *SessionRecord
 	var rawToken string
+	var confirmResp *proto.PairConfirmResponse
+	var primaryDeviceID string
 
-	if existing != nil {
-		if cur, ok := ps.sessions[existing.SessionID]; ok && cur != nil {
-			sess = cur
+	err := func() error {
+		ps.mu.Lock()
+		defer ps.mu.Unlock()
+
+		rec, ok := ps.lookupPairLocked(codeOrShort)
+		if !ok {
+			return fmt.Errorf("配对码不存在或已失效，请重新生成")
 		}
-	}
-
-	targetDeviceIDs := []string{rec.DeviceID}
-	if rec.Kind == "sync" && len(rec.DeviceIDs) > 0 {
-		targetDeviceIDs = rec.DeviceIDs
-	}
-
-	if sess == nil {
-		sid := "sess_" + randomHex(12)
-		secret := randomHex(24)
-		var devNames map[string]string
-		if rec.Kind == "sync" && len(rec.DeviceNames) > 0 {
-			devNames = maps.Clone(rec.DeviceNames)
+		if time.Now().After(rec.ExpiresAt) {
+			return fmt.Errorf("配对码已过期，请重新生成")
 		}
-		var grants map[string]*proto.DeviceGrant
-		if rec.ShareGrant != nil {
-			grants = make(map[string]*proto.DeviceGrant, len(targetDeviceIDs))
+		if rec.Confirmed {
+			return fmt.Errorf("该配对码已被使用，请重新生成")
+		}
+
+		now := time.Now().Unix()
+		var sess *SessionRecord
+
+		if existing != nil {
+			if cur, ok := ps.sessions[existing.SessionID]; ok && cur != nil {
+				sess = cur
+			}
+		}
+
+		targetDeviceIDs := []string{rec.DeviceID}
+		if rec.Kind == "sync" && len(rec.DeviceIDs) > 0 {
+			targetDeviceIDs = rec.DeviceIDs
+		}
+
+		if sess == nil {
+			sid := "sess_" + randomHex(12)
+			secret := randomHex(24)
+			var devNames map[string]string
+			if rec.Kind == "sync" && len(rec.DeviceNames) > 0 {
+				devNames = maps.Clone(rec.DeviceNames)
+			}
+			var grants map[string]*proto.DeviceGrant
+			if rec.ShareGrant != nil {
+				grants = make(map[string]*proto.DeviceGrant, len(targetDeviceIDs))
+				for _, devID := range targetDeviceIDs {
+					if devID != "" {
+						grants[devID] = cloneDeviceGrant(rec.ShareGrant)
+					}
+				}
+			}
+			sess = &SessionRecord{
+				SessionID:     sid,
+				SecretHash:    sha256Hex(secret),
+				DeviceIDs:     slices.Clone(targetDeviceIDs),
+				FirstDeviceID: targetDeviceIDs[0],
+				DeviceNames:   devNames,
+				Grants:        grants,
+				Label:         strings.TrimSpace(label),
+				CreatedAt:     now,
+				LastActiveAt:  now,
+			}
+			ps.sessions[sid] = sess
+			rawToken = sid + "." + secret
+		} else {
+			wasOwner := make(map[string]bool, len(targetDeviceIDs))
 			for _, devID := range targetDeviceIDs {
 				if devID != "" {
-					grants[devID] = cloneDeviceGrant(rec.ShareGrant)
+					wasOwner[devID] = sess.IsDeviceOwner(devID)
+					if !slices.Contains(sess.DeviceIDs, devID) {
+						sess.DeviceIDs = append(sess.DeviceIDs, devID)
+					}
 				}
 			}
-		}
-		sess = &SessionRecord{
-			SessionID:     sid,
-			SecretHash:    sha256Hex(secret),
-			DeviceIDs:     slices.Clone(targetDeviceIDs),
-			FirstDeviceID: targetDeviceIDs[0],
-			DeviceNames:   devNames,
-			Grants:        grants,
-			Label:         strings.TrimSpace(label),
-			CreatedAt:     now,
-			LastActiveAt:  now,
-		}
-		ps.sessions[sid] = sess
-		rawToken = sid + "." + secret
-	} else {
-		wasOwner := make(map[string]bool, len(targetDeviceIDs))
-		for _, devID := range targetDeviceIDs {
-			if devID != "" {
-				wasOwner[devID] = sess.IsDeviceOwner(devID)
-				if !slices.Contains(sess.DeviceIDs, devID) {
-					sess.DeviceIDs = append(sess.DeviceIDs, devID)
+			if rec.ShareGrant != nil {
+				// 若已有该设备的 owner 权限，不被 share 码降级覆盖；否则写入/更新受限授权。
+				for _, devID := range targetDeviceIDs {
+					if devID == "" || wasOwner[devID] {
+						continue
+					}
+					if sess.Grants == nil {
+						sess.Grants = make(map[string]*proto.DeviceGrant)
+					}
+					sess.Grants[devID] = cloneDeviceGrant(rec.ShareGrant)
+				}
+			} else if len(sess.Grants) > 0 {
+				// 普通 owner 配对或 sync 会话绑定，视为拥有该设备全量权限。
+				for _, devID := range targetDeviceIDs {
+					delete(sess.Grants, devID)
+				}
+				if len(sess.Grants) == 0 {
+					sess.Grants = nil
 				}
 			}
-		}
-		if rec.ShareGrant != nil {
-			// 若已有该设备的 owner 权限，不被 share 码降级覆盖；否则写入/更新受限授权。
-			for _, devID := range targetDeviceIDs {
-				if devID == "" || wasOwner[devID] {
-					continue
+			if rec.Kind == "sync" && len(rec.DeviceNames) > 0 {
+				if sess.DeviceNames == nil {
+					sess.DeviceNames = make(map[string]string)
 				}
-				if sess.Grants == nil {
-					sess.Grants = make(map[string]*proto.DeviceGrant)
-				}
-				sess.Grants[devID] = cloneDeviceGrant(rec.ShareGrant)
-			}
-		} else if len(sess.Grants) > 0 {
-			// 普通 owner 配对或 sync 会话绑定，视为拥有该设备全量权限。
-			for _, devID := range targetDeviceIDs {
-				delete(sess.Grants, devID)
-			}
-			if len(sess.Grants) == 0 {
-				sess.Grants = nil
-			}
-		}
-		if rec.Kind == "sync" && len(rec.DeviceNames) > 0 {
-			if sess.DeviceNames == nil {
-				sess.DeviceNames = make(map[string]string)
-			}
-			for devID, name := range rec.DeviceNames {
-				if name != "" && sess.DeviceNames[devID] == "" {
-					sess.DeviceNames[devID] = name
+				for devID, name := range rec.DeviceNames {
+					if name != "" && sess.DeviceNames[devID] == "" {
+						sess.DeviceNames[devID] = name
+					}
 				}
 			}
+			if label != "" && sess.Label == "" {
+				sess.Label = strings.TrimSpace(label)
+			}
+			sess.LastActiveAt = now
+			// 保持旧会话 secret 不变，但若需要下发新密钥给新调用方则仅限无 Cookie 场景
 		}
-		if label != "" && sess.Label == "" {
-			sess.Label = strings.TrimSpace(label)
-		}
-		sess.LastActiveAt = now
-		// 保持旧会话 secret 不变，但若需要下发新密钥给新调用方则仅限无 Cookie 场景
-	}
 
-	rec.Confirmed = true
-	rec.SessionLabel = strings.TrimSpace(label)
+		rec.Confirmed = true
+		rec.SessionLabel = strings.TrimSpace(label)
 
-	if err := ps.saveLocked(); err != nil {
+		if err := ps.saveLocked(); err != nil {
+			return err
+		}
+
+		primaryDeviceID = targetDeviceIDs[0]
+		confirmResp = &proto.PairConfirmResponse{
+			SessionToken: rawToken,
+			SessionID:    sess.SessionID,
+			Devices:      ps.snapshotSessionDevicesLocked(sess),
+		}
+		return nil
+	}()
+	if err != nil {
 		return "", nil, err
 	}
 
-	devices := ps.buildSessionDevicesLocked(sess, isOnlineFn)
-	var matched proto.PairedDeviceInfo
-	for _, d := range devices {
-		if d.DeviceID == targetDeviceIDs[0] {
-			matched = d
+	// Enrich online status after releasing ps.mu to avoid lock-order inversion with Broker.
+	confirmResp.Devices = enrichPairedDevicesOnlineStatus(confirmResp.Devices, isOnlineFn)
+	for _, d := range confirmResp.Devices {
+		if d.DeviceID == primaryDeviceID {
+			confirmResp.Device = d
 			break
 		}
 	}
-	return rawToken, &proto.PairConfirmResponse{
-		SessionToken: rawToken,
-		SessionID:    sess.SessionID,
-		Device:       matched,
-		Devices:      devices,
-	}, nil
+	return rawToken, confirmResp, nil
 }
 
 func (ps *PairingStore) GetPairStatus(code string) (*proto.PairStatusResponse, bool) {
@@ -1439,11 +1450,12 @@ func (ps *PairingStore) SessionDevices(sess *SessionRecord, isOnlineFn func(stri
 
 func (ps *PairingStore) SessionDevicesByID(sessionID string, isOnlineFn func(string) (bool, int64, string)) []proto.PairedDeviceInfo {
 	ps.mu.RLock()
-	defer ps.mu.RUnlock()
-	return ps.buildSessionDevicesLocked(ps.sessions[sessionID], isOnlineFn)
+	devices := ps.snapshotSessionDevicesLocked(ps.sessions[sessionID])
+	ps.mu.RUnlock()
+	return enrichPairedDevicesOnlineStatus(devices, isOnlineFn)
 }
 
-func (ps *PairingStore) buildSessionDevicesLocked(sess *SessionRecord, isOnlineFn func(string) (bool, int64, string)) []proto.PairedDeviceInfo {
+func (ps *PairingStore) snapshotSessionDevicesLocked(sess *SessionRecord) []proto.PairedDeviceInfo {
 	if sess == nil {
 		return nil
 	}
@@ -1458,25 +1470,30 @@ func (ps *PairingStore) buildSessionDevicesLocked(sess *SessionRecord, isOnlineF
 			hostname = rec.Hostname
 			lastSeen = rec.LastSeenAt
 		}
-		online := false
-		if isOnlineFn != nil {
-			o, ls, hn := isOnlineFn(devID)
-			online = o
-			if ls > 0 {
-				lastSeen = ls
-			}
-			if hn != "" {
-				hostname = hn
-			}
-		}
 		out = append(out, proto.PairedDeviceInfo{
 			DeviceID: devID,
 			Hostname: hostname,
 			Name:     sess.DeviceNames[devID],
-			Online:   online,
 			LastSeen: lastSeen,
 			Grant:    sess.DeviceGrantFor(devID),
 		})
+	}
+	return out
+}
+
+func enrichPairedDevicesOnlineStatus(out []proto.PairedDeviceInfo, isOnlineFn func(string) (bool, int64, string)) []proto.PairedDeviceInfo {
+	if isOnlineFn == nil || len(out) == 0 {
+		return out
+	}
+	for i := range out {
+		o, ls, hn := isOnlineFn(out[i].DeviceID)
+		out[i].Online = o
+		if ls > 0 {
+			out[i].LastSeen = ls
+		}
+		if hn != "" {
+			out[i].Hostname = hn
+		}
 	}
 	return out
 }
@@ -1645,46 +1662,48 @@ func (ps *PairingStore) DeleteEnrollToken(id string) (bool, error) {
 }
 
 func (ps *PairingStore) AdminListDevices(adminSess *SessionRecord, isOnlineFn func(string) (bool, int64, string)) []proto.AdminDeviceInfo {
-	ps.mu.RLock()
-	defer ps.mu.RUnlock()
+	out := func() []proto.AdminDeviceInfo {
+		ps.mu.RLock()
+		defer ps.mu.RUnlock()
 
-	sessCount := make(map[string]int, len(ps.devices))
-	for _, sess := range ps.sessions {
-		if sess == nil {
-			continue
+		sessCount := make(map[string]int, len(ps.devices))
+		for _, sess := range ps.sessions {
+			if sess == nil {
+				continue
+			}
+			for _, devID := range sess.DeviceIDs {
+				sessCount[devID]++
+			}
 		}
-		for _, devID := range sess.DeviceIDs {
-			sessCount[devID]++
-		}
-	}
 
-	out := make([]proto.AdminDeviceInfo, 0, len(ps.devices))
-	for devID, rec := range ps.devices {
-		if rec == nil {
-			continue
+		items := make([]proto.AdminDeviceInfo, 0, len(ps.devices))
+		for devID, rec := range ps.devices {
+			if rec == nil {
+				continue
+			}
+			items = append(items, proto.AdminDeviceInfo{
+				DeviceID:     devID,
+				Hostname:     rec.Hostname,
+				LastSeen:     rec.LastSeenAt,
+				CreatedAt:    rec.CreatedAt,
+				SessionCount: sessCount[devID],
+				IsSelf:       adminSess != nil && adminSess.OwnsDevice(devID),
+			})
 		}
-		hostname := rec.Hostname
-		lastSeen := rec.LastSeenAt
-		online := false
-		if isOnlineFn != nil {
-			o, ls, hn := isOnlineFn(devID)
-			online = o
+		return items
+	}()
+
+	if isOnlineFn != nil {
+		for i := range out {
+			o, ls, hn := isOnlineFn(out[i].DeviceID)
+			out[i].Online = o
 			if ls > 0 {
-				lastSeen = ls
+				out[i].LastSeen = ls
 			}
 			if hn != "" {
-				hostname = hn
+				out[i].Hostname = hn
 			}
 		}
-		out = append(out, proto.AdminDeviceInfo{
-			DeviceID:     devID,
-			Hostname:     hostname,
-			Online:       online,
-			LastSeen:     lastSeen,
-			CreatedAt:    rec.CreatedAt,
-			SessionCount: sessCount[devID],
-			IsSelf:       adminSess != nil && adminSess.OwnsDevice(devID),
-		})
 	}
 	slices.SortFunc(out, func(a, b proto.AdminDeviceInfo) int {
 		if a.Online != b.Online {

@@ -33,7 +33,7 @@ type RoomAgent struct {
 	Engine            string    `json:"engine"`
 	Model             string    `json:"model,omitempty"`
 	RepoName          string    `json:"repoName,omitempty"`
-	ApprovalMode      string    `json:"approvalMode"`         // 统一为 "read-only"（安全只读）
+	ApprovalMode      string    `json:"approvalMode"`         // "read-only"（默认）| "ask" | "auto"
 	MaxReplies        int       `json:"maxReplies,omitempty"` // 0 表示不限制回复次数
 	ReplyCount        int       `json:"replyCount,omitempty"` // 已消耗的群聊回复次数
 	Online            bool      `json:"online"`
@@ -103,7 +103,7 @@ type BindRoomAgentRequest struct {
 	Engine       string `json:"engine"`
 	Model        string `json:"model,omitempty"`
 	RepoName     string `json:"repoName,omitempty"`
-	ApprovalMode string `json:"approvalMode,omitempty"` // 服务端统一收口为 read-only
+	ApprovalMode string `json:"approvalMode,omitempty"` // "read-only"（默认）| "ask" | "auto"
 	MaxReplies   int    `json:"maxReplies,omitempty"`   // 0 表示不限
 }
 

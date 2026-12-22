@@ -4,6 +4,21 @@ All notable changes to **Airhelm** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.3] - 2026-12-22
+
+### Added
+- **Worktree Inspection & Cleanup + Weekly Usage Stats**: Added local worktree inspection/pruning RPC (`local/worktree/inspect.go`, `local/brokerclient/worktrees_rpc.go`) and 7d/30d Token & duration analytics (`server/observability.go`), surfaced as dedicated **Worktrees** and **Stats** tabs in `DeviceDoctorDrawer.vue`.
+- **Configurable Room Agent Permissions**: Room agents now default to safe `read-only` mode while allowing device owners to explicitly configure `ask` or `auto` execution policies per bound agent (`proto/rooms.go`, `server/rooms.go`, `local/brokerclient/rooms.go`, `web/src/views/RoomChatView.vue`).
+- **Unified DeepSeek Harness SDK & Codex MCP Runtime Approvals**: Standardized DeepSeek execution on `local/deepseekclient` + `local/executor/deepseek_sdk.go` with runtime approval gating, and wired Codex MCP user-input/elicitation approval handling (`local/executor/codex_mcp.go`, `local/codexclient/`).
+
+### Changed
+- **Heartbeat, Streaming & Cache Performance Hardening**: Deferred `compactTaskForStorage` until flush windows in `local/store/store.go`, added `ListTasksForHeartbeat` lite-cloning for idle tasks, bounded `sessionTasksCache` (256 entries / 10m TTL) in `server/handlers.go`, capped `worktree.GetDiff` at 256KB with UTF-8 safe truncation, and extracted `LiveElapsedTime.vue` to eliminate 1Hz full-message Markdown re-renders during streaming.
+- **Console UX, Bundle & Docs Polish**: Unified `SettingsMenuButton` across Tasks/Rooms, added grouped notifications in `NotificationCenterDrawer.vue`, split `useAgentDetail` scroll/diff composables, added smart stick-to-bottom (`↓ 有新消息`) and `100dvh` viewport support in `RoomChatView.vue`, added 4000-char text attachment truncation warnings, conditionally fetched orchestration children only when applicable, and refreshed `README.md` / `README.zh-CN.md`.
+
+### Fixed
+- **Heartbeat Deadlock & Pending Approval Race**: Fixed lock-order inversion deadlock between concurrent `HandleHeartbeat` WebPush dispatch and `PairingStore` session queries (`server/handlers.go`, `server/pairing.go`, `server/heartbeat_deadlock_test.go`), and prevented stale pre-ACK heartbeats from reverting pending `approve_gate` / `approve_readonly` / `reject_gate` actions back to `WAITING_APPROVAL`.
+- **Concurrency, Embed/CSP & UI Stability**: Converted `hasRunningNativeTask` / `hasRunningManagedTask` to `atomic.Bool`, fixed `//go:embed all:dist` underscore chunk inclusion and strict CSP `theme-init.js` loading (`web/serve.go`, `web/index.html`), added router chunk-load recovery (`web/src/router.ts`), removed global `window` image/code-copy handler collisions and fabricated tool durations in `ChatMessageItem.vue`, cleaned up stray `actionReceipt` mutations and unmount timers/blob URLs, and fixed `release.yml` step ordering so `web/dist` builds before Go tests.
+
 ## [1.4.2] - 2026-12-21
 
 ### Added

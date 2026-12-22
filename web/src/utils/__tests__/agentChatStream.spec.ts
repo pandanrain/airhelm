@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   buildChatMessagesFromTask,
+  describeExecutionFailure,
   parseDiffStats,
   renderMarkdown,
   type ChatMessage,
@@ -101,5 +102,33 @@ describe('conversation stream smoothness optimizations', () => {
     expect(finalHtml).toContain('const x = 1 + 2;')
     // Final render must not be polluted by the unhighlighted streaming output
     expect(streamingHtml).not.toContain('hljs-')
+  })
+
+  it('skips Electron codesign stderr noise when extracting failure details', () => {
+    const res = describeExecutionFailure('exit status 1', '', [
+      {
+        id: 'log-1',
+        kind: 'log',
+        text: [
+          '[1222/154630.452022:ERROR:electron/shell/common/mac/codesign_util.cc:149] SecCodeCheckValidity: Error Domain=NSOSStatusErrorDomain Code=-67034 "(null)" (-67034)',
+          'session "session-e311a54f" runs under agent preset "standard", which the one-shot runner does not compose',
+          'dsh: session "session-e311a54f" runs under agent preset "standard", which the one-shot runner does not compose',
+        ].join('\n'),
+      },
+    ])
+    expect(res.kind).toBe('failed')
+    expect(res.message).not.toContain('SecCodeCheckValidity')
+    expect(res.message).toContain('runs under agent preset "standard"')
+  })
+
+  it('classifies DeepSeek credential errors as auth failures', () => {
+    const res = describeExecutionFailure('exit status 1', '', [
+      {
+        id: 'log-cred',
+        kind: 'log',
+        text: 'dsh: MISSING_CREDENTIAL: llm-deepseek: no API key for provider route "deepseek-official"',
+      },
+    ])
+    expect(res.kind).toBe('auth')
   })
 })

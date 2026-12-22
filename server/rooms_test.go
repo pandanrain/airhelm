@@ -124,13 +124,12 @@ func TestRoomsMultiUserCollabAndIsolation(t *testing.T) {
 		t.Fatalf("join room failed: %d %s", joinRec.Code, joinRec.Body.String())
 	}
 
-	// 4. User A binds @devA (even if ApprovalMode "ask"/"auto" is passed, server enforces read-only)
+	// 4. User A binds @devA without ApprovalMode -> defaults to read-only
 	bindA, _ := json.Marshal(proto.BindRoomAgentRequest{
-		DeviceID:     devA,
-		MentionName:  "devA",
-		Engine:       "claude",
-		RepoName:     "repo-mac-dev-a",
-		ApprovalMode: "ask",
+		DeviceID:    devA,
+		MentionName: "devA",
+		Engine:      "claude",
+		RepoName:    "repo-mac-dev-a",
 	})
 	bindAReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/agents?roomId="+roomID, bytes.NewReader(bindA))
 	bindAReq.Header.Set("Authorization", "Bearer "+tokenA)
@@ -147,12 +146,47 @@ func TestRoomsMultiUserCollabAndIsolation(t *testing.T) {
 		t.Fatalf("expected 1 agent, got %d", len(bindAResp.Data.Agents))
 	}
 	if bindAResp.Data.Agents[0].ApprovalMode != "read-only" {
-		t.Fatalf("expected room agent forced to read-only, got %q", bindAResp.Data.Agents[0].ApprovalMode)
+		t.Fatalf("expected room agent default read-only, got %q", bindAResp.Data.Agents[0].ApprovalMode)
 	}
 	agentAID := bindAResp.Data.Agents[0].ID
 
-	// 5. User B must NOT be able to alter User A's agent config
-	tamperBody, _ := json.Marshal(proto.UpdateRoomAgentRequest{AgentID: agentAID, MentionName: "hacked"})
+	// 4b. Owner A can configure ApprovalMode to "ask", and updating other fields preserves "ask"
+	patchAsk, _ := json.Marshal(proto.UpdateRoomAgentRequest{AgentID: agentAID, ApprovalMode: "ask"})
+	patchAskReq := httptest.NewRequest(http.MethodPatch, "/api/agent/rooms/agents?roomId="+roomID, bytes.NewReader(patchAsk))
+	patchAskReq.Header.Set("Authorization", "Bearer "+tokenA)
+	patchAskRec := httptest.NewRecorder()
+	mux.ServeHTTP(patchAskRec, patchAskReq)
+	if patchAskRec.Code != http.StatusOK {
+		t.Fatalf("owner switch approvalMode to ask failed: %d %s", patchAskRec.Code, patchAskRec.Body.String())
+	}
+	var patchAskResp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(patchAskRec.Body.Bytes(), &patchAskResp)
+	if patchAskResp.Data.Agents[0].ApprovalMode != "ask" {
+		t.Fatalf("expected room agent approvalMode 'ask', got %q", patchAskResp.Data.Agents[0].ApprovalMode)
+	}
+
+	// Updating model without approvalMode must preserve "ask"
+	emptyModel := ""
+	patchModel, _ := json.Marshal(proto.UpdateRoomAgentRequest{AgentID: agentAID, Model: &emptyModel})
+	patchModelReq := httptest.NewRequest(http.MethodPatch, "/api/agent/rooms/agents?roomId="+roomID, bytes.NewReader(patchModel))
+	patchModelReq.Header.Set("Authorization", "Bearer "+tokenA)
+	patchModelRec := httptest.NewRecorder()
+	mux.ServeHTTP(patchModelRec, patchModelReq)
+	if patchModelRec.Code != http.StatusOK {
+		t.Fatalf("owner patch model failed: %d %s", patchModelRec.Code, patchModelRec.Body.String())
+	}
+	var patchModelResp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(patchModelRec.Body.Bytes(), &patchModelResp)
+	if patchModelResp.Data.Agents[0].ApprovalMode != "ask" {
+		t.Fatalf("expected approvalMode 'ask' preserved after model patch, got %q", patchModelResp.Data.Agents[0].ApprovalMode)
+	}
+
+	// 5. User B must NOT be able to alter User A's agent config or approvalMode
+	tamperBody, _ := json.Marshal(proto.UpdateRoomAgentRequest{AgentID: agentAID, MentionName: "hacked", ApprovalMode: "auto"})
 	tamperReq := httptest.NewRequest(http.MethodPatch, "/api/agent/rooms/agents?roomId="+roomID, bytes.NewReader(tamperBody))
 	tamperReq.Header.Set("Authorization", "Bearer "+tokenB)
 	tamperRec := httptest.NewRecorder()
@@ -161,7 +195,7 @@ func TestRoomsMultiUserCollabAndIsolation(t *testing.T) {
 		t.Fatalf("expected 403 when non-owner tries to update agent config, got %d", tamperRec.Code)
 	}
 
-	// 6. User B mentions @devA -> dispatches room_prompt action to devA with enforced read-only mode
+	// 6. User B mentions @devA -> dispatches room_prompt action to devA with owner-configured "ask" mode
 	msgBody, _ := json.Marshal(proto.SendRoomMessageRequest{Content: "@devA 帮我看下下单接口为什么偶发 500"})
 	msgReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/messages?roomId="+roomID, bytes.NewReader(msgBody))
 	msgReq.Header.Set("Authorization", "Bearer "+tokenB)
@@ -201,8 +235,8 @@ func TestRoomsMultiUserCollabAndIsolation(t *testing.T) {
 	if len(hbRespA.Actions) != 1 || hbRespA.Actions[0].Action != "room_prompt" {
 		t.Fatalf("expected 1 room_prompt action for devA, got %+v", hbRespA.Actions)
 	}
-	if mode, _ := hbRespA.Actions[0].Payload["approvalMode"].(string); mode != "read-only" {
-		t.Fatalf("expected room approvalMode 'read-only', got %q", mode)
+	if mode, _ := hbRespA.Actions[0].Payload["approvalMode"].(string); mode != "ask" {
+		t.Fatalf("expected room approvalMode 'ask', got %q", mode)
 	}
 	if repo, _ := hbRespA.Actions[0].Payload["repo"].(string); repo != "repo-mac-dev-a" {
 		t.Fatalf("expected repo 'repo-mac-dev-a', got %q", repo)

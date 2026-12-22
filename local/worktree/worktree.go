@@ -25,6 +25,9 @@ import (
 // DefaultGitTimeout 标准 Git 子进程超时时间，杜绝子进程死锁阻塞守护进程主协程
 const DefaultGitTimeout = 10 * time.Second
 
+// maxRawGitDiffBytes 限制单次 git diff 读取上限，防止大型变更/生成文件占满内存
+const maxRawGitDiffBytes = 256 * 1024
+
 func gitCmd(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
@@ -423,6 +426,47 @@ func HasRealChanges(worktreeDir string, baseSHA ...string) bool {
 	return false
 }
 
+func runGitDiffLimited(ctx context.Context, dir string, maxBytes int, args ...string) (string, error) {
+	runCtx, runCancel := context.WithCancel(ctx)
+	defer runCancel()
+
+	cmd := gitCmd(runCtx, dir, args...)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+
+	limit := int64(maxBytes)
+	if limit <= 0 {
+		limit = maxRawGitDiffBytes
+	}
+	out, readErr := io.ReadAll(io.LimitReader(stdout, limit+1))
+	truncated := int64(len(out)) > limit
+	if truncated {
+		// 提前中止 git 子进程，避免其因 stdout 管道阻塞直至超时
+		runCancel()
+		_ = stdout.Close()
+	}
+	waitErr := cmd.Wait()
+	if readErr != nil && !truncated {
+		return "", readErr
+	}
+	if waitErr != nil && !truncated {
+		return "", waitErr
+	}
+	if truncated {
+		cut := int(limit)
+		for cut > 0 && (out[cut]&0xc0) == 0x80 {
+			cut--
+		}
+		return string(out[:cut]) + "\n... (Diff 已截断)", nil
+	}
+	return string(out), nil
+}
+
 // GetDiff 获取 Worktree 工作区相对基线的所有代码变动 (兼顾未提交的修改、本地分支已 commit 的提交及新增未跟踪文件)
 func GetDiff(worktreeDir string, baseSHA ...string) (string, error) {
 	if model.IsProtectedUserPath(worktreeDir) {
@@ -444,24 +488,20 @@ func GetDiff(worktreeDir string, baseSHA ...string) (string, error) {
 		checkCmd := gitCmd(ctx, worktreeDir, "rev-parse", "--verify", base)
 		if err := checkCmd.Run(); err == nil {
 			baseVerified = true
-			cmd := gitCmd(ctx, worktreeDir, "diff", base)
-			out, err := cmd.Output()
-			if err == nil {
-				trackedDiff = string(out)
+			if out, err := runGitDiffLimited(ctx, worktreeDir, maxRawGitDiffBytes, "diff", base); err == nil {
+				trackedDiff = out
 			}
 		}
 	}
 
 	// 2. 仅在未指定基线或基线无效时，才以当前工作区 HEAD (已暂存 + 未暂存) 为基准
 	if !baseVerified {
-		cmdStaged := gitCmd(ctx, worktreeDir, "diff", "HEAD")
-		outStaged, errStaged := cmdStaged.Output()
-		if errStaged == nil && len(bytes.TrimSpace(outStaged)) > 0 {
-			trackedDiff = string(outStaged)
+		outStaged, errStaged := runGitDiffLimited(ctx, worktreeDir, maxRawGitDiffBytes, "diff", "HEAD")
+		if errStaged == nil && strings.TrimSpace(outStaged) != "" {
+			trackedDiff = outStaged
 		} else {
-			cmdRaw := gitCmd(ctx, worktreeDir, "diff")
-			outRaw, _ := cmdRaw.Output()
-			trackedDiff = string(outRaw)
+			outRaw, _ := runGitDiffLimited(ctx, worktreeDir, maxRawGitDiffBytes, "diff")
+			trackedDiff = outRaw
 		}
 	}
 

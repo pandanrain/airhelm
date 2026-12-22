@@ -18,6 +18,17 @@ import (
 	"github.com/pandanrain/airhelm/proto"
 )
 
+func normalizeRoomApprovalMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "ask":
+		return "ask"
+	case "auto":
+		return "auto"
+	default:
+		return "read-only"
+	}
+}
+
 func (c *BrokerClient) handleRoomPromptAction(act *model.ActionCommand) {
 	roomID, _ := act.Payload["roomId"].(string)
 	replyMessageID, _ := act.Payload["replyMessageId"].(string)
@@ -27,6 +38,10 @@ func (c *BrokerClient) handleRoomPromptAction(act *model.ActionCommand) {
 	engine, _ := act.Payload["engine"].(string)
 	modelName, _ := act.Payload["model"].(string)
 	repo, _ := act.Payload["repo"].(string)
+	approvalMode, _ := act.Payload["approvalMode"].(string)
+	if strings.TrimSpace(approvalMode) == "" {
+		approvalMode, _ = act.Payload["approval_mode"].(string)
+	}
 	localTaskID, _ := act.Payload["localTaskId"].(string)
 	rawAtts := act.Payload["attachments"]
 	taskAtts := worktree.ParseTaskAttachments(rawAtts)
@@ -44,8 +59,8 @@ func (c *BrokerClient) handleRoomPromptAction(act *model.ActionCommand) {
 		return
 	}
 
-	// 群聊统一收口为安全只读模式（允许读取及执行只读检查命令，禁止写入修改）
-	normApproval := "read-only"
+	// 群聊默认采用安全只读模式，支持设备主人在群内按需配置 ask / auto 权限
+	normApproval := normalizeRoomApprovalMode(approvalMode)
 	if strings.TrimSpace(engine) == "" {
 		engine = c.cfg.DefaultEngine
 	}

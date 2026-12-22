@@ -17,7 +17,7 @@ export interface RoomMember {
   joinedAt: string
 }
 
-export type RoomApprovalMode = 'read-only'
+export type RoomApprovalMode = 'read-only' | 'ask' | 'auto'
 
 export interface RoomAgent {
   id: string

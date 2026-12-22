@@ -216,8 +216,7 @@
         <div v-if="msg.progressLogs && msg.progressLogs.length > 0" class="worked-logs-summary" @click="toggleLogs(msg.id)">
           <div class="worked-left">
             <span class="worked-check">✓</span>
-            <span class="worked-label">{{ t('chat.workedFor', { time: formatLogTime(msg.progressLogs) }) }}</span>
-            <span class="log-count-pill">{{ t('chat.stepsUnit', { count: msg.progressLogs.length }) }}</span>
+            <span class="worked-label">{{ t('chat.ranSteps', { count: msg.progressLogs.length }) }}</span>
           </div>
           <span class="worked-arrow" :class="{ 'is-open': expandedLogs[msg.id] }">›</span>
         </div>
@@ -237,7 +236,7 @@
       <div v-if="showLiveStageLine" class="live-stage-capsule">
         <span class="live-stage-pulse-dot"></span>
         <span class="live-stage-title">{{ liveStageLabel }}</span>
-        <span v-if="liveStageElapsed" class="live-stage-time">{{ liveStageElapsed }}</span>
+        <LiveElapsedTime :since="liveStageSince" />
         <span class="live-stage-arrow">›</span>
       </div>
 
@@ -275,7 +274,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onUnmounted } from 'vue'
+import { ref, computed, onUnmounted } from 'vue'
 import { toast } from '@agent/utils/toast'
 import { locale, t } from '@agent/i18n'
 import {
@@ -293,6 +292,7 @@ import {
 } from '@agent/utils/agentTimeline'
 import type { AgentTask } from '@agent/api/agent'
 import RoundExecutionCard from '@agent/components/detail/RoundExecutionCard.vue'
+import LiveElapsedTime from '@agent/components/detail/LiveElapsedTime.vue'
 
 const props = defineProps<{
   msg: ChatMessage
@@ -770,16 +770,8 @@ function getGroupHeaderTitle(group: PartGroupItem): string {
   return t('chat.ranSteps', { count: stepTools.length })
 }
 
-function getGroupDuration(group?: PartGroupItem, msg?: ChatMessage): string {
+function getGroupDuration(group?: PartGroupItem, _msg?: ChatMessage): string {
   if (!group || !group.tools || group.tools.length === 0) {
-    if (msg?.timestamp) {
-      const start = new Date(msg.timestamp).getTime()
-      if (!isNaN(start)) {
-        const diff = Math.max(1, Math.floor((Date.now() - start) / 1000))
-        if (diff < 60) return `${diff}s`
-        return `${Math.floor(diff / 60)}m ${diff % 60}s`
-      }
-    }
     return ''
   }
 
@@ -796,41 +788,23 @@ function getGroupDuration(group?: PartGroupItem, msg?: ChatMessage): string {
     }
   }
 
-  if (minStart !== Infinity) {
-    const end = maxEnd > minStart ? maxEnd : (hasRunningTool(group.tools) ? Date.now() : minStart + group.tools.length * 15 * 1000)
-    const secs = Math.max(1, Math.floor((end - minStart) / 1000))
+  if (minStart !== Infinity && maxEnd > minStart) {
+    const secs = Math.max(1, Math.floor((maxEnd - minStart) / 1000))
     if (secs < 60) return `${secs}s`
     return `${Math.floor(secs / 60)}m ${secs % 60}s`
   }
 
-  const count = group.tools.length
-  if (count <= 1) return '12s'
-  const totalSecs = count * 22
-  return `${Math.floor(totalSecs / 60)}m ${totalSecs % 60}s`
+  return ''
 }
 
-const nowTick = ref(Date.now())
-let elapsedTimer: any = null
-watch(
-  () => props.msg.isWorking,
-  (working) => {
-    if (working) {
-      if (!elapsedTimer) {
-        elapsedTimer = setInterval(() => {
-          nowTick.value = Date.now()
-        }, 1000)
-      }
-    } else if (elapsedTimer) {
-      clearInterval(elapsedTimer)
-      elapsedTimer = null
-    }
-  },
-  { immediate: true }
-)
 onUnmounted(() => {
-  if (elapsedTimer) {
-    clearInterval(elapsedTimer)
-    elapsedTimer = null
+  if (copyToolTimer) {
+    clearTimeout(copyToolTimer)
+    copyToolTimer = null
+  }
+  if (copyUserTimer) {
+    clearTimeout(copyUserTimer)
+    copyUserTimer = null
   }
 })
 
@@ -854,19 +828,6 @@ function getThinkingStageText(stage?: string): string {
   return clean
 }
 
-function formatElapsedFrom(ts?: string): string {
-  if (!ts) return ''
-  const start = new Date(ts).getTime()
-  if (isNaN(start)) return ''
-  const diff = Math.max(1, Math.floor((nowTick.value - start) / 1000))
-  if (diff < 60) return `${diff}s`
-  return `${Math.floor(diff / 60)}m ${diff % 60}s`
-}
-
-function getMsgElapsed(msg: ChatMessage): string {
-  return formatElapsedFrom(msg.timestamp)
-}
-
 const showLiveStageLine = computed(() => {
   if (!props.msg.isWorking) return false
   return Boolean(timelineState.value.latestFocus?.text) || !hasToolGroup(props.msg)
@@ -879,11 +840,8 @@ const liveStageLabel = computed(() => {
   return getThinkingStageText(props.msg.stageDesc)
 })
 
-const liveStageElapsed = computed(() => {
-  if (timelineState.value.latestFocus?.startedAt) {
-    return formatElapsedFrom(timelineState.value.latestFocus.startedAt)
-  }
-  return getMsgElapsed(props.msg)
+const liveStageSince = computed(() => {
+  return timelineState.value.latestFocus?.startedAt || props.msg.timestamp
 })
 
 function formatToolInputPre(input?: string): string {
@@ -947,12 +905,7 @@ function formatLogHtml(text?: string): string {
     .join('')
 }
 
-function formatLogTime(logs: string[]): string {
-  const steps = logs.length
-  if (steps <= 3) return '12s'
-  if (steps <= 10) return '45s'
-  return `${Math.min(steps, 6)}m ${((steps * 7) % 60)}s`
-}
+
 async function copyAssistantContent(content?: string) {
   if (!content) return
   const copied = await copyTextToClipboard(content)

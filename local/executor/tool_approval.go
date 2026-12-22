@@ -46,7 +46,7 @@ type pendingToolApproval struct {
 // the coarse pre-turn prompt gate).
 func SupportsRuntimeToolApproval(engine string) bool {
 	switch model.NormalizeEngine(engine) {
-	case "claude", "codex":
+	case "claude", "codex", "deepseek":
 		return true
 	default:
 		// antigravity CLI (`agy`) does not support `--settings` "hooks" keys;

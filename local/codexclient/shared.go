@@ -59,8 +59,9 @@ func OpenShared(socket string) (*Client, error) {
 	}
 	ws.SetReadLimit(64 << 20)
 	c := &Client{
-		shared: true,
-		stdin:  ws,
+		shared:     true,
+		socketPath: socket,
+		stdin:      ws,
 		readMessage: func() ([]byte, error) {
 			_, payload, err := ws.ReadMessage()
 			return payload, err
