@@ -90,6 +90,7 @@
         :class="{ 'has-floating-diff': diffStats.files > 0 }"
         ref="chatScrollRef"
         @scroll="onChatScroll"
+        @wheel.passive="handleWheel"
         @touchstart.passive="handleTouchStart"
         @touchend.passive="handleTouchEnd"
         @touchcancel.passive="handleTouchEnd"
@@ -344,6 +345,7 @@
 
       <!-- 目标代码仓库挂载抽屉 (Bottom Sheet) -->
       <RepoSelectorSheet
+        v-if="showMountRepoModal"
         v-model="showMountRepoModal"
         :current-repo="task?.repoName || ''"
         :all-repos="allRepos"
@@ -382,6 +384,7 @@
         @refresh="loadEngines(true, $event)"
       />
       <TaskActionModals
+        v-if="showRenameModal || showDeleteConfirm"
         :show-rename="showRenameModal"
         :show-delete="showDeleteConfirm"
         :native-mirror="nativeMirror"
@@ -405,7 +408,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, defineAsyncComponent, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAgentDetail } from '@agent/composables/useAgentDetail'
 import DetailHeader from '@agent/components/detail/DetailHeader.vue'
@@ -413,13 +416,14 @@ import OrchCollabPanel from '@agent/components/detail/OrchCollabPanel.vue'
 import ChatMessageItem from '@agent/components/detail/ChatMessageItem.vue'
 import QueuedPromptCard from '@agent/components/detail/QueuedPromptCard.vue'
 import ChatInputBar from '@agent/components/detail/ChatInputBar.vue'
-import TaskDiffModal from '@agent/components/common/TaskDiffModal.vue'
-import EngineSelectorSheet from '@agent/components/common/EngineSelectorSheet.vue'
-import RepoSelectorSheet from '@agent/components/common/RepoSelectorSheet.vue'
-import TaskActionModals from '@agent/components/common/TaskActionModals.vue'
-import ImagePreviewLightbox from '@agent/components/common/ImagePreviewLightbox.vue'
-import AgentPairCard from '@agent/components/common/AgentPairCard.vue'
 import { t } from '@agent/i18n'
+
+const TaskDiffModal = defineAsyncComponent(() => import('@agent/components/common/TaskDiffModal.vue'))
+const EngineSelectorSheet = defineAsyncComponent(() => import('@agent/components/common/EngineSelectorSheet.vue'))
+const RepoSelectorSheet = defineAsyncComponent(() => import('@agent/components/common/RepoSelectorSheet.vue'))
+const TaskActionModals = defineAsyncComponent(() => import('@agent/components/common/TaskActionModals.vue'))
+const ImagePreviewLightbox = defineAsyncComponent(() => import('@agent/components/common/ImagePreviewLightbox.vue'))
+const AgentPairCard = defineAsyncComponent(() => import('@agent/components/common/AgentPairCard.vue'))
 
 const router = useRouter()
 const showRulesPopover = ref(false)
@@ -550,6 +554,7 @@ const {
   handleScrollToBottomClick,
   scrollToBottom,
   onChatScroll,
+  handleWheel,
   handleTouchStart,
   handleTouchEnd,
   chatScrollRef,
@@ -634,6 +639,7 @@ const {
   background: var(--agent-surface, #ffffff);
   -webkit-overflow-scrolling: touch;
   touch-action: pan-y pinch-zoom;
+  overflow-anchor: none;
 }
 
 .chat-stream-body.has-floating-diff {

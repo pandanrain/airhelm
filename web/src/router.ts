@@ -53,5 +53,23 @@ export function createAgentRouter() {
     applyRouteTitle(router.currentRoute.value?.meta?.titleKey)
   })
 
+  router.onError((err, to) => {
+    const msg = String((err as Error)?.message || err || '')
+    const isChunkLoadError =
+      msg.includes('Failed to fetch dynamically imported module') ||
+      msg.includes('Importing a module script failed') ||
+      msg.includes('Loading chunk') ||
+      msg.includes('ChunkLoadError')
+    if (!isChunkLoadError || typeof window === 'undefined') return
+    const reloadKey = 'airhelm_chunk_reload_at'
+    const now = Date.now()
+    try {
+      const last = Number(sessionStorage.getItem(reloadKey) || '0')
+      if (now - last < 10_000) return
+      sessionStorage.setItem(reloadKey, String(now))
+    } catch {}
+    window.location.assign(to?.fullPath || window.location.href)
+  })
+
   return router
 }

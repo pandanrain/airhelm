@@ -25,6 +25,12 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Build and test web console
+        run: |
+          npm --prefix web ci
+          npm --prefix web test
+          npm --prefix web run build
+
       - name: Verify Go quality and test suite
         run: |
           unformatted="$(gofmt -l .)"
@@ -36,11 +42,8 @@ jobs:
           go vet ./...
           go test -race -count=1 ./...
 
-      - name: Build web and release artifacts
+      - name: Build release artifacts
         run: |
-          npm --prefix web ci
-          npm --prefix web test
-          npm --prefix web run build
           mkdir -p dist
           VERSION="${GITHUB_REF_NAME#v}"
           COMMIT="${GITHUB_SHA}"

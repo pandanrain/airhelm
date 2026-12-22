@@ -170,7 +170,6 @@
 
 <script setup lang="ts">
 import { ref, watch, nextTick, onUnmounted } from 'vue'
-import jsQR from 'jsqr'
 import { useAgentAuthStore } from '@agent/stores/agentAuth'
 import { toast } from '@agent/utils/toast'
 import { t } from '@agent/i18n'
@@ -199,6 +198,15 @@ const fileInputRef = ref<HTMLInputElement | null>(null)
 let mediaStream: MediaStream | null = null
 let scanTimer: number | null = null
 let scanCanvas: HTMLCanvasElement | null = null
+type JsQRDecodeFn = typeof import('jsqr').default
+let jsQRLoader: Promise<JsQRDecodeFn> | null = null
+
+function loadJsQR(): Promise<JsQRDecodeFn> {
+  if (!jsQRLoader) {
+    jsQRLoader = import('jsqr').then((m) => m.default)
+  }
+  return jsQRLoader
+}
 
 function extractPairCode(raw: string): string {
   const clean = (raw || '').trim()
@@ -326,7 +334,8 @@ function startScanLoop() {
       if (!ctx) return
       ctx.drawImage(video, 0, 0, w, h)
       const imgData = ctx.getImageData(0, 0, w, h)
-      const res = jsQR(imgData.data, w, h, { inversionAttempts: 'attemptBoth' })
+      const decodeQR = await loadJsQR()
+      const res = decodeQR(imgData.data, w, h, { inversionAttempts: 'attemptBoth' })
       if (res && res.data) {
         handleDecodedQR(res.data)
       }
@@ -364,7 +373,7 @@ function handleFileSelected(e: Event) {
 
   const img = new Image()
   const objectUrl = URL.createObjectURL(file)
-  img.onload = () => {
+  img.onload = async () => {
     try {
       const canvas = document.createElement('canvas')
       canvas.width = img.width
@@ -376,7 +385,8 @@ function handleFileSelected(e: Event) {
       }
       ctx.drawImage(img, 0, 0)
       const data = ctx.getImageData(0, 0, canvas.width, canvas.height)
-      const res = jsQR(data.data, canvas.width, canvas.height, { inversionAttempts: 'attemptBoth' })
+      const decodeQR = await loadJsQR()
+      const res = decodeQR(data.data, canvas.width, canvas.height, { inversionAttempts: 'attemptBoth' })
       if (res && res.data) {
         handleDecodedQR(res.data)
       } else {

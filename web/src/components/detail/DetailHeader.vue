@@ -42,7 +42,6 @@
       </div>
 
       <div class="header-more-wrap">
-        <AgentThemeToggle />
         <button
           type="button"
           class="btn-header-edit"
@@ -95,6 +94,18 @@
               <svg class="row-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
                 <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+              </svg>
+            </button>
+
+            <!-- Appearance / Theme -->
+            <button type="button" class="codex-menu-row" data-action="toggleTheme" @click.stop="handleToggleThemeFromMenu">
+              <span class="row-label">{{ t('settings.theme') }} · {{ agentTheme === 'dark' ? t('settings.themeDark') : t('settings.themeLight') }}</span>
+              <svg v-if="agentTheme === 'dark'" class="row-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                <circle cx="12" cy="12" r="4"/>
+                <path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4"/>
+              </svg>
+              <svg v-else class="row-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20.9 13.1A9 9 0 0 1 10.9 3a9 9 0 1 0 10 10.1Z"/>
               </svg>
             </button>
 
@@ -160,7 +171,7 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import AgentThemeToggle from '@agent/components/common/AgentThemeToggle.vue'
+import { agentTheme, toggleAgentTheme } from '@agent/theme'
 import { toggleLocale, t } from '@agent/i18n'
 import type { AgentTask } from '@agent/api/agent'
 
@@ -286,6 +297,15 @@ const liveMetricsLabel = computed(() => {
   }
   return parts.join(' · ')
 })
+
+function handleToggleThemeFromMenu() {
+  toggleAgentTheme()
+  if (props.showActionMenu !== undefined && props.showActionMenu) {
+    emit('toggleMenu')
+  } else {
+    internalShowMenu.value = false
+  }
+}
 
 function handleToggleLocaleFromMenu() {
   toggleLocale()

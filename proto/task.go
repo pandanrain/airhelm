@@ -367,6 +367,76 @@ type DeviceConfig struct {
 	Webhooks             []DeviceWebhookConfig `json:"webhooks"`
 }
 
+type WorktreeItem struct {
+	Name         string  `json:"name"`
+	Path         string  `json:"path"`
+	RepoName     string  `json:"repoName,omitempty"`
+	RepoPath     string  `json:"repoPath,omitempty"`
+	Branch       string  `json:"branch,omitempty"`
+	SizeBytes    int64   `json:"sizeBytes"`
+	LastModified int64   `json:"lastModified"`
+	TaskID       string  `json:"taskId,omitempty"`
+	TaskTitle    string  `json:"taskTitle,omitempty"`
+	TaskStatus   string  `json:"taskStatus,omitempty"`
+	Running      bool    `json:"running,omitempty"`
+	Dirty        bool    `json:"dirty,omitempty"`
+	Idle         bool    `json:"idle,omitempty"`
+	Prunable     bool    `json:"prunable,omitempty"`
+	IdleHours    float64 `json:"idleHours,omitempty"`
+}
+
+type WorktreesResponse struct {
+	DeviceID       string         `json:"deviceId,omitempty"`
+	WorkspaceRoot  string         `json:"workspaceRoot"`
+	WorktreesDir   string         `json:"worktreesDir"`
+	MaxWorktrees   int            `json:"maxWorktrees"`
+	IdleTTLHours   int            `json:"idleTtlHours"`
+	TotalCount     int            `json:"totalCount"`
+	IdleCount      int            `json:"idleCount"`
+	PrunableCount  int            `json:"prunableCount"`
+	TotalSizeBytes int64          `json:"totalSizeBytes"`
+	Items          []WorktreeItem `json:"items"`
+}
+
+type PruneWorktreesResult struct {
+	RemovedCount int                `json:"removedCount"`
+	FreedBytes   int64              `json:"freedBytes"`
+	RemovedPaths []string           `json:"removedPaths,omitempty"`
+	SkippedPaths []string           `json:"skippedPaths,omitempty"`
+	Errors       []string           `json:"errors,omitempty"`
+	Snapshot     *WorktreesResponse `json:"snapshot,omitempty"`
+}
+
+type WeeklyStatsBucket struct {
+	Key             string  `json:"key"`
+	Label           string  `json:"label"`
+	Tasks           int     `json:"tasks"`
+	Turns           int     `json:"turns"`
+	DurationSec     float64 `json:"durationSec"`
+	InputTokens     int     `json:"inputTokens"`
+	OutputTokens    int     `json:"outputTokens"`
+	CacheReadTokens int     `json:"cacheReadTokens"`
+	TotalTokens     int     `json:"totalTokens"`
+	CostUSD         float64 `json:"costUsd"`
+}
+
+type WeeklyStatsResponse struct {
+	DeviceID             string              `json:"deviceId,omitempty"`
+	Days                 int                 `json:"days"`
+	FromTimestamp        int64               `json:"fromTimestamp"`
+	ToTimestamp          int64               `json:"toTimestamp"`
+	TotalTasks           int                 `json:"totalTasks"`
+	TotalTurns           int                 `json:"totalTurns"`
+	TotalDurationSec     float64             `json:"totalDurationSec"`
+	TotalInputTokens     int                 `json:"totalInputTokens"`
+	TotalOutputTokens    int                 `json:"totalOutputTokens"`
+	TotalCacheReadTokens int                 `json:"totalCacheReadTokens"`
+	TotalTokens          int                 `json:"totalTokens"`
+	TotalCostUSD         float64             `json:"totalCostUsd"`
+	ByEngine             []WeeklyStatsBucket `json:"byEngine"`
+	ByProject            []WeeklyStatsBucket `json:"byProject"`
+}
+
 func IsNativePromptAction(action string) bool {
 	switch action {
 	case "prompt", "chat", "correct", "steer":

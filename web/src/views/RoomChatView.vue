@@ -34,8 +34,7 @@
           >
             {{ t('roomChat.manageBtn', { members: snapshot?.members.length || 0, agents: snapshot?.agents.length || 0 }) }}
           </button>
-          <AgentLocaleToggle />
-          <AgentThemeToggle />
+          <SettingsMenuButton />
         </div>
       </div>
 
@@ -499,8 +498,7 @@ import {
 } from '@agent/api/rooms'
 import { renderMarkdown } from '@agent/utils/agentChat'
 import { toast } from '@agent/utils/toast'
-import AgentThemeToggle from '@agent/components/common/AgentThemeToggle.vue'
-import AgentLocaleToggle from '@agent/components/common/AgentLocaleToggle.vue'
+import SettingsMenuButton from '@agent/components/common/SettingsMenuButton.vue'
 import AgentPairCard from '@agent/components/common/AgentPairCard.vue'
 import ImagePreviewLightbox from '@agent/components/common/ImagePreviewLightbox.vue'
 import CreateProjectModal from '@agent/components/common/CreateProjectModal.vue'

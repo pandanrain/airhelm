@@ -11,8 +11,7 @@
         </button>
         <h1 class="rooms-title">{{ t('rooms.title') }}</h1>
         <div class="rooms-header-tools">
-          <AgentLocaleToggle />
-          <AgentThemeToggle />
+          <SettingsMenuButton />
         </div>
       </div>
     </header>
@@ -244,8 +243,7 @@ import { createRoom, getRooms, joinRoom, type RoomSummary } from '@agent/api/roo
 import { buildInstallCommand } from '@agent/utils/installCommand'
 import { clearPendingRoomJoin, getPendingRoomJoin, normalizeRoomJoinCode, savePendingRoomJoin } from '@agent/utils/pendingRoomJoin'
 import { toast } from '@agent/utils/toast'
-import AgentThemeToggle from '@agent/components/common/AgentThemeToggle.vue'
-import AgentLocaleToggle from '@agent/components/common/AgentLocaleToggle.vue'
+import SettingsMenuButton from '@agent/components/common/SettingsMenuButton.vue'
 import AgentPairCard from '@agent/components/common/AgentPairCard.vue'
 import { t } from '@agent/i18n'
 

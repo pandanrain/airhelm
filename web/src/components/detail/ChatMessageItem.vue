@@ -989,11 +989,6 @@ function formatMsgTime(ts?: string | Date): string {
   box-sizing: border-box;
 }
 
-.message-turn-row:not(.is-latest) {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 120px;
-}
-
 .user-bubble-row {
   display: flex;
   justify-content: flex-end;

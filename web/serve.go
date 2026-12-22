@@ -19,7 +19,7 @@ import (
 
 const BasePath = "/"
 
-//go:embed dist
+//go:embed all:dist
 var bundles embed.FS
 
 var bundleAsset = regexp.MustCompile(`(?:src|href)="` + regexp.QuoteMeta(BasePath) + `([^"]+)"`)

@@ -27,10 +27,10 @@
           <button
             type="button"
             class="btn-doctor-refresh"
-            :class="{ 'is-spinning': refreshing || loading }"
-            :disabled="refreshing || loading || !isOnline"
+            :class="{ 'is-spinning': isCurrentTabBusy }"
+            :disabled="isCurrentTabBusy || (activeView !== 'stats' && !isOnline)"
             :title="t('doctor.refreshTitle')"
-            @click="handleRefresh"
+            @click="handleRefreshActive"
           >
             <span class="refresh-icon">🔄</span>
             <span class="btn-text">{{ t('common.refresh') }}</span>
@@ -39,17 +39,38 @@
         </div>
       </div>
 
-      <!-- 模式切换 Tabs (结构化体检卡片 vs 终端原始输出) -->
-      <div v-if="!loading && isOnline && report" class="doctor-view-tabs">
+      <!-- 模式切换 Tabs (体检卡片 / Worktrees / 用量周报 / 终端原始输出) -->
+      <div v-if="props.device" class="doctor-view-tabs">
         <button
           type="button"
           class="doctor-view-tab"
           :class="{ 'is-active': activeView === 'cards' }"
           @click="activeView = 'cards'"
         >
-          <span>{{ t('doctor.tabCards', { count: report.categories?.length || 5 }) }}</span>
+          <span>{{ t('doctor.tabCards', { count: report?.categories?.length || 5 }) }}</span>
         </button>
         <button
+          v-if="isOnline"
+          type="button"
+          class="doctor-view-tab"
+          :class="{ 'is-active': activeView === 'worktrees' }"
+          @click="switchToWorktrees"
+        >
+          <span>{{ t('doctor.tabWorktrees') }}</span>
+          <span v-if="worktreesData && worktreesData.totalCount > 0" class="tab-count-pill">
+            {{ worktreesData.totalCount }}/{{ worktreesData.maxWorktrees }}
+          </span>
+        </button>
+        <button
+          type="button"
+          class="doctor-view-tab"
+          :class="{ 'is-active': activeView === 'stats' }"
+          @click="switchToStats"
+        >
+          <span>{{ t('doctor.tabStats') }}</span>
+        </button>
+        <button
+          v-if="isOnline && report"
           type="button"
           class="doctor-view-tab"
           :class="{ 'is-active': activeView === 'terminal' }"
@@ -61,8 +82,218 @@
 
       <!-- 抽屉主体内容区 (可滚动) -->
       <div class="doctor-body">
+        <!-- 视图 C: 本地 Worktree 可视化治理 -->
+        <div v-if="activeView === 'worktrees'" class="obs-panel">
+          <div v-if="worktreesLoading && !worktreesData" class="doctor-loading-state">
+            <div class="spinner-circle"></div>
+            <div class="loading-label">{{ t('doctor.worktreesLoading') }}</div>
+          </div>
+          <div v-else-if="worktreesError && !worktreesData" class="obs-error-card">
+            <div>{{ worktreesError }}</div>
+            <button type="button" class="btn-footer-refresh" @click="fetchWorktrees">{{ t('common.retry') }}</button>
+          </div>
+          <template v-else-if="worktreesData">
+            <div class="wt-summary-card">
+              <div class="wt-summary-top">
+                <div class="wt-quota-block">
+                  <div class="wt-metric-label">{{ t('doctor.worktreesQuota') }}</div>
+                  <div class="wt-metric-value">
+                    <strong>{{ worktreesData.totalCount }}</strong>
+                    <span class="wt-metric-sub">/ {{ worktreesData.maxWorktrees }}</span>
+                  </div>
+                </div>
+                <div class="wt-quota-block">
+                  <div class="wt-metric-label">{{ t('doctor.worktreesDisk') }}</div>
+                  <div class="wt-metric-value">
+                    <strong>{{ formatBytes(worktreesData.totalSizeBytes) }}</strong>
+                  </div>
+                </div>
+                <div class="wt-prune-wrap">
+                  <button
+                    type="button"
+                    class="btn-wt-prune"
+                    :disabled="worktreesPruning || worktreesData.prunableCount === 0"
+                    @click="handlePruneIdle"
+                  >
+                    {{ worktreesPruning ? t('doctor.worktreesPruning') : t('doctor.worktreesPruneIdle', { count: worktreesData.prunableCount }) }}
+                  </button>
+                </div>
+              </div>
+              <div class="wt-progress-track">
+                <div
+                  class="wt-progress-fill"
+                  :class="quotaBarClass"
+                  :style="{ width: `${quotaPercent}%` }"
+                ></div>
+              </div>
+              <div class="wt-policy-meta">
+                <span>{{ t('doctor.worktreesTtl', { hours: worktreesData.idleTtlHours }) }}</span>
+                <span v-if="worktreesData.worktreesDir" class="font-mono wt-dir-path">{{ worktreesData.worktreesDir }}</span>
+              </div>
+            </div>
+
+            <div v-if="worktreesNotice" class="wt-notice-banner" :class="worktreesNoticeError ? 'is-error' : 'is-ok'">
+              {{ worktreesNotice }}
+            </div>
+
+            <div v-if="worktreesData.items.length === 0" class="obs-empty-state">
+              <div class="obs-empty-title">{{ t('doctor.worktreesEmpty') }}</div>
+              <div class="obs-empty-sub">{{ t('doctor.worktreesEmptyHint') }}</div>
+            </div>
+
+            <div v-else class="wt-list">
+              <div
+                v-for="item in worktreesData.items"
+                :key="item.path"
+                class="wt-row"
+              >
+                <div class="wt-row-main">
+                  <div class="wt-row-head">
+                    <span class="wt-name font-mono">{{ item.name }}</span>
+                    <span v-if="item.repoName" class="wt-chip">{{ item.repoName }}</span>
+                    <span v-if="item.branch" class="wt-chip is-branch font-mono">{{ item.branch }}</span>
+                    <span
+                      class="wt-status-pill"
+                      :class="item.running ? 'is-running' : item.dirty ? 'is-dirty' : item.prunable ? 'is-prunable' : 'is-idle'"
+                    >
+                      {{ item.running ? t('doctor.worktreesRunning') : item.dirty ? t('doctor.worktreesDirty') : item.prunable ? t('doctor.worktreesPrunable') : t('doctor.worktreesIdle') }}
+                    </span>
+                  </div>
+                  <div class="wt-row-sub">
+                    <span v-if="item.taskTitle" class="wt-task-title">{{ item.taskTitle }}</span>
+                    <span class="wt-size">{{ formatBytes(item.sizeBytes) }}</span>
+                    <span v-if="!item.running && item.idleHours !== undefined" class="wt-age">
+                      {{ t('doctor.worktreesIdleAge', { hours: item.idleHours }) }}
+                    </span>
+                  </div>
+                </div>
+                <div class="wt-row-actions">
+                  <button
+                    type="button"
+                    class="btn-wt-remove"
+                    :class="{ 'is-danger': item.dirty }"
+                    :disabled="item.running || worktreesPruning"
+                    @click="handleRemoveOneWorktree(item)"
+                  >
+                    {{ item.dirty ? t('doctor.worktreesRemoveDirty') : t('doctor.worktreesRemove') }}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <!-- 视图 D: 轻量 Token / 耗时周报 -->
+        <div v-else-if="activeView === 'stats'" class="obs-panel">
+          <div class="stats-toolbar">
+            <div class="stats-segmented">
+              <button
+                type="button"
+                class="stats-seg-btn"
+                :class="{ 'is-active': statsDays === 7 }"
+                @click="setStatsDays(7)"
+              >
+                {{ t('doctor.statsRange7d') }}
+              </button>
+              <button
+                type="button"
+                class="stats-seg-btn"
+                :class="{ 'is-active': statsDays === 30 }"
+                @click="setStatsDays(30)"
+              >
+                {{ t('doctor.statsRange30d') }}
+              </button>
+            </div>
+            <div class="stats-segmented">
+              <button
+                type="button"
+                class="stats-seg-btn"
+                :class="{ 'is-active': statsGroupBy === 'engine' }"
+                @click="statsGroupBy = 'engine'"
+              >
+                {{ t('doctor.statsGroupEngine') }}
+              </button>
+              <button
+                type="button"
+                class="stats-seg-btn"
+                :class="{ 'is-active': statsGroupBy === 'project' }"
+                @click="statsGroupBy = 'project'"
+              >
+                {{ t('doctor.statsGroupProject') }}
+              </button>
+            </div>
+          </div>
+
+          <div v-if="statsLoading && !statsData" class="doctor-loading-state">
+            <div class="spinner-circle"></div>
+            <div class="loading-label">{{ t('doctor.statsLoading') }}</div>
+          </div>
+          <div v-else-if="statsError && !statsData" class="obs-error-card">
+            <div>{{ statsError }}</div>
+            <button type="button" class="btn-footer-refresh" @click="fetchWeeklyStats">{{ t('common.retry') }}</button>
+          </div>
+          <template v-else-if="statsData">
+            <div class="stats-kpi-grid">
+              <div class="stats-kpi-card">
+                <div class="stats-kpi-label">{{ t('doctor.statsTotalTasks') }}</div>
+                <div class="stats-kpi-val">{{ statsData.totalTasks }}</div>
+                <div class="stats-kpi-sub">{{ t('doctor.statsTotalTurns') }}: {{ statsData.totalTurns }}</div>
+              </div>
+              <div class="stats-kpi-card">
+                <div class="stats-kpi-label">{{ t('doctor.statsTotalDuration') }}</div>
+                <div class="stats-kpi-val">{{ formatDuration(statsData.totalDurationSec) }}</div>
+                <div class="stats-kpi-sub">{{ statsDays }}d</div>
+              </div>
+              <div class="stats-kpi-card">
+                <div class="stats-kpi-label">{{ t('doctor.statsTotalTokens') }}</div>
+                <div class="stats-kpi-val">{{ formatTokens(statsData.totalTokens) }}</div>
+                <div class="stats-kpi-sub">
+                  {{ formatTokens(statsData.totalInputTokens) }} / {{ formatTokens(statsData.totalOutputTokens) }}
+                </div>
+              </div>
+              <div class="stats-kpi-card">
+                <div class="stats-kpi-label">{{ t('doctor.statsTotalCost') }}</div>
+                <div class="stats-kpi-val">{{ formatCost(statsData.totalCostUsd) }}</div>
+                <div class="stats-kpi-sub">USD</div>
+              </div>
+            </div>
+
+            <div v-if="activeStatsBuckets.length === 0" class="obs-empty-state">
+              <div class="obs-empty-title">{{ t('doctor.statsEmpty') }}</div>
+            </div>
+
+            <div v-else class="stats-bucket-list">
+              <div
+                v-for="bucket in activeStatsBuckets"
+                :key="bucket.key"
+                class="stats-bucket-row"
+              >
+                <div class="stats-bucket-top">
+                  <div class="stats-bucket-name-wrap">
+                    <span class="stats-bucket-name">{{ bucketLabel(bucket) }}</span>
+                    <span class="stats-bucket-meta">
+                      {{ t('doctor.statsTurnsCount', { tasks: bucket.tasks, turns: bucket.turns }) }}
+                    </span>
+                  </div>
+                  <div class="stats-bucket-nums">
+                    <span class="stats-num-strong">{{ formatTokens(bucket.totalTokens) }}</span>
+                    <span class="stats-num-muted">{{ formatDuration(bucket.durationSec) }}</span>
+                    <span v-if="bucket.costUsd > 0" class="stats-num-cost">{{ formatCost(bucket.costUsd) }}</span>
+                  </div>
+                </div>
+                <div class="stats-bar-track">
+                  <div class="stats-bar-fill" :style="{ width: `${bucketRatio(bucket)}%` }"></div>
+                </div>
+                <div v-if="bucket.totalTokens > 0" class="stats-bucket-foot font-mono">
+                  {{ t('doctor.statsTokenDetail', { in: formatTokens(bucket.inputTokens), out: formatTokens(bucket.outputTokens), cache: formatTokens(bucket.cacheReadTokens) }) }}
+                </div>
+              </div>
+            </div>
+          </template>
+        </div>
+
         <!-- 1. 加载中骨架 -->
-        <div v-if="loading" class="doctor-loading-state">
+        <div v-else-if="loading" class="doctor-loading-state">
           <div class="spinner-circle"></div>
           <div class="loading-label">{{ t('doctor.loading') }}</div>
         </div>
@@ -120,7 +351,7 @@
             </div>
           </div>
 
-          <!-- 视图 A: 结构化 6 大检查板块 -->
+          <!-- 视图 A: 结构化检查板块 -->
           <div v-if="activeView === 'cards'" class="doctor-categories-list">
             <div
               v-for="cat in report.categories"
@@ -209,10 +440,10 @@
           <button
             type="button"
             class="btn-footer-refresh"
-            :disabled="refreshing || loading || !isOnline"
-            @click="handleRefresh"
+            :disabled="isCurrentTabBusy || (activeView !== 'stats' && !isOnline)"
+            @click="handleRefreshActive"
           >
-            {{ refreshing ? t('doctor.rechecking') : t('doctor.recheck') }}
+            {{ isCurrentTabBusy ? t('doctor.rechecking') : t('doctor.recheck') }}
           </button>
         </div>
       </div>
@@ -227,9 +458,16 @@ import {
   postRefreshAgentDoctor,
   readCachedAgentDoctor,
   writeCachedAgentDoctor,
+  getAgentWorktrees,
+  pruneAgentWorktrees,
+  getAgentWeeklyStats,
   type DoctorReport,
   type AgentDoctorResponse,
-  type PairedDeviceInfo
+  type PairedDeviceInfo,
+  type WorktreesResponse,
+  type WorktreeItem,
+  type WeeklyStatsResponse,
+  type WeeklyStatsBucket,
 } from '@agent/api/agent'
 import { deviceDisplayName, useAgentAuthStore } from '@agent/stores/agentAuth'
 import { buildInstallCommand } from '@agent/utils/installCommand'
@@ -248,10 +486,25 @@ const emit = defineEmits<{
 const agentAuth = useAgentAuthStore()
 const loading = ref(false)
 const refreshing = ref(false)
-const activeView = ref<'cards' | 'terminal'>('cards')
+const activeView = ref<'cards' | 'worktrees' | 'stats' | 'terminal'>('cards')
 const doctorData = ref<AgentDoctorResponse | null>(null)
 const copiedKey = ref<string | null>(null)
 let doctorRequestId = 0
+
+// Worktrees state
+const worktreesLoading = ref(false)
+const worktreesPruning = ref(false)
+const worktreesError = ref('')
+const worktreesNotice = ref('')
+const worktreesNoticeError = ref(false)
+const worktreesData = ref<WorktreesResponse | null>(null)
+
+// Weekly usage stats state
+const statsLoading = ref(false)
+const statsError = ref('')
+const statsDays = ref<7 | 30>(7)
+const statsGroupBy = ref<'engine' | 'project'>('engine')
+const statsData = ref<WeeklyStatsResponse | null>(null)
 
 const isOnline = computed(() => props.device?.online ?? false)
 const currentHostname = computed(() => props.device ? deviceDisplayName(props.device) : '')
@@ -272,6 +525,89 @@ const formattedTime = computed(() => {
   const d = new Date(report.value.timestamp * 1000)
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 })
+
+const isCurrentTabBusy = computed(() => {
+  if (activeView.value === 'worktrees') return worktreesLoading.value || worktreesPruning.value
+  if (activeView.value === 'stats') return statsLoading.value
+  return refreshing.value || loading.value
+})
+
+const quotaPercent = computed(() => {
+  if (!worktreesData.value || worktreesData.value.maxWorktrees <= 0) return 0
+  return Math.min(100, Math.round((worktreesData.value.totalCount / worktreesData.value.maxWorktrees) * 100))
+})
+
+const quotaBarClass = computed(() => {
+  if (quotaPercent.value >= 90) return 'is-danger'
+  if (quotaPercent.value >= 70) return 'is-warn'
+  return 'is-ok'
+})
+
+const activeStatsBuckets = computed<WeeklyStatsBucket[]>(() => {
+  if (!statsData.value) return []
+  return statsGroupBy.value === 'engine' ? (statsData.value.byEngine || []) : (statsData.value.byProject || [])
+})
+
+const maxBucketMetric = computed(() => {
+  const list = activeStatsBuckets.value
+  if (list.length === 0) return 1
+  const maxTok = Math.max(...list.map(b => b.totalTokens || 0))
+  if (maxTok > 0) return maxTok
+  const maxDur = Math.max(...list.map(b => b.durationSec || 0))
+  if (maxDur > 0) return maxDur
+  return Math.max(1, ...list.map(b => b.tasks || 0))
+})
+
+const bucketRatio = (b: WeeklyStatsBucket) => {
+  const list = activeStatsBuckets.value
+  const hasTok = list.some(x => (x.totalTokens || 0) > 0)
+  const val = hasTok ? (b.totalTokens || 0) : ((b.durationSec || 0) > 0 ? b.durationSec : b.tasks)
+  return Math.max(4, Math.min(100, Math.round((val / maxBucketMetric.value) * 100)))
+}
+
+const bucketLabel = (b: WeeklyStatsBucket) => {
+  if (b.key === '_unassigned' || !b.label) {
+    return t('doctor.statsUnassigned')
+  }
+  return b.label
+}
+
+const formatBytes = (bytes: number): string => {
+  if (!bytes || bytes <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB']
+  let val = bytes
+  let idx = 0
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024
+    idx++
+  }
+  return `${val >= 100 || idx === 0 ? Math.round(val) : val.toFixed(1)} ${units[idx]}`
+}
+
+const formatDuration = (sec: number): string => {
+  if (!sec || sec <= 0) return '0s'
+  const total = Math.round(sec)
+  if (total < 60) return `${total}s`
+  const mins = Math.floor(total / 60)
+  const remSec = total % 60
+  if (mins < 60) return remSec > 0 ? `${mins}m ${remSec}s` : `${mins}m`
+  const hrs = Math.floor(mins / 60)
+  const remMin = mins % 60
+  return remMin > 0 ? `${hrs}h ${remMin}m` : `${hrs}h`
+}
+
+const formatTokens = (n: number): string => {
+  if (!n || n <= 0) return '0'
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
+  return String(n)
+}
+
+const formatCost = (usd: number): string => {
+  if (!usd || usd <= 0) return '--'
+  if (usd < 0.01) return `$${usd.toFixed(4)}`
+  return `$${usd.toFixed(2)}`
+}
 
 const close = () => {
   emit('update:visible', false)
@@ -299,6 +635,115 @@ const copyText = async (text: string, key: string) => {
     }, 2000)
   } catch (err) {
     console.error('Failed to copy', err)
+  }
+}
+
+const fetchWorktrees = async () => {
+  const deviceId = props.device?.deviceId
+  if (!deviceId || !isOnline.value) return
+  worktreesLoading.value = true
+  worktreesError.value = ''
+  try {
+    worktreesData.value = await getAgentWorktrees(deviceId)
+  } catch (err: any) {
+    worktreesError.value = err?.message || t('doctor.worktreesLoadError')
+  } finally {
+    worktreesLoading.value = false
+  }
+}
+
+const handlePruneIdle = async () => {
+  const deviceId = props.device?.deviceId
+  if (!deviceId || !isOnline.value || worktreesPruning.value) return
+  worktreesPruning.value = true
+  worktreesNotice.value = ''
+  worktreesNoticeError.value = false
+  try {
+    const res = await pruneAgentWorktrees({ deviceId, mode: 'idle' })
+    if (res.snapshot) {
+      worktreesData.value = res.snapshot
+    }
+    if (res.removedCount > 0) {
+      worktreesNotice.value = t('doctor.worktreesPrunedMsg', {
+        count: res.removedCount,
+        size: formatBytes(res.freedBytes),
+      })
+    } else {
+      worktreesNotice.value = res.errors?.[0] || t('doctor.worktreesNonePruned')
+      worktreesNoticeError.value = Boolean(res.errors?.length)
+    }
+  } catch (err: any) {
+    worktreesNotice.value = err?.message || t('doctor.worktreesLoadError')
+    worktreesNoticeError.value = true
+  } finally {
+    worktreesPruning.value = false
+  }
+}
+
+const handleRemoveOneWorktree = async (item: WorktreeItem) => {
+  const deviceId = props.device?.deviceId
+  if (!deviceId || !isOnline.value || item.running || worktreesPruning.value) return
+  worktreesPruning.value = true
+  worktreesNotice.value = ''
+  worktreesNoticeError.value = false
+  try {
+    const res = await pruneAgentWorktrees({
+      deviceId,
+      mode: 'path',
+      path: item.path,
+      forceDirty: Boolean(item.dirty),
+    })
+    if (res.snapshot) {
+      worktreesData.value = res.snapshot
+    }
+    if (res.removedCount > 0) {
+      worktreesNotice.value = t('doctor.worktreesPrunedMsg', {
+        count: res.removedCount,
+        size: formatBytes(res.freedBytes),
+      })
+    } else if (res.errors?.length) {
+      worktreesNotice.value = res.errors[0]
+      worktreesNoticeError.value = true
+    }
+  } catch (err: any) {
+    worktreesNotice.value = err?.message || t('doctor.worktreesLoadError')
+    worktreesNoticeError.value = true
+  } finally {
+    worktreesPruning.value = false
+  }
+}
+
+const fetchWeeklyStats = async () => {
+  const deviceId = props.device?.deviceId
+  if (!deviceId) return
+  statsLoading.value = true
+  statsError.value = ''
+  try {
+    statsData.value = await getAgentWeeklyStats(deviceId, statsDays.value)
+  } catch (err: any) {
+    statsError.value = err?.message || t('doctor.statsLoadError')
+  } finally {
+    statsLoading.value = false
+  }
+}
+
+const setStatsDays = (days: 7 | 30) => {
+  if (statsDays.value === days) return
+  statsDays.value = days
+  void fetchWeeklyStats()
+}
+
+const switchToWorktrees = () => {
+  activeView.value = 'worktrees'
+  if (!worktreesData.value && !worktreesLoading.value) {
+    void fetchWorktrees()
+  }
+}
+
+const switchToStats = () => {
+  activeView.value = 'stats'
+  if (!statsData.value && !statsLoading.value) {
+    void fetchWeeklyStats()
   }
 }
 
@@ -359,12 +804,33 @@ const handleRefresh = async () => {
   if (requestId === doctorRequestId) emit('refreshed')
 }
 
+const handleRefreshActive = () => {
+  if (activeView.value === 'worktrees') {
+    void fetchWorktrees()
+    return
+  }
+  if (activeView.value === 'stats') {
+    void fetchWeeklyStats()
+    return
+  }
+  void handleRefresh()
+}
+
 watch(
   [() => props.visible, () => props.device?.deviceId, isOnline, () => agentAuth.sessionId],
   ([visible, deviceId, online, sessionId], prev) => {
     const [prevVisible, prevDeviceId, prevOnline, prevSessionId] = prev || []
     const sameTarget = visible && prevVisible && deviceId === prevDeviceId && online === prevOnline && sessionId === prevSessionId
     if (sameTarget) return
+
+    if (deviceId !== prevDeviceId || sessionId !== prevSessionId) {
+      worktreesData.value = null
+      worktreesError.value = ''
+      worktreesNotice.value = ''
+      statsData.value = null
+      statsError.value = ''
+      activeView.value = 'cards'
+    }
 
     const requestId = ++doctorRequestId
     refreshing.value = false
@@ -607,14 +1073,14 @@ watch(
   color: var(--agent-red-text, #ef4444);
 }
 
-/* 模式 Tabs (加 flex-shrink 保护，杜绝遮挡) */
+/* 模式 Tabs */
 .doctor-view-tabs {
   display: flex;
   align-items: center;
   background: var(--agent-canvas, #f8fafc);
   padding: 0 14px;
   border-bottom: 1px solid var(--agent-border, #e2e8f0);
-  gap: 6px;
+  gap: 4px;
   overflow-x: auto;
   white-space: nowrap;
   scrollbar-width: none;
@@ -630,7 +1096,8 @@ watch(
 .doctor-view-tab {
   display: inline-flex;
   align-items: center;
-  padding: 8px 14px;
+  gap: 5px;
+  padding: 8px 12px;
   border: none;
   background: transparent;
   color: var(--agent-text-muted, #64748b);
@@ -649,6 +1116,15 @@ watch(
   border-bottom-color: currentColor;
 }
 
+.tab-count-pill {
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--agent-soft, #e2e8f0);
+  color: var(--agent-text-secondary, #475569);
+  font-family: ui-monospace, monospace;
+}
+
 /* 主体滚动区 */
 .doctor-body {
   flex: 1;
@@ -661,10 +1137,422 @@ watch(
   gap: 12px;
 }
 
-.doctor-report-stack {
+.doctor-report-stack,
+.obs-panel {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.obs-error-card,
+.obs-empty-state {
+  padding: 24px 16px;
+  border: 1px dashed var(--agent-border-strong, #cbd5e1);
+  border-radius: 10px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  color: var(--agent-text-muted, #64748b);
+  font-size: 12.5px;
+}
+
+.obs-empty-title {
+  font-weight: 600;
+  color: var(--agent-text-secondary, #334155);
+}
+
+.obs-empty-sub {
+  font-size: 11.5px;
+  color: var(--agent-text-quiet, #94a3b8);
+}
+
+/* Worktree 可视化面板 */
+.wt-summary-card {
+  border: 1px solid var(--agent-border, #e2e8f0);
+  border-radius: 12px;
+  background: var(--agent-canvas, #f8fafc);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wt-summary-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.wt-quota-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wt-metric-label {
+  font-size: 11px;
+  color: var(--agent-text-muted, #64748b);
+}
+
+.wt-metric-value {
+  font-size: 16px;
+  color: var(--agent-text, #0f172a);
+}
+
+.wt-metric-sub {
+  font-size: 12px;
+  color: var(--agent-text-muted, #64748b);
+  margin-left: 3px;
+}
+
+.btn-wt-prune {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--agent-blue-border, #93c5fd);
+  background: var(--agent-blue-surface, #eff6ff);
+  color: var(--agent-blue-text, #2563eb);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn-wt-prune:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.wt-progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--agent-border, #e2e8f0);
+  overflow: hidden;
+}
+
+.wt-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
+.wt-progress-fill.is-ok {
+  background: #22c55e;
+}
+
+.wt-progress-fill.is-warn {
+  background: #f59e0b;
+}
+
+.wt-progress-fill.is-danger {
+  background: #ef4444;
+}
+
+.wt-policy-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--agent-text-muted, #64748b);
+}
+
+.wt-dir-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.wt-notice-banner {
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.wt-notice-banner.is-ok {
+  background: var(--agent-green-surface, #f0fdf4);
+  border: 1px solid var(--agent-green-border, #bbf7d0);
+  color: var(--agent-green-text, #15803d);
+}
+
+.wt-notice-banner.is-error {
+  background: var(--agent-red-surface, #fef2f2);
+  border: 1px solid var(--agent-red-border, #fecaca);
+  color: var(--agent-red-text, #b91c1c);
+}
+
+.wt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wt-row {
+  border: 1px solid var(--agent-border, #e2e8f0);
+  border-radius: 10px;
+  background: var(--agent-surface, #ffffff);
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.wt-row-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.wt-row-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wt-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--agent-text, #0f172a);
+}
+
+.wt-chip {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--agent-soft, #f1f5f9);
+  color: var(--agent-text-secondary, #475569);
+}
+
+.wt-chip.is-branch {
+  background: var(--agent-blue-surface, #eff6ff);
+  color: var(--agent-blue-text, #2563eb);
+}
+
+.wt-status-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.wt-status-pill.is-running {
+  background: var(--agent-blue-surface, #dbeafe);
+  color: var(--agent-blue-text, #1d4ed8);
+}
+
+.wt-status-pill.is-dirty {
+  background: var(--agent-amber-surface, #fef3c7);
+  color: var(--agent-amber-text, #b45309);
+}
+
+.wt-status-pill.is-prunable {
+  background: var(--agent-green-surface, #dcfce7);
+  color: var(--agent-green-text, #15803d);
+}
+
+.wt-status-pill.is-idle {
+  background: var(--agent-soft, #f1f5f9);
+  color: var(--agent-text-muted, #64748b);
+}
+
+.wt-row-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--agent-text-muted, #64748b);
+}
+
+.wt-task-title {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wt-size {
+  font-weight: 600;
+  color: var(--agent-text-secondary, #334155);
+}
+
+.btn-wt-remove {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--agent-border-strong, #cbd5e1);
+  background: var(--agent-canvas, #f8fafc);
+  color: var(--agent-text-secondary, #334155);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn-wt-remove.is-danger {
+  border-color: var(--agent-red-border, #fca5a5);
+  color: var(--agent-red-text, #dc2626);
+  background: var(--agent-red-surface, #fef2f2);
+}
+
+.btn-wt-remove:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* 轻量 Token / 耗时周报面板 */
+.stats-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.stats-segmented {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--agent-soft, #f1f5f9);
+  border: 1px solid var(--agent-border, #e2e8f0);
+}
+
+.stats-seg-btn {
+  padding: 4px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--agent-text-muted, #64748b);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.stats-seg-btn.is-active {
+  background: var(--agent-surface, #ffffff);
+  color: var(--agent-text, #0f172a);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.stats-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.stats-kpi-card {
+  border: 1px solid var(--agent-border, #e2e8f0);
+  border-radius: 10px;
+  background: var(--agent-canvas, #f8fafc);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.stats-kpi-label {
+  font-size: 11px;
+  color: var(--agent-text-muted, #64748b);
+}
+
+.stats-kpi-val {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--agent-text, #0f172a);
+}
+
+.stats-kpi-sub {
+  font-size: 10.5px;
+  color: var(--agent-text-quiet, #94a3b8);
+}
+
+.stats-bucket-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stats-bucket-row {
+  border: 1px solid var(--agent-border, #e2e8f0);
+  border-radius: 10px;
+  background: var(--agent-surface, #ffffff);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.stats-bucket-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.stats-bucket-name-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.stats-bucket-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--agent-text, #0f172a);
+}
+
+.stats-bucket-meta {
+  font-size: 11px;
+  color: var(--agent-text-muted, #64748b);
+}
+
+.stats-bucket-nums {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.stats-num-strong {
+  font-weight: 700;
+  color: var(--agent-text, #0f172a);
+}
+
+.stats-num-muted {
+  color: var(--agent-text-muted, #64748b);
+}
+
+.stats-num-cost {
+  font-weight: 600;
+  color: var(--agent-blue-text, #2563eb);
+}
+
+.stats-bar-track {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--agent-soft, #f1f5f9);
+  overflow: hidden;
+}
+
+.stats-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #3b82f6, #6366f1);
+}
+
+.stats-bucket-foot {
+  font-size: 10.5px;
+  color: var(--agent-text-quiet, #94a3b8);
 }
 
 /* Loading 状态 */
@@ -1138,21 +2026,18 @@ watch(
   }
 }
 
-@keyframes fadeIn {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
 @keyframes slideUp {
   from {
     transform: translateY(100%);
   }
   to {
     transform: translateY(0);
+  }
+}
+
+@media (max-width: 560px) {
+  .stats-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -1194,6 +2079,14 @@ watch(
   }
   .item-right {
     padding-left: 20px;
+  }
+  .wt-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .wt-row-actions {
+    display: flex;
+    justify-content: flex-end;
   }
   .footer-left-tip {
     display: none;

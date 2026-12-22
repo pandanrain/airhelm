@@ -595,6 +595,14 @@ function selectModelForEngine(engVal: string, modelVal: string) {
 
 const { loadEngines, refreshingEngine, engineStatusMessage } = useEngineStatus(engineOptions, () => selectedDeviceId.value)
 
+const selectedEngine = ref(
+  (() => {
+    const saved = localStorage.getItem('airhelm_preferred_engine')
+    if (saved && saved !== 'codebuddy') return saved
+    return 'antigravity'
+  })()
+)
+
 watch(engineOptions, (list) => {
   if (list.length === 0) return
   if (!list.some(e => e.value === selectedEngine.value)) {
@@ -610,13 +618,6 @@ const showEngineSheet = ref(false)
 watch([showEngineSheet, selectedDeviceId], ([visible]) => {
   if (visible) void loadEngines()
 })
-const selectedEngine = ref(
-  (() => {
-    const saved = localStorage.getItem('airhelm_preferred_engine')
-    if (saved && saved !== 'codebuddy') return saved
-    return 'antigravity'
-  })()
-)
 const preferredEnvKey = 'airhelm_preferred_env'
 const storedEnv = localStorage.getItem(preferredEnvKey)
 const selectedEnv = ref<'test' | 'prod' | ''>(storedEnv === 'prod' || storedEnv === 'test' ? storedEnv : '')

@@ -11,6 +11,8 @@ import { markTaskAsRead } from '@agent/composables/useAgentTasksPage'
 import { useDetailCache, loadDetailDraft, saveDetailDraft, clearDetailDraft } from '@agent/composables/detail/useDetailCache'
 import { useDetailApproval } from '@agent/composables/detail/useDetailApproval'
 import { useDetailDiffActions } from '@agent/composables/detail/useDetailDiffActions'
+import { useDetailDiffState } from '@agent/composables/detail/useDetailDiffState'
+import { useDetailScroll } from '@agent/composables/detail/useDetailScroll'
 import {
   createDefaultEngineOptions,
   formatCompactModelLabel,
@@ -24,13 +26,7 @@ import {
   buildChatMessagesFromTask,
   isNativeAgentTask,
   resolveAssetUrl,
-  parseDiffStats,
-  parseDiffBlocks,
-  renderMarkdown,
-  isInternalProtocolLog,
-  type ChatMessage,
-  type ChatPart,
-  type DiffFileBlock
+  type ChatMessage
 } from '@agent/utils/agentChat'
 
 export interface ActionReceiptState {
@@ -649,21 +645,8 @@ const isInputFocused = ref(false)
 const showRenameModal = ref(false)
 const renameTitleInput = ref('')
 const renaming = ref(false)
-const isDiffFullscreen = ref(false)
-const diffTab = ref<'modified' | 'all'>('modified')
-const collapsedHunks = ref<Record<string, boolean>>({})
 const actionSubmitting = ref(false)
 const expandedLogs = ref<Record<string, boolean>>({})
-const showDiffModal = ref(false)
-const showScrollBottom = ref(false)
-const chatScrollRef = ref<HTMLElement | null>(null)
-const messagesWrapperRef = ref<HTMLElement | null>(null)
-const earlierSentinelRef = ref<HTMLElement | null>(null)
-const isInitialScrolled = ref(false)
-let messagesResizeObserver: ResizeObserver | null = null
-let earlierIntersectionObserver: IntersectionObserver | null = null
-let scrollRafId: number | null = null
-let autoScrollRafId: number | null = null
 const inputRef = ref<HTMLTextAreaElement | null>(null)
 const inputBarRef = ref<HTMLElement | null>(null)
 const detailFileInputRef = ref<HTMLInputElement | null>(null)
@@ -673,7 +656,6 @@ const displayClientHost = computed(() => {
   h = h.replace(/\.local$/i, '')
   return h
 })
-const selectedDiffFile = ref('')
 
 const engineOptions = ref<EngineInfo[]>(createDefaultEngineOptions())
 
@@ -1166,6 +1148,46 @@ const isContentLoading = computed(() => {
   return false
 })
 
+const isWorking = computed(() => task.value?.status === 'RUNNING')
+
+const {
+  showScrollBottom,
+  chatScrollRef,
+  messagesWrapperRef,
+  earlierSentinelRef,
+  isInitialScrolled,
+  isUserScrolledUp,
+  isUserTouching,
+  runProgrammaticScroll,
+  pinInitialScrollToBottom,
+  scheduleScrollToBottom,
+  scrollToBottom,
+  onChatScroll,
+  handleWheel,
+  handleTouchStart,
+  handleTouchEnd,
+  handleScrollToBottomClick,
+  resetScrollState,
+  cleanupScroll,
+} = useDetailScroll({
+  isWorking,
+  isContentLoading,
+  onLoadEarlier: () => loadEarlierMessages(),
+  onCollapseEmptyInput: () => {
+    if (isInputFocused.value && !userPrompt.value.trim() && detailFiles.value.length === 0) {
+      isInputFocused.value = false
+      inputRef.value?.blur()
+      if (inputRef.value) {
+        inputRef.value.style.height = '24px'
+      }
+    }
+  },
+  getMountTimestamp: () => mountTimestamp,
+  onInitialScrolled: () => {
+    isFirstDetailLoad.value = false
+  },
+})
+
 watch([isContentLoading, () => visibleMessages.value.length], ([contentLoading, msgCount]) => {
   if (!contentLoading && msgCount > 0 && !isInitialScrolled.value) {
     pinInitialScrollToBottom()
@@ -1185,7 +1207,11 @@ function loadEarlierMessages(batch = 15) {
     dispatchNativeAction('history_page', { cursor: task.value.nativeHistoryCursor }, () => {
       displayedMessageCount.value += batch
       nextTick(() => {
-        if (scrollEl) scrollEl.scrollTop = top + Math.max(0, scrollEl.scrollHeight - height)
+        if (scrollEl) {
+          runProgrammaticScroll(() => {
+            scrollEl.scrollTop = top + Math.max(0, scrollEl.scrollHeight - height)
+          })
+        }
       })
     })
     return
@@ -1203,7 +1229,9 @@ function loadEarlierMessages(batch = 15) {
       const newScrollHeight = scrollEl.scrollHeight
       const heightDiff = newScrollHeight - oldScrollHeight
       if (heightDiff > 0) {
-        scrollEl.scrollTop = oldScrollTop + heightDiff
+        runProgrammaticScroll(() => {
+          scrollEl.scrollTop = oldScrollTop + heightDiff
+        })
       }
     }
     setTimeout(() => {
@@ -1212,54 +1240,36 @@ function loadEarlierMessages(batch = 15) {
   })
 }
 
-const selectedRoundDiff = ref<string | null>(null)
-
-const activeDiffSummary = computed(() => {
-  if (task.value?.diffSummary && task.value.diffSummary.trim()) {
-    return task.value.diffSummary
-  }
-  for (let i = chatMessages.value.length - 1; i >= 0; i--) {
-    const m = chatMessages.value[i]
-    if (m.diffSummary && m.diffSummary.trim()) {
-      return m.diffSummary
-    }
-  }
-  return ''
+const {
+  isDiffFullscreen,
+  diffTab,
+  collapsedHunks,
+  showDiffModal,
+  selectedDiffFile,
+  selectedRoundDiff,
+  activeDiffSummary,
+  modalDiffSummary,
+  diffStats,
+  diffBlocks,
+  filteredDiffBlocks,
+  expandedDiffFiles,
+  openSpecificFileDiff,
+  isFileExpanded,
+  toggleFileExpanded,
+  areAllFilesExpanded,
+  toggleAllFilesExpanded,
+  toggleDiffFullscreen,
+  openChangesModal,
+  openFilesTab,
+  isHunkCollapsed,
+  toggleHunk,
+} = useDetailDiffState({
+  task,
+  chatMessages,
+  onBeforeOpenModal: () => {
+    showActionMenu.value = false
+  },
 })
-
-const modalDiffSummary = computed(() => {
-  if (selectedRoundDiff.value !== null) {
-    return selectedRoundDiff.value
-  }
-  return activeDiffSummary.value
-})
-
-const diffStats = computed(() => {
-  const fromSummary = parseDiffStats(activeDiffSummary.value)
-  if (fromSummary.files > 0) return fromSummary
-  for (let i = chatMessages.value.length - 1; i >= 0; i--) {
-    const m = chatMessages.value[i]
-    if (m.diffStats && m.diffStats.files > 0) {
-      return m.diffStats
-    }
-  }
-  return fromSummary
-})
-
-const diffBlocks = computed<DiffFileBlock[]>(() => {
-  if (!showDiffModal.value) return []
-  return parseDiffBlocks(activeDiffSummary.value)
-})
-
-const filteredDiffBlocks = computed<DiffFileBlock[]>(() => {
-  if (!selectedDiffFile.value) return diffBlocks.value
-  return diffBlocks.value.filter(b => b.filename === selectedDiffFile.value)
-})
-
-function openSpecificFileDiff(filename: string) {
-  selectedDiffFile.value = filename
-  showDiffModal.value = true
-}
 
 
 
@@ -2123,75 +2133,12 @@ async function copyThreadId() {
   }
 }
 
-const expandedDiffFiles = ref<Record<string, boolean>>({})
-
-function isFileExpanded(filename: string): boolean {
-  if (expandedDiffFiles.value[filename] !== undefined) {
-    return expandedDiffFiles.value[filename]
-  }
-  const blocks = diffBlocks.value
-  if (blocks.length > 0 && blocks[0].filename === filename) {
-    return true
-  }
-  return false
-}
-
-function toggleFileExpanded(filename: string) {
-  const current = isFileExpanded(filename)
-  expandedDiffFiles.value[filename] = !current
-}
-
-const areAllFilesExpanded = computed(() => {
-  if (diffBlocks.value.length === 0) return false
-  return diffBlocks.value.every(b => isFileExpanded(b.filename))
-})
-
-function toggleAllFilesExpanded() {
-  const target = !areAllFilesExpanded.value
-  for (const b of diffBlocks.value) {
-    expandedDiffFiles.value[b.filename] = target
-  }
-}
-
-function toggleDiffFullscreen() {
-  isDiffFullscreen.value = !isDiffFullscreen.value
-  if (isDiffFullscreen.value && diffBlocks.value.length > 0) {
-    for (const b of diffBlocks.value) {
-      expandedDiffFiles.value[b.filename] = true
-    }
-  }
-}
-
-function openChangesModal(diff?: any) {
-  showActionMenu.value = false
-  diffTab.value = 'modified'
-  selectedRoundDiff.value = typeof diff === 'string' && diff.trim() ? diff : null
-  if (diffBlocks.value.length > 0) {
-    expandedDiffFiles.value[diffBlocks.value[0].filename] = true
-  }
-  showDiffModal.value = true
-}
-
-function openFilesTab() {
-  showActionMenu.value = false
-  diffTab.value = 'all'
-  showDiffModal.value = true
-}
-
 function openNewChatPrompt() {
   if (task.value?.repoName) {
     router.push({ name: 'agent-tasks', query: { repo: task.value.repoName } })
   } else {
     router.push({ name: 'agent-tasks' })
   }
-}
-
-function isHunkCollapsed(key: string): boolean {
-  return !!collapsedHunks.value[key]
-}
-
-function toggleHunk(key: string) {
-  collapsedHunks.value[key] = !collapsedHunks.value[key]
 }
 
 function formatKCount(count: number): string {
@@ -2205,173 +2152,7 @@ function formatKCount(count: number): string {
 
 
 
-const isUserScrolledUp = ref(false)
-const isUserTouching = ref(false)
-let lastScrollTop = 0
 
-function handleTouchStart() {
-  isUserTouching.value = true
-}
-
-function handleTouchEnd() {
-  isUserTouching.value = false
-  if (chatScrollRef.value) {
-    const { scrollTop, scrollHeight, clientHeight } = chatScrollRef.value
-    isUserScrolledUp.value = scrollHeight - (scrollTop + clientHeight) > 35
-  }
-}
-
-let programmaticScrollCount = 0
-
-function runProgrammaticScroll(fn: () => void) {
-  programmaticScrollCount++
-  try {
-    fn()
-  } finally {
-    requestAnimationFrame(() => {
-      programmaticScrollCount = Math.max(0, programmaticScrollCount - 1)
-    })
-  }
-}
-
-function pinInitialScrollToBottom() {
-  const el = chatScrollRef.value
-  if (!el) return
-  isUserScrolledUp.value = false
-  showScrollBottom.value = false
-  runProgrammaticScroll(() => {
-    el.scrollTop = el.scrollHeight
-  })
-  // 同步置底并立即解除隐藏，避免等待下一帧先绘出白屏再闪现
-  isInitialScrolled.value = true
-  isFirstDetailLoad.value = false
-  requestAnimationFrame(() => {
-    const currentEl = chatScrollRef.value
-    if (currentEl && !isUserScrolledUp.value && !isUserTouching.value) {
-      const diff = currentEl.scrollHeight - (currentEl.scrollTop + currentEl.clientHeight)
-      if (diff > 2) {
-        runProgrammaticScroll(() => {
-          currentEl.scrollTop = currentEl.scrollHeight
-        })
-      }
-    }
-  })
-}
-
-function scheduleScrollToBottom() {
-  if (autoScrollRafId !== null) return
-  if (isUserScrolledUp.value || isUserTouching.value || !chatScrollRef.value) return
-  autoScrollRafId = requestAnimationFrame(() => {
-    autoScrollRafId = null
-    const scrollEl = chatScrollRef.value
-    if (!scrollEl || !isInitialScrolled.value || isUserScrolledUp.value || isUserTouching.value) {
-      return
-    }
-    const diff = scrollEl.scrollHeight - (scrollEl.scrollTop + scrollEl.clientHeight)
-    if (diff > 2) {
-      runProgrammaticScroll(() => {
-        scrollEl.scrollTop = scrollEl.scrollHeight
-      })
-    }
-  })
-}
-
-watch(messagesWrapperRef, (el) => {
-  if (messagesResizeObserver) {
-    messagesResizeObserver.disconnect()
-    messagesResizeObserver = null
-  }
-  if (!el || typeof ResizeObserver === 'undefined') return
-  messagesResizeObserver = new ResizeObserver(() => {
-    if (!isInitialScrolled.value || isUserScrolledUp.value || isUserTouching.value) {
-      return
-    }
-    const inSettleWindow = mountTimestamp > 0 && (Date.now() - mountTimestamp) < 2500
-    if (!inSettleWindow && !isWorking.value) {
-      return
-    }
-    scheduleScrollToBottom()
-  })
-  messagesResizeObserver.observe(el)
-})
-
-watch([earlierSentinelRef, chatScrollRef], ([sentinel, scrollEl]) => {
-  if (earlierIntersectionObserver) {
-    earlierIntersectionObserver.disconnect()
-    earlierIntersectionObserver = null
-  }
-  if (!sentinel || !scrollEl || typeof IntersectionObserver === 'undefined') return
-  earlierIntersectionObserver = new IntersectionObserver(
-    (entries) => {
-      for (const entry of entries) {
-        if (!entry.isIntersecting || !isInitialScrolled.value || isContentLoading.value) continue
-        loadEarlierMessages()
-      }
-    },
-    { root: scrollEl, rootMargin: '80px 0px 0px 0px', threshold: 0 }
-  )
-  earlierIntersectionObserver.observe(sentinel)
-})
-
-function onChatScroll() {
-  if (isInputFocused.value && !userPrompt.value.trim() && detailFiles.value.length === 0) {
-    isInputFocused.value = false
-    inputRef.value?.blur()
-    if (inputRef.value) {
-      inputRef.value.style.height = '24px'
-    }
-  }
-  if (scrollRafId !== null) return
-  scrollRafId = requestAnimationFrame(() => {
-    scrollRafId = null
-    if (!chatScrollRef.value || !isInitialScrolled.value || programmaticScrollCount > 0) return
-    const { scrollTop, scrollHeight, clientHeight } = chatScrollRef.value
-    const distanceFromBottom = scrollHeight - (scrollTop + clientHeight)
-
-    isUserScrolledUp.value = distanceFromBottom > 35
-    showScrollBottom.value = distanceFromBottom > 60
-  })
-}
-
-function handleScrollToBottomClick() {
-  isUserScrolledUp.value = false
-  showScrollBottom.value = false
-  scrollToBottom(true, true)
-}
-
-function scrollToBottom(smooth = false, force = false) {
-  // 当用户主动上滑阅读，或手指正在屏幕上触摸滑动时，坚决不自动置底，把控制权 100% 交还给用户
-  if ((isUserScrolledUp.value || isUserTouching.value) && !force) {
-    return
-  }
-  nextTick(() => {
-    if (chatScrollRef.value) {
-      runProgrammaticScroll(() => {
-        if (!chatScrollRef.value) return
-        if (smooth) {
-          chatScrollRef.value.scrollTo({
-            top: chatScrollRef.value.scrollHeight,
-            behavior: 'smooth'
-          })
-        } else {
-          chatScrollRef.value.scrollTop = chatScrollRef.value.scrollHeight
-        }
-      })
-      // 仅非 smooth 模式在第二帧校准高度，避免打断平滑滚动动画
-      if (!smooth) {
-        requestAnimationFrame(() => {
-          if (chatScrollRef.value && (!isUserScrolledUp.value || force)) {
-            runProgrammaticScroll(() => {
-              if (chatScrollRef.value) {
-                chatScrollRef.value.scrollTop = chatScrollRef.value.scrollHeight
-              }
-            })
-          }
-        })
-      }
-    }
-  })
-}
 
 function handleChatClick(e: MouseEvent) {
   const target = e.target as HTMLElement | null
@@ -2529,22 +2310,7 @@ async function startDetailSync() {
 }
 
 onUnmounted(() => {
-  if (messagesResizeObserver) {
-    messagesResizeObserver.disconnect()
-    messagesResizeObserver = null
-  }
-  if (earlierIntersectionObserver) {
-    earlierIntersectionObserver.disconnect()
-    earlierIntersectionObserver = null
-  }
-  if (scrollRafId !== null) {
-    cancelAnimationFrame(scrollRafId)
-    scrollRafId = null
-  }
-  if (autoScrollRafId !== null) {
-    cancelAnimationFrame(autoScrollRafId)
-    autoScrollRafId = null
-  }
+  cleanupScroll()
   lastBuiltBaseMessages = []
   hasConnectedSSEOnce = false
   flushDetailCache()
@@ -2603,8 +2369,7 @@ watch([taskId, routeDeviceId], ([newId]) => {
     emptyHistoryRetryCount.value = 0
     fetchRetryCount.value = 0
     isFirstDetailLoad.value = true
-    isInitialScrolled.value = false
-    isUserScrolledUp.value = false
+    resetScrollState()
     isAwaitingAssistant.value = false
     optimisticQueuedPrompts.value = []
     optimisticMessages.value = []
@@ -2653,7 +2418,7 @@ const selectedModelsMap = computed<Record<string, string>>(() => {
 
 
   
-const isWorking = computed(() => task.value?.status === 'RUNNING')
+
 const isStatusEffectivelyRunning = computed(() => Boolean(
   isWorking.value ||
   isAwaitingAssistant.value ||
@@ -2913,6 +2678,7 @@ async function doMountRepo(repoName: string) {
     handleScrollToBottomClick,
     scrollToBottom,
     onChatScroll,
+    handleWheel,
     handleTouchStart,
     handleTouchEnd,
     chatScrollRef,

@@ -456,6 +456,93 @@ export const updateAgentDeviceConfig = (
   agentApi.post('/agent/config', { ...config, deviceId: deviceId || undefined }, {
     params: { deviceId: deviceId || undefined }
   })
+
+export interface WorktreeItem {
+  name: string
+  path: string
+  repoName?: string
+  repoPath?: string
+  branch?: string
+  sizeBytes: number
+  lastModified: number
+  taskId?: string
+  taskTitle?: string
+  taskStatus?: string
+  running?: boolean
+  dirty?: boolean
+  idle?: boolean
+  prunable?: boolean
+  idleHours?: number
+}
+
+export interface WorktreesResponse {
+  deviceId?: string
+  workspaceRoot: string
+  worktreesDir: string
+  maxWorktrees: number
+  idleTtlHours: number
+  totalCount: number
+  idleCount: number
+  prunableCount: number
+  totalSizeBytes: number
+  items: WorktreeItem[]
+}
+
+export interface PruneWorktreesResult {
+  removedCount: number
+  freedBytes: number
+  removedPaths?: string[]
+  skippedPaths?: string[]
+  errors?: string[]
+  snapshot?: WorktreesResponse
+}
+
+export interface WeeklyStatsBucket {
+  key: string
+  label: string
+  tasks: number
+  turns: number
+  durationSec: number
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  totalTokens: number
+  costUsd: number
+}
+
+export interface WeeklyStatsResponse {
+  deviceId?: string
+  days: number
+  fromTimestamp: number
+  toTimestamp: number
+  totalTasks: number
+  totalTurns: number
+  totalDurationSec: number
+  totalInputTokens: number
+  totalOutputTokens: number
+  totalCacheReadTokens: number
+  totalTokens: number
+  totalCostUsd: number
+  byEngine: WeeklyStatsBucket[]
+  byProject: WeeklyStatsBucket[]
+}
+
+export const getAgentWorktrees = (deviceId?: string): Promise<WorktreesResponse> =>
+  agentApi.get('/agent/worktrees', { params: { deviceId: deviceId || undefined } })
+
+export const pruneAgentWorktrees = (params: {
+  deviceId?: string
+  mode?: 'idle' | 'path'
+  path?: string
+  forceDirty?: boolean
+}): Promise<PruneWorktreesResult> =>
+  agentApi.post('/agent/worktrees/prune', params, {
+    params: { deviceId: params.deviceId || undefined }
+  })
+
+export const getAgentWeeklyStats = (deviceId?: string, days = 7): Promise<WeeklyStatsResponse> =>
+  agentApi.get('/agent/stats/weekly', { params: { deviceId: deviceId || undefined, days } })
+
 export const getAgentEngines = (refresh = false, engine?: string, deviceId?: string): Promise<{ engines: EngineInfo[]; refreshing?: boolean; online?: boolean }> =>
   agentApi.get('/agent/engines', { params: { refresh: refresh ? 'true' : undefined, engine, deviceId } })
 

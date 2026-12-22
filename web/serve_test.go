@@ -159,3 +159,27 @@ func TestGzipStaticAssets(t *testing.T) {
 		t.Fatalf("expected immutable cache-control on hashed JS asset, got %q", jsRec.Header().Get("Cache-Control"))
 	}
 }
+
+func TestEmbeddedAssetsIncludeAllDistFiles(t *testing.T) {
+	mux := http.NewServeMux()
+	RegisterRoutes(mux, nil)
+
+	entries, err := os.ReadDir(filepath.Join("dist", "assets"))
+	if err != nil {
+		t.Fatalf("read dist/assets: %v", err)
+	}
+	if len(entries) == 0 {
+		t.Fatal("dist/assets is empty")
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		assetPath := BasePath + "assets/" + entry.Name()
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, assetPath, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("embedded asset %s returned %d (check //go:embed all:dist)", assetPath, rec.Code)
+		}
+	}
+}

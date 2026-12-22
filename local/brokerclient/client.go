@@ -1511,6 +1511,22 @@ func (c *BrokerClient) executeActionAsync(act *model.ActionCommand) {
 		return
 	}
 
+	if act.Action == "list_worktrees" {
+		snap := c.listLocalWorktrees()
+		raw, _ := json.Marshal(snap)
+		c.recordEphemeralACK(act.ID, act.Action, "ACKED", "", raw)
+		c.TriggerImmediateSync()
+		return
+	}
+
+	if act.Action == "prune_worktrees" {
+		res := c.pruneLocalWorktrees(act.Payload)
+		raw, _ := json.Marshal(res)
+		c.recordEphemeralACK(act.ID, act.Action, "ACKED", "", raw)
+		c.TriggerImmediateSync()
+		return
+	}
+
 	if act.Action == "refresh_source" || act.Action == "fetch_source_detail" || act.Action == "fetch_source_ui" {
 		reqID, _ := act.Payload["requestId"].(string)
 		pluginID, _ := act.Payload["pluginId"].(string)

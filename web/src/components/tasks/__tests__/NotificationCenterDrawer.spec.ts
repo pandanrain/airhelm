@@ -88,19 +88,70 @@ describe('NotificationCenterDrawer', () => {
     expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([false])
   })
 
-  it('triggers test push when active and subscribed', async () => {
+  it('triggers inline test push next to On button and supports dismissing alerts', async () => {
+    localStorage.removeItem('airhelm_dismissed_alerts_v1')
     mockState.permission = 'granted'
     taskAlertsEnabled.value = true
     webPushSubscribed.value = true
     mockState.postWebPushTest.mockResolvedValue({ sent: 1, total: 1 })
 
+    const unreadTask = {
+      id: 'task-dismiss',
+      title: 'Alert to dismiss',
+      status: 'DONE',
+      updatedAt: '2026-12-22T01:00:00Z',
+    } as any
+
     const wrapper = mount(NotificationCenterDrawer, {
-      props: { modelValue: true },
+      props: {
+        modelValue: true,
+        tasks: [unreadTask],
+        isTaskUnread: () => true,
+      },
     })
 
-    const testBtn = wrapper.findAll('.nd-push-actions button').find((b) => b.text() === 'Test')
+    const testBtn = wrapper.findAll('.nd-card-actions button').find((b) => b.text() === 'Test')
     expect(testBtn).toBeTruthy()
     await testBtn!.trigger('click')
     expect(mockState.postWebPushTest).toHaveBeenCalledTimes(1)
+
+    expect(wrapper.findAll('.nd-alert-row').length).toBe(1)
+    expect(wrapper.findAll('.nd-alert-group').length).toBe(1)
+    await wrapper.find('.nd-alert-delete-btn').trigger('click')
+    expect(wrapper.emitted('dismiss-alert')?.[0]?.[0]).toEqual(unreadTask)
+    expect(wrapper.findAll('.nd-alert-row').length).toBe(0)
+    expect(wrapper.findAll('.nd-alert-group').length).toBe(0)
+  })
+
+  it('groups alerts by status in priority order and hides empty groups', () => {
+    localStorage.removeItem('airhelm_dismissed_alerts_v1')
+    const tasks = [
+      { id: 't-unread', title: 'Streaming output', status: 'RUNNING', updatedAt: '2026-12-22T04:00:00Z' },
+      { id: 't-done', title: 'Refactor done', status: 'DONE', updatedAt: '2026-12-22T03:00:00Z' },
+      { id: 't-failed', title: 'Build crashed', status: 'FAILED', updatedAt: '2026-12-22T02:00:00Z' },
+      { id: 't-approval', title: 'Need write approval', status: 'WAITING_APPROVAL', updatedAt: '2026-12-22T01:00:00Z' },
+    ] as any[]
+
+    const wrapper = mount(NotificationCenterDrawer, {
+      props: {
+        modelValue: true,
+        tasks,
+        isTaskUnread: () => true,
+      },
+    })
+
+    const groups = wrapper.findAll('.nd-alert-group')
+    expect(groups.map((g) => g.attributes('data-group'))).toEqual([
+      'approval',
+      'failed',
+      'done',
+      'unread',
+    ])
+    expect(groups.map((g) => g.find('.nd-group-label').text())).toEqual([
+      'Needs Approval',
+      'Failed',
+      'Completed',
+      'Unread',
+    ])
   })
 })

@@ -239,9 +239,27 @@
 }
 
 .nav-settings-item-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 11.5px;
   color: var(--agent-text-muted, #6b7280);
   font-weight: 400;
+}
+
+.nav-settings-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+}
+
+.nav-settings-dot.is-ok {
+  background: #10b981;
+}
+
+.nav-settings-dot.is-warn {
+  background: #f59e0b;
 }
 
 .nav-pop-enter-active,

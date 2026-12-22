@@ -42,102 +42,54 @@
             </svg>
             <span v-if="sourceTotalCount > 0" class="nav-badge is-source">{{ sourceTotalCount }}</span>
           </button>
-          <button
-            v-if="agentAuth.authenticated"
-            type="button"
-            class="btn-nav-action btn-nav-alerts"
-            :class="{ 'is-active': alertsBellActive }"
-            :title="alertsBellTitle"
-            :aria-label="alertsBellTitle"
-            @click="handleAlertBellClick"
-          >
-            <svg class="nav-bell-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
-              <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
-            </svg>
-            <span v-if="alertsBellDotClass" class="nav-alert-dot" :class="alertsBellDotClass" aria-hidden="true"></span>
-          </button>
-          <div ref="settingsMenuRef" class="nav-settings-wrap">
-            <button
-              type="button"
-              class="btn-nav-action btn-nav-settings"
-              :class="{ 'is-open': showSettingsMenu }"
-              :title="t('nav.settings')"
-              :aria-label="t('nav.settings')"
-              aria-haspopup="menu"
-              :aria-expanded="showSettingsMenu"
-              @click.stop="toggleSettingsMenu"
-            >
-              <svg class="nav-settings-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="3" />
-                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-              </svg>
-            </button>
+          <SettingsMenuButton :badge-class="agentAuth.authenticated ? alertsBellDotClass : ''">
+            <template #default="{ close }">
+              <button
+                v-if="agentAuth.authenticated"
+                type="button"
+                class="settings-item"
+                role="menuitem"
+                :title="alertsBellTitle"
+                @click="handleAlertBellClick(close)"
+              >
+                <span class="settings-item-left">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
+                    <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+                  </svg>
+                  <span>{{ t('notifyDrawer.title') }}</span>
+                </span>
+                <span class="settings-item-meta">
+                  <span v-if="alertsBellDotClass" class="nav-settings-dot" :class="alertsBellDotClass" aria-hidden="true"></span>
+                  {{ alertsBellActive ? t('notifyDrawer.statusActive') : t('notifyDrawer.statusOff') }}
+                </span>
+              </button>
 
-            <transition name="nav-pop">
-              <div v-if="showSettingsMenu" class="nav-settings-popover" role="menu" @click.stop>
-                <button
-                  type="button"
-                  class="nav-settings-item"
-                  role="menuitem"
-                  @click="handleToggleThemeFromMenu"
-                >
-                  <span class="nav-settings-item-left">
-                    <svg v-if="agentTheme === 'dark'" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" aria-hidden="true">
-                      <circle cx="12" cy="12" r="4" />
-                      <path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4" />
-                    </svg>
-                    <svg v-else viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M20.9 13.1A9 9 0 0 1 10.9 3a9 9 0 1 0 10 10.1Z" />
-                    </svg>
-                    <span>{{ t('settings.theme') }}</span>
-                  </span>
-                  <span class="nav-settings-item-meta">{{ agentTheme === 'dark' ? t('settings.themeDark') : t('settings.themeLight') }}</span>
-                </button>
-
-                <button
-                  type="button"
-                  class="nav-settings-item"
-                  role="menuitem"
-                  @click="handleToggleLocaleFromMenu"
-                >
-                  <span class="nav-settings-item-left">
-                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <circle cx="12" cy="12" r="10" />
-                      <line x1="2" y1="12" x2="22" y2="12" />
-                      <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
-                    </svg>
-                    <span>{{ t('settings.language') }}</span>
-                  </span>
-                  <span class="nav-settings-item-meta">{{ t('settings.langValue') }}</span>
-                </button>
-
-                <button
-                  v-if="agentAuth.authenticated && agentAuth.isDeviceOwner(selectedDeviceId)"
-                  type="button"
-                  class="nav-settings-item"
-                  role="menuitem"
-                  @click="openDeviceConfigModal"
-                >
-                  <span class="nav-settings-item-left">
-                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <line x1="4" y1="21" x2="4" y2="14" />
-                      <line x1="4" y1="10" x2="4" y2="3" />
-                      <line x1="12" y1="21" x2="12" y2="12" />
-                      <line x1="12" y1="8" x2="12" y2="3" />
-                      <line x1="20" y1="21" x2="20" y2="16" />
-                      <line x1="20" y1="12" x2="20" y2="3" />
-                      <line x1="1" y1="14" x2="7" y2="14" />
-                      <line x1="9" y1="8" x2="15" y2="8" />
-                      <line x1="17" y1="16" x2="23" y2="16" />
-                    </svg>
-                    <span>{{ t('settings.deviceConfig') }}</span>
-                  </span>
-                  <span class="nav-settings-item-meta">{{ t('settings.deviceConfigMeta') }}</span>
-                </button>
-              </div>
-            </transition>
-          </div>
+              <button
+                v-if="agentAuth.authenticated && agentAuth.isDeviceOwner(selectedDeviceId)"
+                type="button"
+                class="settings-item"
+                role="menuitem"
+                @click="openDeviceConfigModal(close)"
+              >
+                <span class="settings-item-left">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <line x1="4" y1="21" x2="4" y2="14" />
+                    <line x1="4" y1="10" x2="4" y2="3" />
+                    <line x1="12" y1="21" x2="12" y2="12" />
+                    <line x1="12" y1="8" x2="12" y2="3" />
+                    <line x1="20" y1="21" x2="20" y2="16" />
+                    <line x1="20" y1="12" x2="20" y2="3" />
+                    <line x1="1" y1="14" x2="7" y2="14" />
+                    <line x1="9" y1="8" x2="15" y2="8" />
+                    <line x1="17" y1="16" x2="23" y2="16" />
+                  </svg>
+                  <span>{{ t('settings.deviceConfig') }}</span>
+                </span>
+                <span class="settings-item-meta">{{ t('settings.deviceConfigMeta') }}</span>
+              </button>
+            </template>
+          </SettingsMenuButton>
         </div>
       </div>
     </header>
@@ -659,6 +611,7 @@
 
     <!-- 弹窗/抽屉组件挂载 -->
     <EngineSelectorSheet
+      v-if="showEngineSheet"
       v-model="showEngineSheet"
       :current-engine="selectedEngine"
       :engine-options="engineOptions"
@@ -670,6 +623,7 @@
     />
 
     <RepoSelectorSheet
+      v-if="showRepoPickerSheet"
       v-model="showRepoPickerSheet"
       :current-repo="selectedRepo"
       :all-repos="allRepos"
@@ -678,6 +632,7 @@
     />
 
     <SourceInboxDrawer
+      v-if="showSourceDrawer"
       v-model:visible="showSourceDrawer"
       :plugins="sourcePlugins"
       :initial-plugin-id="activeSourcePluginId"
@@ -687,6 +642,7 @@
     />
 
     <DeviceDoctorDrawer
+      v-if="showDoctorDrawer"
       v-model:visible="showDoctorDrawer"
       :device="doctorDevice"
       @refreshed="refreshVisibleState"
@@ -808,6 +764,7 @@
     </transition>
 
     <TaskActionModals
+      v-if="showHomeRenameModal || showHomeDeleteModal"
       v-model:show-rename="showHomeRenameModal"
       v-model:show-delete="showHomeDeleteModal"
       :native-mirror="modalTargetTask?.isExternalMirror"
@@ -821,6 +778,7 @@
 
     <!-- 创建/添加本地项目弹窗（Codex 风格） -->
     <CreateProjectModal
+      v-if="showAddProjectModal"
       v-model="showAddProjectModal"
       :device-id="selectedDeviceId"
       :devices="agentAuth.ownedDevices"
@@ -829,6 +787,7 @@
 
     <!-- 设备配置弹窗（一档可热生效配置） -->
     <DeviceConfigModal
+      v-if="showDeviceConfigModal"
       v-model="showDeviceConfigModal"
       :device-id="selectedDeviceId"
       :devices="agentAuth.ownedDevices"
@@ -838,11 +797,14 @@
 
     <!-- 通知中心抽屉 -->
     <NotificationCenterDrawer
+      v-if="showNotificationDrawer"
       v-model="showNotificationDrawer"
       :tasks="tasks"
       :is-task-unread="isTaskUnread"
       :format-task-title="formatTaskTitle"
       @open-task="openTask"
+      @dismiss-alert="handleDismissAlert"
+      @dismiss-all="handleDismissAllAlerts"
     />
 
     <!-- 扫码/短码配对新设备弹窗 -->
@@ -862,32 +824,33 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
+import { ref, computed, defineAsyncComponent, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAgentTasksPage } from '@agent/composables/useAgentTasksPage'
 import { toast } from '@agent/utils/toast'
-import { agentTheme, toggleAgentTheme } from '@agent/theme'
-import { toggleLocale, t } from '@agent/i18n'
+import { t } from '@agent/i18n'
 
 defineOptions({ name: 'TasksView' })
 
 const route = useRoute()
 const router = useRouter()
 
-import SourceInboxDrawer from '@agent/components/tasks/SourceInboxDrawer.vue'
-import DeviceDoctorDrawer from '@agent/components/tasks/DeviceDoctorDrawer.vue'
-import DeviceManagerSheet from '@agent/components/tasks/DeviceManagerSheet.vue'
-import DeviceConfigModal from '@agent/components/tasks/DeviceConfigModal.vue'
-import NotificationCenterDrawer from '@agent/components/tasks/NotificationCenterDrawer.vue'
 import { deviceDisplayName } from '@agent/stores/agentAuth'
-import EngineSelectorSheet from '@agent/components/common/EngineSelectorSheet.vue'
-import RepoSelectorSheet from '@agent/components/common/RepoSelectorSheet.vue'
-import ImagePreviewLightbox from '@agent/components/common/ImagePreviewLightbox.vue'
 import AgentPlatformLogo from '@agent/components/common/AgentPlatformLogo.vue'
-import AgentPairCard from '@agent/components/common/AgentPairCard.vue'
-import TaskActionModals from '@agent/components/common/TaskActionModals.vue'
-import CreateProjectModal from '@agent/components/common/CreateProjectModal.vue'
+import SettingsMenuButton from '@agent/components/common/SettingsMenuButton.vue'
 import ChatInputBar, { type AttachedFile } from '@agent/components/detail/ChatInputBar.vue'
+
+const SourceInboxDrawer = defineAsyncComponent(() => import('@agent/components/tasks/SourceInboxDrawer.vue'))
+const DeviceDoctorDrawer = defineAsyncComponent(() => import('@agent/components/tasks/DeviceDoctorDrawer.vue'))
+const DeviceManagerSheet = defineAsyncComponent(() => import('@agent/components/tasks/DeviceManagerSheet.vue'))
+const DeviceConfigModal = defineAsyncComponent(() => import('@agent/components/tasks/DeviceConfigModal.vue'))
+const NotificationCenterDrawer = defineAsyncComponent(() => import('@agent/components/tasks/NotificationCenterDrawer.vue'))
+const EngineSelectorSheet = defineAsyncComponent(() => import('@agent/components/common/EngineSelectorSheet.vue'))
+const RepoSelectorSheet = defineAsyncComponent(() => import('@agent/components/common/RepoSelectorSheet.vue'))
+const ImagePreviewLightbox = defineAsyncComponent(() => import('@agent/components/common/ImagePreviewLightbox.vue'))
+const AgentPairCard = defineAsyncComponent(() => import('@agent/components/common/AgentPairCard.vue'))
+const TaskActionModals = defineAsyncComponent(() => import('@agent/components/common/TaskActionModals.vue'))
+const CreateProjectModal = defineAsyncComponent(() => import('@agent/components/common/CreateProjectModal.vue'))
 import type { AgentTask } from '@agent/api/agent'
 import {
   canUseBrowserNotifications,
@@ -911,7 +874,7 @@ const {
   pinnedTasks, isPinnedExpanded, recentTasks, isRecentsExpanded, formatTimeAgo, getTaskStatusClass,
   expandedOrchParents, toggleOrchChildren, getChildTasks, hasRunningChild,
   openTask, quickUnarchive, toggleTaskPin, toggleTaskArchive, renameTaskSession, deleteTaskSession, formatTaskTitle, formatDisplayPath,
-  isTaskRunning, isTaskUnread,
+  isTaskRunning, isTaskUnread, markTaskAsRead,
   repoDetails, allRepos, chooseRepo,
   showAddProjectModal, openAddProjectModal, onProjectCreated,
   claimInput, claimTextareaRef, isInputFocused, handleClaim, submitting,
@@ -941,10 +904,8 @@ onActivated(() => {
   }
 })
 const showFilterSheet = ref(false)
-const showSettingsMenu = ref(false)
 const showDeviceConfigModal = ref(false)
 const showNotificationDrawer = ref(false)
-const settingsMenuRef = ref<HTMLElement | null>(null)
 const showEnvMenu = ref(false)
 const envMenuRef = ref<HTMLElement | null>(null)
 
@@ -960,13 +921,7 @@ const selectedEnvLabel = computed(() => {
   return t('env.unset')
 })
 
-function toggleSettingsMenu() {
-  showEnvMenu.value = false
-  showSettingsMenu.value = !showSettingsMenu.value
-}
-
 function toggleEnvMenu() {
-  showSettingsMenu.value = false
   showEnvMenu.value = !showEnvMenu.value
 }
 
@@ -975,18 +930,8 @@ function selectEnvOption(env: '' | 'test' | 'prod') {
   showEnvMenu.value = false
 }
 
-function handleToggleThemeFromMenu() {
-  toggleAgentTheme()
-  showSettingsMenu.value = false
-}
-
-function handleToggleLocaleFromMenu() {
-  toggleLocale()
-  showSettingsMenu.value = false
-}
-
-function openDeviceConfigModal() {
-  showSettingsMenu.value = false
+function openDeviceConfigModal(closeMenu?: () => void) {
+  closeMenu?.()
   showDeviceConfigModal.value = true
 }
 
@@ -996,12 +941,6 @@ function onDeviceConfigSaved() {
 
 function handleSettingsOutsideClick(e: MouseEvent) {
   const target = e.target as Node
-  if (showSettingsMenu.value) {
-    const el = settingsMenuRef.value
-    if (el && !el.contains(target)) {
-      showSettingsMenu.value = false
-    }
-  }
   if (showEnvMenu.value) {
     const el = envMenuRef.value
     if (el && !el.contains(target)) {
@@ -1011,9 +950,8 @@ function handleSettingsOutsideClick(e: MouseEvent) {
 }
 
 function handleSettingsKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape') {
-    if (showSettingsMenu.value) showSettingsMenu.value = false
-    if (showEnvMenu.value) showEnvMenu.value = false
+  if (e.key === 'Escape' && showEnvMenu.value) {
+    showEnvMenu.value = false
   }
 }
 const sourceTotalCount = computed(() =>
@@ -1039,10 +977,19 @@ const alertsBellTitle = computed(() => {
   if (taskAlertsEnabled.value && getNotificationPermission() === 'granted') return t('tasks.pushNotSubscribedTip')
   return t('tasks.pushEnableTip')
 })
-function handleAlertBellClick() {
-  showSettingsMenu.value = false
+function handleAlertBellClick(closeMenu?: () => void) {
+  closeMenu?.()
   showEnvMenu.value = false
   showNotificationDrawer.value = true
+}
+function handleDismissAlert(task: AgentTask) {
+  if (!task?.id) return
+  markTaskAsRead(task.id, task.updatedAt || task.createdAt)
+}
+function handleDismissAllAlerts(targets: AgentTask[]) {
+  for (const task of targets || []) {
+    if (task?.id) markTaskAsRead(task.id, task.updatedAt || task.createdAt)
+  }
 }
 const actionSheetTask = ref<AgentTask | null>(null)
 const modalTargetTask = ref<AgentTask | null>(null)

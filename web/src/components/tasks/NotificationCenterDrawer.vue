@@ -48,41 +48,38 @@
                 <h3 class="nd-section-title">{{ t('notifyDrawer.sectionPush') }}</h3>
                 <p class="nd-status-desc">{{ alertsStatusText }}</p>
               </div>
-              <button
-                v-if="alertsSupported"
-                type="button"
-                class="nd-btn"
-                :class="{ 'is-primary': !alertsEffectiveOn, 'is-active': alertsEffectiveOn }"
-                @click="toggleAlerts"
-              >
-                {{ alertsEffectiveOn ? t('devices.alertsOn') : t('devices.alertsEnable') }}
-              </button>
+              <div v-if="alertsSupported" class="nd-card-actions">
+                <button
+                  v-if="alertsEffectiveOn && webPushSubscribed"
+                  type="button"
+                  class="nd-btn"
+                  :disabled="testingPush"
+                  @click="sendTestPush"
+                >
+                  {{ testingPush ? t('devices.sendingTest') : t('devices.testBtn') }}
+                </button>
+                <button
+                  v-else-if="alertsEffectiveOn"
+                  type="button"
+                  class="nd-btn is-primary"
+                  :disabled="retryingPush"
+                  @click="retryWebPush"
+                >
+                  {{ retryingPush ? t('devices.retryingPush') : t('devices.retryPushBtn') }}
+                </button>
+                <button
+                  type="button"
+                  class="nd-btn"
+                  :class="{ 'is-primary': !alertsEffectiveOn, 'is-active': alertsEffectiveOn }"
+                  @click="toggleAlerts"
+                >
+                  {{ alertsEffectiveOn ? t('devices.alertsOn') : t('devices.alertsEnable') }}
+                </button>
+              </div>
             </div>
 
             <div v-if="alertsEffectiveOn && !webPushSubscribed && webPushError" class="nd-alert is-warn">
               {{ webPushError }}
-            </div>
-
-            <!-- 操作按钮：发送测试通知 / 重试后台推送 -->
-            <div v-if="alertsSupported && alertsEffectiveOn" class="nd-push-actions">
-              <button
-                v-if="webPushSubscribed"
-                type="button"
-                class="nd-btn"
-                :disabled="testingPush"
-                @click="sendTestPush"
-              >
-                {{ testingPush ? t('devices.sendingTest') : t('devices.testBtn') }}
-              </button>
-              <button
-                v-else
-                type="button"
-                class="nd-btn is-primary"
-                :disabled="retryingPush"
-                @click="retryWebPush"
-              >
-                {{ retryingPush ? t('devices.retryingPush') : t('devices.retryPushBtn') }}
-              </button>
             </div>
 
             <!-- 权限 / iOS 引导卡片 -->
@@ -104,33 +101,72 @@
           <!-- 2. 最近任务提醒（待审批 + 未读） -->
           <section class="nd-recent-section">
             <div class="nd-recent-head">
-              <h3 class="nd-section-title">{{ t('notifyDrawer.recentAlertsTitle') }}</h3>
-              <span v-if="recentAlertTasks.length > 0" class="nd-count-pill">{{ recentAlertTasks.length }}</span>
+              <div class="nd-recent-head-left">
+                <h3 class="nd-section-title">{{ t('notifyDrawer.recentAlertsTitle') }}</h3>
+                <span v-if="recentAlertTasks.length > 0" class="nd-count-pill">{{ recentAlertTasks.length }}</span>
+              </div>
+              <button
+                v-if="recentAlertTasks.length > 0"
+                type="button"
+                class="nd-clear-all-btn"
+                @click="handleClearAllAlerts"
+              >
+                {{ t('notifyDrawer.clearAll') }}
+              </button>
             </div>
 
             <div v-if="recentAlertTasks.length === 0" class="nd-empty">
               {{ t('notifyDrawer.recentAlertsEmpty') }}
             </div>
 
-            <div v-else class="nd-alert-list">
-              <button
-                v-for="item in recentAlertTasks"
-                :key="item.task.id"
-                type="button"
-                class="nd-alert-row"
-                @click="handleOpenTask(item.task)"
+            <div v-else class="nd-alert-groups">
+              <div
+                v-for="group in groupedAlertSections"
+                :key="group.key"
+                class="nd-alert-group"
+                :data-group="group.key"
               >
-                <div class="nd-alert-row-top">
-                  <span class="nd-task-tag" :class="item.tagClass">{{ item.tagLabel }}</span>
-                  <span class="nd-task-title">{{ formatTaskTitle(item.task) }}</span>
-                  <span class="nd-task-time">{{ formatTimeAgo(item.task.updatedAt || item.task.createdAt) }}</span>
+                <div class="nd-group-head">
+                  <span class="nd-group-dot" :class="group.dotClass" aria-hidden="true"></span>
+                  <span class="nd-group-label">{{ group.label }}</span>
+                  <span class="nd-group-count">{{ group.items.length }}</span>
                 </div>
-                <div v-if="item.task.repoName || item.task.clientHostname" class="nd-alert-row-meta">
-                  <span v-if="item.task.repoName">{{ item.task.repoName }}</span>
-                  <span v-if="item.task.repoName && item.task.clientHostname">·</span>
-                  <span v-if="item.task.clientHostname">{{ item.task.clientHostname }}</span>
+                <div class="nd-alert-list">
+                  <div
+                    v-for="item in group.items"
+                    :key="item.task.id"
+                    role="button"
+                    tabindex="0"
+                    class="nd-alert-row"
+                    @click="handleOpenTask(item.task)"
+                    @keydown.enter.prevent="handleOpenTask(item.task)"
+                    @keydown.space.prevent="handleOpenTask(item.task)"
+                  >
+                    <div class="nd-alert-row-top">
+                      <span class="nd-task-tag" :class="item.tagClass">{{ item.tagLabel }}</span>
+                      <span class="nd-task-title">{{ formatTaskTitle(item.task) }}</span>
+                      <span class="nd-task-time">{{ formatTimeAgo(item.task.updatedAt || item.task.createdAt) }}</span>
+                      <button
+                        type="button"
+                        class="nd-alert-delete-btn"
+                        :title="t('notifyDrawer.dismissAlert')"
+                        :aria-label="t('notifyDrawer.dismissAlert')"
+                        @click.stop="handleDismissAlert(item.task)"
+                      >
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <line x1="18" y1="6" x2="6" y2="18" />
+                          <line x1="6" y1="6" x2="18" y2="18" />
+                        </svg>
+                      </button>
+                    </div>
+                    <div v-if="item.task.repoName || item.task.clientHostname" class="nd-alert-row-meta">
+                      <span v-if="item.task.repoName">{{ item.task.repoName }}</span>
+                      <span v-if="item.task.repoName && item.task.clientHostname">·</span>
+                      <span v-if="item.task.clientHostname">{{ item.task.clientHostname }}</span>
+                    </div>
+                  </div>
                 </div>
-              </button>
+              </div>
             </div>
           </section>
         </div>
@@ -167,8 +203,36 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   (e: 'update:modelValue', value: boolean): void
   (e: 'open-task', task: AgentTask): void
+  (e: 'dismiss-alert', task: AgentTask): void
+  (e: 'dismiss-all', tasks: AgentTask[]): void
 }>()
 
+const DISMISSED_ALERTS_KEY = 'airhelm_dismissed_alerts_v1'
+
+function loadDismissedAlerts(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(DISMISSED_ALERTS_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function saveDismissedAlerts(map: Record<string, string>) {
+  try {
+    const entries = Object.entries(map)
+    const trimmed = entries.length > 200 ? Object.fromEntries(entries.slice(-200)) : map
+    localStorage.setItem(DISMISSED_ALERTS_KEY, JSON.stringify(trimmed))
+  } catch {}
+}
+
+function getAlertVersion(task: AgentTask): string {
+  return `${String(task.updatedAt || task.createdAt || '')}|${String(task.status || '').toUpperCase()}|${task.pendingApproval ? '1' : '0'}`
+}
+
+const dismissedAlerts = ref<Record<string, string>>(loadDismissedAlerts())
 const alertsSupported = canUseBrowserNotifications()
 const iosHomeScreenRequired = isIOSHomeScreenRequired()
 const alertPermission = ref(getNotificationPermission())
@@ -215,18 +279,30 @@ function formatTimeAgo(val?: string | number): string {
   return formatRelativeTime(val)
 }
 
+type AlertGroupKey = 'approval' | 'failed' | 'done' | 'unread'
+
 interface AlertTaskEntry {
   task: AgentTask
+  groupKey: AlertGroupKey
   priority: number
   tagLabel: string
   tagClass: string
 }
 
+interface AlertGroupSection {
+  key: AlertGroupKey
+  label: string
+  dotClass: string
+  items: AlertTaskEntry[]
+}
+
 const recentAlertTasks = computed<AlertTaskEntry[]>(() => {
   const list = props.tasks || []
+  const dismissed = dismissedAlerts.value
   const items: AlertTaskEntry[] = []
   for (const task of list) {
     if (!task || task.isArchived) continue
+    if (dismissed[task.id] && dismissed[task.id] === getAlertVersion(task)) continue
     const status = (task.status || '').toUpperCase()
     const isWaitingApproval = Boolean(task.pendingApproval) || status === 'WAITING_APPROVAL' || status === 'PENDING_APPROVAL'
     const unread = props.isTaskUnread ? props.isTaskUnread(task) : false
@@ -235,6 +311,7 @@ const recentAlertTasks = computed<AlertTaskEntry[]>(() => {
     if (isWaitingApproval) {
       items.push({
         task,
+        groupKey: 'approval',
         priority: 0,
         tagLabel: t('notifyDrawer.alertWaitingApproval'),
         tagClass: 'is-approval',
@@ -242,6 +319,7 @@ const recentAlertTasks = computed<AlertTaskEntry[]>(() => {
     } else if (status === 'ERROR' || status === 'FAILED') {
       items.push({
         task,
+        groupKey: 'failed',
         priority: 1,
         tagLabel: t('notifyDrawer.alertFailed'),
         tagClass: 'is-failed',
@@ -249,6 +327,7 @@ const recentAlertTasks = computed<AlertTaskEntry[]>(() => {
     } else if (status === 'DONE' || status === 'COMPLETED') {
       items.push({
         task,
+        groupKey: 'done',
         priority: 2,
         tagLabel: t('notifyDrawer.alertDone'),
         tagClass: 'is-done',
@@ -256,6 +335,7 @@ const recentAlertTasks = computed<AlertTaskEntry[]>(() => {
     } else {
       items.push({
         task,
+        groupKey: 'unread',
         priority: 3,
         tagLabel: t('notifyDrawer.alertUnread'),
         tagClass: 'is-unread',
@@ -269,6 +349,27 @@ const recentAlertTasks = computed<AlertTaskEntry[]>(() => {
     return tb - ta
   })
   return items.slice(0, 10)
+})
+
+const groupedAlertSections = computed<AlertGroupSection[]>(() => {
+  const buckets: Record<AlertGroupKey, AlertTaskEntry[]> = {
+    approval: [],
+    failed: [],
+    done: [],
+    unread: [],
+  }
+  for (const entry of recentAlertTasks.value) {
+    buckets[entry.groupKey].push(entry)
+  }
+  const defs: Array<{ key: AlertGroupKey; label: string; dotClass: string }> = [
+    { key: 'approval', label: t('notifyDrawer.groupApproval'), dotClass: 'is-approval' },
+    { key: 'failed', label: t('notifyDrawer.groupFailed'), dotClass: 'is-failed' },
+    { key: 'done', label: t('notifyDrawer.groupDone'), dotClass: 'is-done' },
+    { key: 'unread', label: t('notifyDrawer.groupUnread'), dotClass: 'is-unread' },
+  ]
+  return defs
+    .filter((def) => buckets[def.key].length > 0)
+    .map((def) => ({ ...def, items: buckets[def.key] }))
 })
 
 watch(
@@ -289,6 +390,25 @@ function close() {
 function handleOpenTask(task: AgentTask) {
   emit('open-task', task)
   close()
+}
+
+function handleDismissAlert(task: AgentTask) {
+  const next = { ...dismissedAlerts.value, [task.id]: getAlertVersion(task) }
+  dismissedAlerts.value = next
+  saveDismissedAlerts(next)
+  emit('dismiss-alert', task)
+}
+
+function handleClearAllAlerts() {
+  const targets = recentAlertTasks.value.map((item) => item.task)
+  if (targets.length === 0) return
+  const next = { ...dismissedAlerts.value }
+  for (const task of targets) {
+    next[task.id] = getAlertVersion(task)
+  }
+  dismissedAlerts.value = next
+  saveDismissedAlerts(next)
+  emit('dismiss-all', targets)
 }
 
 async function retryWebPush() {
@@ -494,9 +614,17 @@ async function toggleAlerts() {
 
 .nd-card-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
+}
+
+.nd-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .nd-card-info {
@@ -558,12 +686,7 @@ async function toggleAlerts() {
   color: #0f172a;
 }
 
-.nd-push-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
+
 
 .nd-alert.is-warn {
   font-size: 12px;
@@ -618,7 +741,31 @@ async function toggleAlerts() {
 .nd-recent-head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
+}
+
+.nd-recent-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nd-clear-all-btn {
+  border: none;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--agent-text-muted, #6b7280);
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.nd-clear-all-btn:hover {
+  background: var(--agent-soft, #f3f4f6);
+  color: var(--agent-text, #111827);
 }
 
 .nd-count-pill {
@@ -637,6 +784,57 @@ async function toggleAlerts() {
   color: var(--agent-text-muted, #6b7280);
   border: 1px dashed var(--agent-border, #d1d5db);
   border-radius: 12px;
+}
+
+.nd-alert-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.nd-alert-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nd-group-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px;
+}
+
+.nd-group-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #3b82f6;
+}
+
+.nd-group-dot.is-approval {
+  background: #f59e0b;
+}
+
+.nd-group-dot.is-failed {
+  background: #ef4444;
+}
+
+.nd-group-dot.is-done {
+  background: #10b981;
+}
+
+.nd-group-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--agent-text-muted, #6b7280);
+}
+
+.nd-group-count {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--agent-text-quiet, #9ca3af);
 }
 
 .nd-alert-list {
@@ -711,6 +909,27 @@ async function toggleAlerts() {
   font-size: 11px;
   color: var(--agent-text-quiet, #9ca3af);
   flex-shrink: 0;
+}
+
+.nd-alert-delete-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--agent-text-quiet, #9ca3af);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.nd-alert-delete-btn:hover {
+  background: var(--agent-soft, #f3f4f6);
+  color: var(--agent-text, #111827);
 }
 
 .nd-alert-row-meta {
