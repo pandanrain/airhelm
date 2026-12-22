@@ -12,11 +12,11 @@
           <polyline points="9 10 4 15 9 20" />
           <path d="M20 4v7a4 4 0 0 1-4 4H4" />
         </svg>
-        <span class="queued-text">Queued</span>
+        <span class="queued-text">{{ t('detail.queuedLabel') }}</span>
         <button
           type="button"
           class="btn-queued-more"
-          title="排队指令操作"
+          :title="t('detail.queuedMoreTitle')"
           @click.stop="toggleMenu(qp.id || `q-${qIdx}`)"
         >
           <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor">
@@ -40,16 +40,16 @@
               v-for="(att, aIdx) in qp.attachments"
               :key="aIdx"
               class="queued-att-thumb"
-              :title="att.name ? `${att.name} (点击放大预览)` : '点击放大预览'"
+              :title="att.name ? t('detail.queuedPreviewNameTap', { name: att.name }) : t('detail.queuedPreviewTap')"
               @click.stop="handleAttachmentClick(att)"
             >
               <img
                 v-if="getAttachmentUrl(att)"
                 :src="getAttachmentUrl(att)"
-                :alt="att.name || '附件图片'"
+                :alt="att.name || t('chat.attachmentAlt')"
                 @error="onImageLoadError(att)"
               />
-              <span v-else class="att-fallback-file">📎 {{ att.name || '图片' }}</span>
+              <span v-else class="att-fallback-file">📎 {{ att.name || t('chat.attachmentFallback') }}</span>
               <div class="queued-img-overlay">
                 <span class="queued-zoom-icon">🔍</span>
               </div>
@@ -80,7 +80,7 @@
                 :class="{ 'is-disabled': actionSubmitting }"
                 @click="handleEdit(qp)"
               >
-                <span class="item-label">Edit message</span>
+                <span class="item-label">{{ t('detail.queuedEditMsg') }}</span>
                 <svg class="item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
                   <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
@@ -94,7 +94,7 @@
                 :class="{ 'is-disabled': actionSubmitting }"
                 @click="handleSteer(qp)"
               >
-                <span class="item-label">{{ nativeQueue ? '立即运行' : 'Steer instead' }}</span>
+                <span class="item-label">{{ nativeQueue ? t('detail.queuedRunNow') : t('detail.queuedSteerInstead') }}</span>
                 <svg class="item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                   <polyline points="9 10 4 15 9 20"></polyline>
                   <path d="M20 4v7a4 4 0 0 1-4 4H4"></path>
@@ -109,7 +109,7 @@
                 :class="{ 'is-disabled': actionSubmitting }"
                 @click="handleCancel(qp)"
               >
-                <span class="item-label">Cancel message</span>
+                <span class="item-label">{{ t('detail.queuedCancelMsg') }}</span>
                 <svg class="item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <polyline points="3 6 5 6 21 6"></polyline>
                   <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
@@ -134,6 +134,7 @@
 import { ref, computed } from 'vue'
 import { resolveAssetUrl } from '@agent/utils/agentChat'
 import type { QueuedPromptItem } from '@agent/api/agent'
+import { t } from '@agent/i18n'
 
 const props = defineProps<{
   queuedPrompts: QueuedPromptItem[]
@@ -178,7 +179,7 @@ function onImageLoadError(att: any) {
 function handleAttachmentClick(att: any) {
   const url = getAttachmentUrl(att)
   if (url) {
-    emit('openImage', url, att.name || '排队附件')
+    emit('openImage', url, att.name || t('detail.queuedAttachment'))
   }
 }
 

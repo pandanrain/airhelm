@@ -1,8 +1,8 @@
 <template>
   <div class="agent-pair-card" :class="{ 'is-modal': modalMode }">
     <div v-if="modalMode" class="pair-modal-head">
-      <span class="pair-modal-title">Pair or Join Shared Device</span>
-      <button type="button" class="btn-pair-close" aria-label="Close" @click="handleClose">✕</button>
+      <span class="pair-modal-title">{{ t('pair.modalTitle') }}</span>
+      <button type="button" class="btn-pair-close" :aria-label="t('common.close')" @click="handleClose">✕</button>
     </div>
 
     <div v-else class="pair-header">
@@ -13,15 +13,15 @@
           <line x1="12" y1="17" x2="12" y2="21" />
         </svg>
       </div>
-      <h2 class="pair-title">Pair Development Device</h2>
+      <h2 class="pair-title">{{ t('pair.title') }}</h2>
     </div>
 
-    <button type="button" class="pair-cmd-chip font-mono" title="Click to copy command" @click="copyCmd">
+    <button type="button" class="pair-cmd-chip font-mono" :title="t('pair.copyCmdTitle')" @click="copyCmd">
       <span class="cmd-left">
         <span class="cmd-dollar">$</span>
         <span>airhelm pair</span>
       </span>
-      <span class="cmd-copy-state">{{ copied ? 'Copied' : 'Copy' }}</span>
+      <span class="cmd-copy-state">{{ copied ? t('common.copied') : t('common.copy') }}</span>
     </button>
 
     <div v-if="scanning" class="qr-scanner-panel">
@@ -36,19 +36,19 @@
         </div>
         <div v-if="scannerError" class="scanner-error-overlay">
           <p>{{ scannerError }}</p>
-          <button type="button" class="btn-scanner-album" @click="triggerFileScan">Choose QR Image</button>
+          <button type="button" class="btn-scanner-album" @click="triggerFileScan">{{ t('pair.chooseQrImg') }}</button>
         </div>
       </div>
       <div class="scanner-toolbar">
-        <button type="button" class="btn-scanner-secondary" @click="triggerFileScan">From Photos</button>
-        <button type="button" class="btn-scanner-secondary is-cancel" @click="stopScanner">Cancel</button>
+        <button type="button" class="btn-scanner-secondary" @click="triggerFileScan">{{ t('pair.fromPhotos') }}</button>
+        <button type="button" class="btn-scanner-secondary is-cancel" @click="stopScanner">{{ t('common.cancel') }}</button>
       </div>
     </div>
 
     <template v-else>
       <div v-if="agentAuth.pairLoading" class="pair-state-box is-loading">
         <span class="pair-spinner"></span>
-        <span>Loading device info...</span>
+        <span>{{ t('pair.loadingDevice') }}</span>
       </div>
 
       <div v-else-if="agentAuth.pairPreview" class="pair-confirm-box">
@@ -57,7 +57,7 @@
           <div class="confirm-device-meta">
             <div class="confirm-device-name">
               {{ agentAuth.pairPreview.kind === 'sync'
-                ? `Sync Bound Devices (${agentAuth.pairPreview.deviceCount || 1})`
+                ? t('pair.syncDevicesTitle', { count: agentAuth.pairPreview.deviceCount || 1 })
                 : (agentAuth.pairPreview.hostname || agentAuth.pairPreview.deviceId) }}
             </div>
             <div v-if="agentAuth.pairPreview.kind === 'sync' && agentAuth.pairPreview.deviceNames?.length" class="confirm-device-code">
@@ -69,22 +69,22 @@
 
         <div v-if="agentAuth.pairPreview.shareGrant?.role === 'share'" class="pair-share-grant-box">
           <div class="pair-share-grant-head">
-            <span class="pair-share-badge">受限分享 · Share</span>
-            <span class="pair-share-ceiling font-mono">{{ agentAuth.pairPreview.shareGrant.approvalCeiling === 'auto' ? '自动 auto' : agentAuth.pairPreview.shareGrant.approvalCeiling === 'ask' ? '审批 ask' : '只读 read-only' }}</span>
+            <span class="pair-share-badge">{{ t('pair.shareBadge') }}</span>
+            <span class="pair-share-ceiling font-mono">{{ agentAuth.pairPreview.shareGrant.approvalCeiling === 'auto' ? t('pair.shareCeilingAuto') : agentAuth.pairPreview.shareGrant.approvalCeiling === 'ask' ? t('pair.shareCeilingAsk') : t('pair.shareCeilingReadOnly') }}</span>
           </div>
           <div class="pair-share-grant-meta">
-            <span>项目: {{ agentAuth.pairPreview.shareGrant.allowedRepos?.length ? agentAuth.pairPreview.shareGrant.allowedRepos.join(', ') : '不限' }}</span>
-            <span>引擎: {{ agentAuth.pairPreview.shareGrant.allowedEngines?.length ? agentAuth.pairPreview.shareGrant.allowedEngines.join(', ') : '不限' }}</span>
+            <span>{{ t('pair.shareRepos', { repos: agentAuth.pairPreview.shareGrant.allowedRepos?.length ? agentAuth.pairPreview.shareGrant.allowedRepos.join(', ') : t('pair.shareUnlimited') }) }}</span>
+            <span>{{ t('pair.shareEngines', { engines: agentAuth.pairPreview.shareGrant.allowedEngines?.length ? agentAuth.pairPreview.shareGrant.allowedEngines.join(', ') : t('pair.shareUnlimited') }) }}</span>
             <span v-if="agentAuth.pairPreview.shareGrant.expiresAt">
-              截止: {{ new Date(agentAuth.pairPreview.shareGrant.expiresAt * 1000).toLocaleString() }}
+              {{ t('pair.shareExpires', { time: new Date(agentAuth.pairPreview.shareGrant.expiresAt * 1000).toLocaleString() }) }}
             </span>
           </div>
         </div>
 
         <div v-if="agentAuth.pairPreview.confirmed" class="pair-warn-box">
           {{ agentAuth.pairPreview.kind === 'sync'
-            ? 'Sync code already used. Generate a new one in the original browser.'
-            : 'Pairing code already used. Re-run on your machine:' }}
+            ? t('pair.syncUsed')
+            : t('pair.pairUsed') }}
           <code v-if="agentAuth.pairPreview.kind !== 'sync'">airhelm pair</code>
         </div>
         <template v-else>
@@ -92,7 +92,7 @@
             v-model="deviceLabel"
             type="text"
             class="pair-input"
-            placeholder="Browser label, e.g. My Mac Dock (optional)"
+            :placeholder="t('pair.labelPlaceholder')"
             maxlength="32"
           />
           <button
@@ -102,8 +102,8 @@
             @click="submitCode(agentAuth.pairPreview.code)"
           >
             {{ submitting
-              ? (agentAuth.pairPreview.kind === 'sync' ? 'Syncing...' : 'Pairing...')
-              : (agentAuth.pairPreview.kind === 'sync' ? 'Sync to This Browser' : 'Confirm Pairing') }}
+              ? (agentAuth.pairPreview.kind === 'sync' ? t('pair.syncing') : t('pair.pairing'))
+              : (agentAuth.pairPreview.kind === 'sync' ? t('pair.syncBtn') : t('pair.confirmBtn')) }}
           </button>
         </template>
       </div>
@@ -121,11 +121,11 @@
             <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
             <line x1="7" y1="12" x2="17" y2="12" />
           </svg>
-          <span>Scan QR Code</span>
+          <span>{{ t('pair.scanQr') }}</span>
         </button>
 
         <div class="pair-divider">
-          <span>or enter code</span>
+          <span>{{ t('pair.orEnterCode') }}</span>
         </div>
 
         <div class="pair-code-row">
@@ -145,15 +145,15 @@
             :disabled="submitting || !manualCode.trim()"
             @click="handleManualConfirm"
           >
-            {{ submitting ? '...' : 'Pair' }}
+            {{ submitting ? '...' : t('pair.pairBtn') }}
           </button>
         </div>
       </template>
 
       <div v-if="!modalMode" class="pair-footer">
-        <router-link :to="{ name: 'agent-landing' }" class="pair-footer-link">CLI Setup Guide</router-link>
+        <router-link :to="{ name: 'agent-landing' }" class="pair-footer-link">{{ t('pair.cliGuide') }}</router-link>
         <span class="footer-sep">·</span>
-        <button type="button" class="pair-footer-btn" @click="triggerFileScan">Scan from Image</button>
+        <button type="button" class="pair-footer-btn" @click="triggerFileScan">{{ t('pair.scanFromImage') }}</button>
       </div>
     </template>
 
@@ -173,6 +173,7 @@ import { ref, watch, nextTick, onUnmounted } from 'vue'
 import jsQR from 'jsqr'
 import { useAgentAuthStore } from '@agent/stores/agentAuth'
 import { toast } from '@agent/utils/toast'
+import { t } from '@agent/i18n'
 
 const props = defineProps<{
   pairCode?: string
@@ -230,14 +231,14 @@ async function submitCode(raw: string) {
     const isSync = agentAuth.pairPreview?.kind === 'sync'
     const res = await agentAuth.confirmPair(clean, deviceLabel.value)
     if (isSync) {
-      toast.success(`Synced ${res.devices?.length || 1} device(s) to this browser`)
+      toast.success(t('pair.syncedToast', { count: res.devices?.length || 1 }))
     } else {
-      toast.success(`Paired ${res.device?.hostname || res.device?.deviceId || 'device'}`)
+      toast.success(t('pair.pairedToast', { name: res.device?.hostname || res.device?.deviceId || t('pair.pairedFallbackDevice') }))
     }
     manualCode.value = ''
     emit('paired')
   } catch (err: any) {
-    toast.error(err?.message || 'Pairing failed. Please check the code.')
+    toast.error(err?.message || t('pair.pairFailed'))
   } finally {
     submitting.value = false
   }
@@ -250,7 +251,7 @@ function handleManualConfirm() {
 function copyCmd() {
   navigator.clipboard?.writeText('airhelm pair').then(() => {
     copied.value = true
-    toast.success('Copied airhelm pair')
+    toast.success(t('pair.copiedToast'))
     setTimeout(() => {
       copied.value = false
     }, 1800)
@@ -271,7 +272,7 @@ async function startScanner() {
   await nextTick()
 
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    scannerError.value = 'Camera access unavailable here. Choose a QR image instead.'
+    scannerError.value = t('pair.cameraUnavailable')
     return
   }
 
@@ -289,8 +290,8 @@ async function startScanner() {
     startScanLoop()
   } catch (err: any) {
     scannerError.value = err?.name === 'NotAllowedError'
-      ? 'Camera permission denied. Allow access or choose a QR image.'
-      : 'Unable to open camera (HTTPS required). Choose a QR image instead.'
+      ? t('pair.cameraDenied')
+      : t('pair.cameraHttps')
   }
 }
 
@@ -370,7 +371,7 @@ function handleFileSelected(e: Event) {
       canvas.height = img.height
       const ctx = canvas.getContext('2d')
       if (!ctx) {
-        toast.error('无法解析图片')
+        toast.error(t('pair.qrParseError'))
         return
       }
       ctx.drawImage(img, 0, 0)
@@ -379,7 +380,7 @@ function handleFileSelected(e: Event) {
       if (res && res.data) {
         handleDecodedQR(res.data)
       } else {
-        toast.warning('未在图片中识别到二维码，请对准终端二维码或直接输入短码')
+        toast.warning(t('pair.qrNotFound'))
       }
     } finally {
       URL.revokeObjectURL(objectUrl)
@@ -387,7 +388,7 @@ function handleFileSelected(e: Event) {
   }
   img.onerror = () => {
     URL.revokeObjectURL(objectUrl)
-    toast.error('读取图片失败')
+    toast.error(t('pair.qrReadError'))
   }
   img.src = objectUrl
 }

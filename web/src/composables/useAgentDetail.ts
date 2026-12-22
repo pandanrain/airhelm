@@ -1,6 +1,7 @@
 import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from '@agent/utils/toast'
+import { t } from '@agent/i18n'
 import { getAgentTasks, getAgentTaskDetail, postAgentTaskAction, deleteAgentTask, uploadAgentAsset, getStoredAgentSessionToken, type EngineInfo, type AgentTask, type QueuedPromptItem } from '@agent/api/agent'
 import { useAgentAuthStore } from '@agent/stores/agentAuth'
 import { syncSessionPrefsPatch } from '@agent/utils/sessionPrefs'
@@ -105,10 +106,11 @@ function loadOrchChildrenFromCache() {
 async function refreshOrchChildren(force = false) {
   const pid = taskId.value
   if (!pid || !agentAuth.authenticated) return
-  if (task.value?.parentTaskId) {
+  if (task.value?.parentTaskId || nativeMirror.value) {
     orchChildren.value = []
     return
   }
+  if (!force && orchChildren.value.length === 0) return
   const now = Date.now()
   if (!force && now - lastOrchChildrenFetchAt < 5000) return
   lastOrchChildrenFetchAt = now
@@ -162,10 +164,10 @@ const nativeControlHint = computed(() => {
   if (current.errorMessage && current.nativeControl === 'idle') return current.errorMessage
   if (current.currentStage === 'Gov 正在使用原生 CLI 续聊') return current.currentStage
   switch (current.nativeControl) {
-    case 'codex': return current.currentStage || '已连接 Codex 宿主'
-    case 'codebuddy': return current.status === 'RUNNING' ? 'CodeBuddy 后台任务运行中' : '已连接 CodeBuddy 引擎'
-    case 'idle': return current.status === 'RUNNING' ? (current.currentStage || '原生会话正在处理中，发送将自动进入待办排队') : '可在当前原生会话中续聊'
-    default: return current.status === 'RUNNING' ? (current.currentStage || '原生会话正在处理中，发送将自动进入待办排队') : '可在当前原生会话中续聊'
+    case 'codex': return current.currentStage || t('detail.nativeConnectedCodex')
+    case 'codebuddy': return current.status === 'RUNNING' ? t('detail.nativeCodebuddyRunning') : t('detail.nativeCodebuddyReady')
+    case 'idle': return current.status === 'RUNNING' ? (current.currentStage || t('detail.nativeIdleRunning')) : t('detail.nativeIdleReady')
+    default: return current.status === 'RUNNING' ? (current.currentStage || t('detail.nativeIdleRunning')) : t('detail.nativeIdleReady')
   }
 })
 let nativeReceipt: { id: string; taskId: string; done?: () => void } | null = null
@@ -301,7 +303,7 @@ const displayQueuedPrompts = computed<QueuedPromptItem[]>(() => {
   return deduped
 })
 
-function setActionReceipt(type: string, initialDetail: string, shortTitle = '设备处理中') {
+function setActionReceipt(type: string, initialDetail: string, shortTitle = t('detail.receiptProcessing')) {
   if (actionReceipt.value?.timer) {
     clearTimeout(actionReceipt.value.timer)
   }
@@ -317,8 +319,8 @@ function updateActionReceiptAck(actionId: string, message?: string, title?: stri
   if (!actionReceipt.value) return
   actionReceipt.value.actionId = actionId
   actionReceipt.value.status = 'received'
-  actionReceipt.value.title = title || '设备已接收'
-  actionReceipt.value.detail = message || '正在本地工作区调度执行...'
+  actionReceipt.value.title = title || t('detail.receiptReceived')
+  actionReceipt.value.detail = message || t('detail.receiptLocalRunning')
 }
 
 function dismissActionReceipt() {
@@ -328,12 +330,12 @@ function dismissActionReceipt() {
   actionReceipt.value = null
 }
 
-function checkActionStatusFromTask(t: AgentTask) {
-  const actIdentifier = t.lastAction?.actionId || t.lastAction?.id
-  const actStatus = (t.lastAction?.status || '').toLowerCase()
+function checkActionStatusFromTask(taskSnap: AgentTask) {
+  const actIdentifier = taskSnap.lastAction?.actionId || taskSnap.lastAction?.id
+  const actStatus = (taskSnap.lastAction?.status || '').toLowerCase()
   if (actIdentifier && ['completed', 'acked', 'failed', 'unknown'].includes(actStatus)) {
     const pendingPrompt = pendingNativePromptActions.get(actIdentifier)
-    if (pendingPrompt && pendingPrompt.taskId === t.id) {
+    if (pendingPrompt && pendingPrompt.taskId === taskSnap.id) {
       pendingNativePromptActions.delete(actIdentifier)
       if (actStatus === 'failed') {
         if (pendingPrompt.queueId) {
@@ -353,23 +355,23 @@ function checkActionStatusFromTask(t: AgentTask) {
         if (detailFiles.value.length === 0 && pendingPrompt.savedFiles.length > 0) {
           detailFiles.value = pendingPrompt.savedFiles
         }
-        toast.error(t.lastAction?.errorMessage || '设备执行指令失败')
+        toast.error(taskSnap.lastAction?.errorMessage || t('detail.receiptDeviceExecFailed'))
       }
     }
   }
   if (!actionReceipt.value?.actionId) return
-  if (!t.lastAction || actIdentifier !== actionReceipt.value.actionId) return
+  if (!taskSnap.lastAction || actIdentifier !== actionReceipt.value.actionId) return
   if (!['completed', 'acked', 'failed', 'unknown'].includes(actStatus)) return
   if (actionReceipt.value.status === 'completed' || actionReceipt.value.status === 'failed') return
   const native = nativeReceipt
-  if (native?.id === actIdentifier && native.taskId === t.id) {
+  if (native?.id === actIdentifier && native.taskId === taskSnap.id) {
     nativeReceipt = null
     if (actStatus === 'completed' || actStatus === 'acked') native.done?.()
   }
   const failed = actStatus === 'failed' || actStatus === 'unknown'
   actionReceipt.value.status = failed ? 'failed' : 'completed'
-  actionReceipt.value.title = actStatus === 'unknown' ? '结果待核对' : failed ? '指令执行失败' : getActionCompletedTitle(actionReceipt.value.type)
-  actionReceipt.value.detail = failed ? t.lastAction.errorMessage || '设备返回错误' : ''
+  actionReceipt.value.title = actStatus === 'unknown' ? t('detail.receiptUnknown') : failed ? t('detail.receiptFailed') : getActionCompletedTitle(actionReceipt.value.type)
+  actionReceipt.value.detail = failed ? taskSnap.lastAction.errorMessage || t('detail.receiptDeviceErr') : ''
   if (actionReceipt.value.timer) clearTimeout(actionReceipt.value.timer)
   actionReceipt.value.timer = setTimeout(() => { actionReceipt.value = null }, failed ? 8000 : 3200)
 }
@@ -384,11 +386,11 @@ async function dispatchNativeAction(
   const isPromptAction = action === 'prompt' || action === 'steer'
   if (!target || actionSubmitting.value) return false
   if (!isPromptAction && (target.actionPending || nativeReceipt)) {
-    toast.info('上一条控制指令正在等待设备确认，请稍候...')
+    toast.info(t('detail.receiptAlreadyPending'))
     return false
   }
   actionSubmitting.value = true
-  setActionReceipt(action, '等待原生引擎确认', '正在提交')
+  setActionReceipt(action, t('detail.receiptWaitEngine'), t('detail.receiptSubmitting'))
   try {
     const response = await sendTaskAction(target.id, action, payload)
     if (taskId.value !== target.id || !actionReceipt.value) return false
@@ -405,16 +407,16 @@ async function dispatchNativeAction(
     }
     actionReceipt.value.actionId = response.actionId
     actionReceipt.value.status = 'received'
-    actionReceipt.value.title = '等待引擎确认'
+    actionReceipt.value.title = t('detail.receiptWaitEngineShort')
     if (task.value) checkActionStatusFromTask(task.value)
     fetchTask()
     return true
   } catch (err: any) {
     if (taskId.value !== target.id || !actionReceipt.value) return false
     actionReceipt.value.status = 'failed'
-    actionReceipt.value.title = '提交失败'
-    actionReceipt.value.detail = err.message || '设备未接收指令'
-    toast.error(err.message || '发送指引失败')
+    actionReceipt.value.title = t('detail.receiptSubmitFailed')
+    actionReceipt.value.detail = err.message || t('detail.receiptNotReceived')
+    toast.error(err.message || t('detail.receiptSendFailed'))
     return false
   } finally {
     if (taskId.value === target.id) actionSubmitting.value = false
@@ -425,16 +427,16 @@ async function dispatchNativeAction(
 function getActionCompletedTitle(type: string): string {
   switch (type) {
     case 'prompt':
-    case 'steer': return nativeMirror.value && task.value?.nativeControl === 'idle' ? '已启动原生 CLI 续聊' : '原生引擎已接收消息'
-    case 'history_page': return '历史已加载'
-    case 'start_queue': return '引擎已接收立即运行指令'
-    case 'cancel_queue': return '已撤回排队消息'
-    case 'pause': return nativeMirror.value ? '引擎已接收中止指令' : '排查进程已中止 ⏹'
-    case 'archive': return '会话已移入归档 📦'
-    case 'unarchive': return '会话已恢复至活跃列表 ✓'
+    case 'steer': return nativeMirror.value && task.value?.nativeControl === 'idle' ? t('detail.receiptStartCli') : t('detail.receiptEngineReceived')
+    case 'history_page': return t('detail.receiptHistoryLoaded')
+    case 'start_queue': return t('detail.receiptStartQueue')
+    case 'cancel_queue': return t('detail.receiptCancelQueue')
+    case 'pause': return nativeMirror.value ? t('detail.receiptNativeStop') : t('detail.receiptPaused')
+    case 'archive': return t('detail.receiptArchived')
+    case 'unarchive': return t('detail.receiptUnarchived')
     case 'correct':
-    case 'send': return '指引已接收并开始执行 ✓'
-    default: return '指令已执行完成 ✓'
+    case 'send': return t('detail.receiptPromptReceived')
+    default: return t('detail.receiptDone')
   }
 }
 
@@ -447,14 +449,14 @@ async function togglePin() {
   const nextPinned = !task.value.isPinned
   task.value.isPinned = nextPinned
   syncDetailToTasksCache(task.value)
-  toast.success(nextPinned ? 'Session pinned' : 'Session unpinned')
+  toast.success(nextPinned ? t('tasks.sessionPinned') : t('tasks.sessionUnpinned'))
   showActionMenu.value = false
   try {
     await sendTaskAction(taskId.value, nextPinned ? 'pin' : 'unpin')
   } catch (err: any) {
     task.value.isPinned = !nextPinned
     syncDetailToTasksCache(task.value)
-    toast.error('Failed to update pin: ' + (err.message || 'network error'))
+    toast.error(t('tasks.actionFailed', { err: err.message || t('common.networkError') }))
   }
 }
 
@@ -464,11 +466,11 @@ async function toggleArchive() {
   task.value.isArchived = willArchive
   syncDetailToTasksCache(task.value)
   showActionMenu.value = false
-  setActionReceipt(willArchive ? 'archive' : 'unarchive', willArchive ? 'Archiving session...' : 'Restoring session...')
+  setActionReceipt(willArchive ? 'archive' : 'unarchive', willArchive ? t('detail.receiptArchived') : t('detail.receiptUnarchived'))
   try {
     const res = await sendTaskAction(taskId.value, willArchive ? 'archive' : 'unarchive')
-    updateActionReceiptAck(res.actionId, willArchive ? 'Moved to Archived (workspace kept intact)' : 'Restored to active sessions')
-    toast.success(willArchive ? 'Moved to Archived' : 'Restored to active sessions')
+    updateActionReceiptAck(res.actionId, willArchive ? t('detail.receiptArchived') : t('detail.receiptUnarchived'))
+    toast.success(willArchive ? t('tasks.sessionArchived') : t('tasks.sessionRestored'))
     if (willArchive) {
       setTimeout(() => {
         router.push({ name: 'agent-tasks' })
@@ -477,7 +479,7 @@ async function toggleArchive() {
   } catch (err: any) {
     task.value.isArchived = !willArchive
     syncDetailToTasksCache(task.value)
-    toast.error('Failed to update archive: ' + (err.message || 'network error'))
+    toast.error(t('tasks.actionFailed', { err: err.message || t('common.networkError') }))
   }
 }
 
@@ -501,11 +503,11 @@ async function executeDelete() {
     // 清理本地 tasks 缓存并通知列表页实时移除
     removeTaskFromCache(getCacheSessionId(), detailDeviceId.value, idToDelete)
 
-    toast.success('Session deleted')
+    toast.success(t('tasks.deleteSession'))
     showDeleteConfirm.value = false
     router.replace({ name: 'agent-tasks' })
   } catch (err: any) {
-    toast.error(err.message || 'Failed to delete session')
+    toast.error(err.message || t('tasks.deleteFailed'))
   } finally {
     deleting.value = false
   }
@@ -582,7 +584,7 @@ function resolveInitialTask(targetId: string): AgentTask | null {
     const shortId = sid.slice(0, 8)
     found = {
       id: targetId,
-      title: st?.taskTitle || `${engine.toUpperCase()} 会话 (${shortId})`,
+      title: st?.taskTitle || `${engine.toUpperCase()} (${shortId})`,
       repoName: st?.taskRepo || '',
       engine: st?.taskEngine || engine,
       status: st?.taskStatus || 'FINISHED',
@@ -656,8 +658,12 @@ const showDiffModal = ref(false)
 const showScrollBottom = ref(false)
 const chatScrollRef = ref<HTMLElement | null>(null)
 const messagesWrapperRef = ref<HTMLElement | null>(null)
+const earlierSentinelRef = ref<HTMLElement | null>(null)
 const isInitialScrolled = ref(false)
 let messagesResizeObserver: ResizeObserver | null = null
+let earlierIntersectionObserver: IntersectionObserver | null = null
+let scrollRafId: number | null = null
+let autoScrollRafId: number | null = null
 const inputRef = ref<HTMLTextAreaElement | null>(null)
 const inputBarRef = ref<HTMLElement | null>(null)
 const detailFileInputRef = ref<HTMLInputElement | null>(null)
@@ -735,7 +741,7 @@ const previewImageTitle = ref<string>('')
 function openImagePreview(url: string, title?: string) {
   if (!url) return
   previewImageUrl.value = url
-  previewImageTitle.value = title || '图片预览'
+  previewImageTitle.value = title || t('lightbox.previewTitle')
 }
 
 function closeImagePreview() {
@@ -780,6 +786,7 @@ const detailFiles = ref<AttachedFile[]>([])
 
 let pollTimer: number | null = null
 let sseSource: EventSource | null = null
+let hasConnectedSSEOnce = false
 const taskSseConnected = ref(false)
 const taskSseReconnecting = ref(false)
 const sseConnectionState = computed<'connected' | 'reconnecting'>(() =>
@@ -814,6 +821,109 @@ function scheduleAdaptivePoll() {
   }, interval)
 }
 
+function handleIncomingTaskUpdate(rawTask: AgentTask) {
+  if (!rawTask || !acceptTaskSnapshot(rawTask)) return
+  const prevStatus = (task.value?.status || '').toLowerCase()
+  const updatedTask = applyOutgoingStatusGuard(rawTask)
+  task.value = updatedTask
+  const nextStatus = (updatedTask.status || '').toLowerCase()
+  if (prevStatus === 'running' && isTerminalTaskStatus(updatedTask.status)) {
+    notifyTaskFinished(updatedTask)
+  }
+  saveDetailCache(updatedTask, prevStatus !== nextStatus)
+  lastSyncTime.value = new Date()
+  isClientOnline.value = true
+  checkActionStatusFromTask(updatedTask)
+  if (updatedTask.title) {
+    document.title = `${updatedTask.title} · Airhelm`
+  }
+  if (updatedTask.engine) {
+    currentEngine.value = updatedTask.engine
+  }
+  if (updatedTask.model) {
+    preferredModelsMap.value[updatedTask.engine || currentEngine.value] = updatedTask.model
+  }
+  const hasRenderableHistory = Boolean(
+    (updatedTask.chatHistory && updatedTask.chatHistory.length > 0) ||
+    (updatedTask.logSummary && updatedTask.logSummary.length > 0) ||
+    updatedTask.nativeHistoryReady ||
+    !isNativeAgentTask(updatedTask)
+  )
+  if (loading.value && hasRenderableHistory) {
+    loading.value = false
+  }
+  syncOptimisticStateFromTask(updatedTask, prevStatus === 'running')
+  if (hasRenderableHistory || visibleMessages.value.length > 0) {
+    if (!isInitialScrolled.value) {
+      pinInitialScrollToBottom()
+    } else {
+      isFirstDetailLoad.value = false
+      if (!isUserScrolledUp.value && !isUserTouching.value) {
+        scheduleScrollToBottom()
+      }
+    }
+  }
+}
+
+function applyTaskDelta(delta: any) {
+  const cur = task.value
+  const curHist = cur?.chatHistory || []
+  if (
+    !cur ||
+    !delta ||
+    cur.id !== delta.id ||
+    typeof delta.baseHistoryCount !== 'number' ||
+    curHist.length !== delta.baseHistoryCount ||
+    typeof delta.replaceFrom !== 'number' ||
+    delta.replaceFrom < 0 ||
+    delta.replaceFrom > curHist.length
+  ) {
+    void fetchTask()
+    return
+  }
+  const tail = Array.isArray(delta.tailMessages) ? delta.tailMessages : []
+  const nextHistory = [...curHist.slice(0, delta.replaceFrom), ...tail]
+  const merged: AgentTask = {
+    ...cur,
+    title: delta.title ?? cur.title,
+    repoName: delta.repoName ?? cur.repoName,
+    engine: delta.engine ?? cur.engine,
+    model: delta.model ?? cur.model,
+    reasoningEffort: delta.reasoningEffort ?? cur.reasoningEffort,
+    status: delta.status ?? cur.status,
+    currentStage: delta.currentStage ?? '',
+    currentExecutionId: delta.currentExecutionId ?? '',
+    errorMessage: delta.errorMessage ?? '',
+    actionPending: delta.actionPending ?? '',
+    lastAction: delta.lastAction ?? cur.lastAction,
+    queuedPrompts: Array.isArray(delta.queuedPrompts) ? delta.queuedPrompts : [],
+    pendingApproval: delta.pendingApproval,
+    approvalMode: delta.approvalMode ?? cur.approvalMode,
+    approvalRules: Array.isArray(delta.approvalRules) ? delta.approvalRules : [],
+    nativeControl: delta.nativeControl ?? cur.nativeControl,
+    nativeControlReason: delta.nativeControlReason ?? '',
+    nativeActiveTurnId: delta.nativeActiveTurnId ?? '',
+    nativeCapabilities: delta.nativeCapabilities ?? cur.nativeCapabilities,
+    nativeHistoryReady: delta.nativeHistoryReady ?? cur.nativeHistoryReady,
+    nativeHistoryCursor: delta.nativeHistoryCursor ?? '',
+    mrUrl: delta.mrUrl ?? cur.mrUrl,
+    mrIid: delta.mrIid ?? cur.mrIid,
+    mrTargetBranch: delta.mrTargetBranch ?? cur.mrTargetBranch,
+    mrStatus: delta.mrStatus ?? cur.mrStatus,
+    mrMerged: delta.mrMerged ?? cur.mrMerged,
+    mrClosed: delta.mrClosed ?? cur.mrClosed,
+    isPinned: delta.isPinned ?? cur.isPinned,
+    isArchived: delta.isArchived ?? cur.isArchived,
+    updatedAt: delta.updatedAt ?? cur.updatedAt,
+    lastMessageAt: delta.lastMessageAt ?? cur.lastMessageAt,
+    syncRevision: delta.syncRevision ?? cur.syncRevision,
+    currentVersion: delta.currentVersion ?? cur.currentVersion,
+    diffSummary: delta.diffChanged ? (delta.diffSummary || '') : cur.diffSummary,
+    chatHistory: nextHistory,
+  }
+  handleIncomingTaskUpdate(merged)
+}
+
 function connectTaskSSE() {
   if (!taskId.value || !agentAuth.authenticated) return
   if (sseSource) {
@@ -823,7 +933,7 @@ function connectTaskSSE() {
     sseSource = null
   }
 
-  const params = new URLSearchParams({ id: taskId.value })
+  const params = new URLSearchParams({ id: taskId.value, skipInit: '1', delta: '1' })
   const token = getStoredAgentSessionToken()
   if (token) params.set('token', token)
   if (detailDeviceId.value) params.set('deviceId', detailDeviceId.value)
@@ -838,56 +948,38 @@ function connectTaskSSE() {
       scheduleAdaptivePoll()
     }
 
+    sseSource.addEventListener('ready', () => {
+      taskSseConnected.value = true
+      taskSseReconnecting.value = false
+      scheduleAdaptivePoll()
+      if (hasConnectedSSEOnce) {
+        void fetchTask()
+      }
+      hasConnectedSSEOnce = true
+    })
+
     sseSource.addEventListener('task', (e: MessageEvent) => {
       taskSseConnected.value = true
       taskSseReconnecting.value = false
+      hasConnectedSSEOnce = true
       try {
-        const prevStatus = (task.value?.status || '').toLowerCase()
         const rawTask = JSON.parse(e.data)
-        if (rawTask && acceptTaskSnapshot(rawTask)) {
-          const updatedTask = applyOutgoingStatusGuard(rawTask)
-          task.value = updatedTask
-          const nextStatus = (updatedTask.status || '').toLowerCase()
-          if (prevStatus === 'running' && isTerminalTaskStatus(updatedTask.status)) {
-            notifyTaskFinished(updatedTask)
-          }
-          saveDetailCache(updatedTask, prevStatus !== nextStatus)
-          lastSyncTime.value = new Date()
-          isClientOnline.value = true
-          checkActionStatusFromTask(updatedTask)
-          if (updatedTask.title) {
-            document.title = `${updatedTask.title} · Airhelm`
-          }
-          if (updatedTask.engine) {
-            currentEngine.value = updatedTask.engine
-          }
-          if (updatedTask.model) {
-            preferredModelsMap.value[updatedTask.engine || currentEngine.value] = updatedTask.model
-          }
-          const hasRenderableHistory = Boolean(
-            (updatedTask.chatHistory && updatedTask.chatHistory.length > 0) ||
-            (updatedTask.logSummary && updatedTask.logSummary.length > 0) ||
-            updatedTask.nativeHistoryReady ||
-            !isNativeAgentTask(updatedTask)
-          )
-          if (loading.value && hasRenderableHistory) {
-            loading.value = false
-          }
-          // 收到服务端确认后清理乐观队列
-          syncOptimisticStateFromTask(updatedTask, prevStatus === 'running')
-          if (hasRenderableHistory || visibleMessages.value.length > 0) {
-            if (!isInitialScrolled.value) {
-              pinInitialScrollToBottom()
-            } else {
-              isFirstDetailLoad.value = false
-              if (!isUserScrolledUp.value && !isUserTouching.value) {
-                scrollToBottomIfNearBottom()
-              }
-            }
-          }
-        }
+        handleIncomingTaskUpdate(rawTask)
       } catch (err) {
         console.error('解析实时任务流数据失败:', err)
+      }
+    })
+
+    sseSource.addEventListener('task_delta', (e: MessageEvent) => {
+      taskSseConnected.value = true
+      taskSseReconnecting.value = false
+      hasConnectedSSEOnce = true
+      try {
+        const delta = JSON.parse(e.data)
+        applyTaskDelta(delta)
+      } catch (err) {
+        console.error('解析增量任务流数据失败:', err)
+        void fetchTask()
       }
     })
 
@@ -979,8 +1071,11 @@ function syncOptimisticStateFromTask(serverTask: AgentTask, wasRunning = false) 
   }
 }
 
+let lastBuiltBaseMessages: ChatMessage[] = []
+
 const chatMessages = computed<ChatMessage[]>(() => {
-  const base = buildChatMessagesFromTask(task.value)
+  const base = buildChatMessagesFromTask(task.value, lastBuiltBaseMessages)
+  lastBuiltBaseMessages = base
 
   // 提取当前 Queued 队列中正在排队的 prompt 集合
   const queuedPromptsSet = new Set<string>()
@@ -1198,22 +1293,22 @@ const expandedTools = reactive<Record<string, boolean>>({})
 
 function formatTaskStatus(status?: string): string {
   if (!status) return ''
-  if (task.value?.isArchived) return '已归档'
+  if (task.value?.isArchived) return t('detail.statusArchived')
   switch (status.toUpperCase()) {
     case 'RUNNING':
-      return '运行中'
+      return t('detail.statusRunning')
     case 'TESTING':
-      return '待验证'
+      return t('detail.statusTesting')
     case 'MR_CREATED':
-      return '已提测 · Draft MR'
+      return t('detail.statusDraftMr')
     case 'RESOLVED':
     case 'COMPLETED':
-      return '已完成'
+      return t('detail.statusCompleted')
     case 'FAILED':
-      return '执行失败'
+      return t('detail.statusFailed')
     case 'PAUSED':
     case 'INTERRUPTED':
-      return '已中止'
+      return t('detail.statusPaused')
     default:
       return status
   }
@@ -1224,13 +1319,13 @@ function formatTaskStatus(status?: string): string {
 
 
 function formatSyncTime(d?: Date): string {
-  if (!d) return '刚刚'
+  if (!d) return t('common.justNow')
   const now = new Date()
   const diffSec = Math.floor((now.getTime() - d.getTime()) / 1000)
-  if (diffSec < 5) return '刚刚'
-  if (diffSec < 60) return `${diffSec}秒前`
+  if (diffSec < 5) return t('common.justNow')
+  if (diffSec < 60) return t('common.secondsAgo', { n: diffSec })
   const diffMin = Math.floor(diffSec / 60)
-  if (diffMin < 60) return `${diffMin}分钟前`
+  if (diffMin < 60) return t('common.minutesAgo', { n: diffMin })
   return `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`
 }
 
@@ -1262,13 +1357,13 @@ function onDetailFilesSelected(e: Event) {
           item.previewUrl = res.previewUrl
           item.url = res.url || res.previewUrl
           item.status = 'done'
-          toast.success(`图片【${file.name}】已上传`)
+          toast.success(t('composer.imageUploaded', { name: file.name }))
         })
         .catch((err: any) => {
           console.error('上传图片失败:', err)
           item.status = 'error'
-          item.errorMessage = err?.message || '网络错误'
-          toast.error(`上传图片【${file.name}】失败: ${err?.message || '网络错误'}，请重试`)
+          item.errorMessage = err?.message || t('common.networkError')
+          toast.error(t('composer.imageUploadFailed', { name: file.name, err: err?.message || t('common.networkError') }))
         })
     } else {
       const reader = new FileReader()
@@ -1281,7 +1376,7 @@ function onDetailFilesSelected(e: Event) {
   })
 
   input.value = ''
-  toast.success('已添加附件')
+  toast.success(t('composer.attachmentAdded'))
 }
 
 function removeDetailFile(index: number) {
@@ -1344,20 +1439,7 @@ async function fetchTask() {
       isClientOnline.value = true
       checkActionStatusFromTask(guardedFound)
 
-      // 实时同步当前会话为已读状态，确保返回列表时不误爆未读蓝点
-      try {
-        const raw = localStorage.getItem('airhelm_task_last_read_map') || '{}'
-        const map = JSON.parse(raw)
-        const taskUpTime = new Date(found.updatedAt || found.createdAt || 0).getTime()
-        const readTime = Math.max(Date.now(), taskUpTime)
-        map[found.id] = readTime
-        const colonIdx = found.id.indexOf(':')
-        if (colonIdx >= 0) {
-          const bareId = found.id.slice(colonIdx + 1)
-          if (bareId) map[bareId] = readTime
-        }
-        localStorage.setItem('airhelm_task_last_read_map', JSON.stringify(map))
-      } catch {}
+      // 已读状态由 task watcher 统一同步，避免此处重复同步读写 localStorage
       if (found.title) {
         document.title = `${found.title} · Airhelm`
       }
@@ -1386,7 +1468,7 @@ async function fetchTask() {
       } else {
         isFirstDetailLoad.value = false
         if (!isUserScrolledUp.value && !isUserTouching.value) {
-          scrollToBottomIfNearBottom()
+          scheduleScrollToBottom()
         }
       }
     } else {
@@ -1427,11 +1509,11 @@ const isTaskRunning = computed(() => {
 })
 
 const actionBtnTitle = computed(() => {
-  if (actionSubmitting.value) return '正在处理中...'
-  if (isTaskRunning.value && !hasInputContent.value) return '中止当前排查 (停止执行)'
-  if (isTaskRunning.value && hasInputContent.value) return '排队发送：将在本轮结束后继续推进 (默认队列优先)'
-  if (hasInputContent.value) return '发送指令推进排查'
-  return '请输入排查或编码指令'
+  if (actionSubmitting.value) return t('composer.submitting')
+  if (isTaskRunning.value && !hasInputContent.value) return t('composer.stopDetailDesc')
+  if (isTaskRunning.value && hasInputContent.value) return t('composer.queueDetailDesc')
+  if (hasInputContent.value) return t('composer.sendDetailDesc')
+  return t('composer.enterDetailDesc')
 })
 
 function handleActionBtnClick() {
@@ -1464,21 +1546,21 @@ async function handleSend(isUrgent = false) {
   let text = userPrompt.value.trim()
   if (!text && detailFiles.value.length === 0) return
   if (!task.value) {
-    toast.info('正在连接会话，请稍候...')
+    toast.info(t('detail.connectingSession'))
     await fetchTask()
     if (!task.value) {
-      toast.warning('会话尚未就绪，请刷新重试')
+      toast.warning(t('detail.sessionNotReady'))
       return
     }
   }
   if (actionSubmitting.value) {
-    toast.warning('上一条指令正在提交中，请稍候...')
+    toast.warning(t('detail.prevSubmitting'))
     return
   }
 
   if (nativeMirror.value) {
     if (!nativeCanSend.value) {
-      toast.warning(nativeControlHint.value || '当前原生会话暂不可发送')
+      toast.warning(nativeControlHint.value || t('detail.nativeNotSendable'))
       return
     }
     if (isUrgent && !task.value.nativeCapabilities?.steer && task.value.nativeControl !== 'codex') return
@@ -1486,7 +1568,7 @@ async function handleSend(isUrgent = false) {
     if (detailFiles.value.length > 0) {
       const hasUploading = detailFiles.value.some(f => f.status === 'uploading')
       if (hasUploading) {
-        toast.info('正在等待图片后台上传完成，请稍候...')
+        toast.info(t('composer.uploadingWait'))
         const start = Date.now()
         while (detailFiles.value.some(f => f.status === 'uploading') && Date.now() - start < 5000) {
           await new Promise(r => setTimeout(r, 200))
@@ -1494,13 +1576,13 @@ async function handleSend(isUrgent = false) {
       }
       const hasError = detailFiles.value.find(f => f.status === 'error')
       if (hasError) {
-        toast.warning(`图片【${hasError.name}】上传失败，请点击图片重试或移除后再发送`)
+        toast.warning(t('composer.attachmentUploadError', { name: hasError.name }))
         return
       }
     }
     const oversizedNative = detailFiles.value.find(f => f.size > 2 * 1024 * 1024)
     if (oversizedNative) {
-      toast.warning(`附件 ${oversizedNative.name} 超过 2MB，请截取关键区域重新上传`)
+      toast.warning(t('composer.attachmentOversized', { name: oversizedNative.name }))
       return
     }
 
@@ -1516,7 +1598,7 @@ async function handleSend(isUrgent = false) {
       content: f.content
     }))
 
-    const draft = text || (attachmentsPayload.length > 0 ? '请结合上传的图片进行分析与处理' : '')
+    const draft = text || (attachmentsPayload.length > 0 ? t('composer.analyzeImagesDefault') : '')
     if (!draft && attachmentsPayload.length === 0) return
 
     const chosenModel = getSelectedModelForEngine(currentEngine.value)
@@ -1606,7 +1688,7 @@ async function handleSend(isUrgent = false) {
   if (detailFiles.value.length > 0) {
     const hasUploading = detailFiles.value.some(f => f.status === 'uploading')
     if (hasUploading) {
-      toast.info('正在等待图片后台上传完成，请稍候...')
+      toast.info(t('composer.uploadingWait'))
       const start = Date.now()
       while (detailFiles.value.some(f => f.status === 'uploading') && Date.now() - start < 5000) {
         await new Promise(r => setTimeout(r, 200))
@@ -1614,7 +1696,7 @@ async function handleSend(isUrgent = false) {
     }
     const hasError = detailFiles.value.find(f => f.status === 'error')
     if (hasError) {
-      toast.warning(`图片【${hasError.name}】上传失败，请点击图片重试或移除后再发送`)
+      toast.warning(t('composer.attachmentUploadError', { name: hasError.name }))
       return
     }
   }
@@ -1622,7 +1704,7 @@ async function handleSend(isUrgent = false) {
   // 附件大小检查与组装
   const oversized = detailFiles.value.find(f => f.size > 2 * 1024 * 1024)
   if (oversized) {
-    toast.warning(`附件 ${oversized.name} 超过 2MB，请截取关键区域重新上传`)
+    toast.warning(t('composer.attachmentOversized', { name: oversized.name }))
     return
   }
 
@@ -1643,9 +1725,9 @@ async function handleSend(isUrgent = false) {
   const logFiles = detailFiles.value.filter(f => f.content)
   if (logFiles.length > 0) {
     const attachDesc = logFiles.map(f => `[附件日志: ${f.name}]\n${f.content}`).join('\n\n')
-    text = text ? `${text}\n\n${attachDesc}` : `请参考附件中的错误信息继续排查:\n\n${attachDesc}`
+    text = text ? `${text}\n\n${attachDesc}` : t('composer.analyzeLogsDefault', { logs: attachDesc })
   } else if (!text && detailFiles.value.length > 0) {
-    text = '请参考附件中的错误信息继续排查'
+    text = t('composer.analyzeLogsEmpty')
   }
 
   // 1. 立即清空输入区与附件列表，收起展开的卡片恢复紧凑单行药丸状态
@@ -1745,10 +1827,10 @@ async function handleSend(isUrgent = false) {
     detailFiles.value = savedFiles
     if (actionReceipt.value) {
       actionReceipt.value.status = 'failed'
-      actionReceipt.value.title = '发送失败'
-      actionReceipt.value.detail = err.message || '网络或接口错误'
+      actionReceipt.value.title = t('detail.receiptSendFailTitle')
+      actionReceipt.value.detail = err.message || t('detail.receiptNetErr')
     }
-    toast.error(err.message || '发送指引失败')
+    toast.error(err.message || t('detail.receiptSendFailed'))
   } finally {
     actionSubmitting.value = false
   }
@@ -1771,18 +1853,18 @@ async function cancelQueuedPrompt(promptId: string): Promise<boolean> {
     return accepted
   }
   actionSubmitting.value = true
-  setActionReceipt('cancel', '正在向设备下发撤回指令...', '正在撤回')
+  setActionReceipt('cancel', t('detail.receiptCancelling'), t('detail.receiptCancellingShort'))
   try {
     const res = await sendTaskAction(task.value.id, 'cancel_queue', { promptId })
-    updateActionReceiptAck(res.actionId, '已成功撤回排队指令', '指令已撤回')
-    toast.success('已撤回排队指令')
+    updateActionReceiptAck(res.actionId, t('detail.receiptCancelled'), t('detail.receiptCancelledShort'))
+    toast.success(t('detail.receiptCancelled'))
     return true
   } catch (err: any) {
     if (task.value) {
       task.value.queuedPrompts = prevQueued
     }
     optimisticQueuedPrompts.value = prevOpts
-    toast.error('撤回排队指令失败: ' + (err.message || '网络错误'))
+    toast.error(t('detail.receiptCancelFailed', { err: err.message || t('common.networkError') }))
     fetchTask()
     return false
   } finally {
@@ -1802,7 +1884,7 @@ async function editQueuedPrompt(qp: QueuedPromptItem) {
       const url = resolveAssetUrl(att) || att.url || att.previewUrl || (att.key ? `/api/agent/assets/view?key=${encodeURIComponent(att.key)}` : '')
       return {
         id: att.id || att.key || `att-${Date.now()}-${idx}`,
-        name: att.name || '图片',
+        name: att.name || t('chat.attachmentFallback'),
         size: att.size || 0,
         type: att.type || 'image/png',
         status: 'done' as const,
@@ -1813,7 +1895,7 @@ async function editQueuedPrompt(qp: QueuedPromptItem) {
       }
     }) : []
   if (!await recallQueuedPrompt(qp)) {
-    toast.error('撤回原排队消息失败，未进入编辑状态')
+    toast.error(t('detail.receiptEditCancelFailed'))
     return
   }
   userPrompt.value = restoredPrompt
@@ -1829,7 +1911,7 @@ async function sendQueuedPromptNow(qp: QueuedPromptItem) {
   if (!task.value || actionSubmitting.value) return
   if (nativeMirror.value) {
     if (task.value.nativeCapabilities && !task.value.nativeCapabilities.startQueue) {
-      toast.error(task.value.nativeCapabilities.reason || '当前原生会话不支持立即运行排队消息')
+      toast.error(task.value.nativeCapabilities.reason || t('detail.receiptNoQueueRun'))
       return false
     }
     return dispatchNativeAction('start_queue', { promptId: qp.id })
@@ -1879,7 +1961,7 @@ async function sendQueuedPromptNow(qp: QueuedPromptItem) {
     if (task.value) {
       task.value.queuedPrompts = prevQueued
     }
-    toast.error('立即发送失败: ' + (err.message || '网络错误'))
+    toast.error(t('detail.receiptRunFailed', { err: err.message || t('common.networkError') }))
   } finally {
     actionSubmitting.value = false
   }
@@ -1898,20 +1980,20 @@ async function doPause() {
   isAwaitingAssistant.value = false
   actionSubmitting.value = true
   if (task.value) {
-    task.value.currentStage = '⏸️ 正在中止当前轮次生成...'
+    task.value.currentStage = t('detail.receiptStopStage')
   }
-  setActionReceipt('pause', '正在向设备下发中止指令...', '正在中止')
+  setActionReceipt('pause', t('detail.receiptStopping'), t('detail.receiptStoppingShort'))
   try {
     const res = await sendTaskAction(task.value.id, 'pause')
-    updateActionReceiptAck(res.actionId, '中止指令已派发至设备队列，等待本地进程响应...', '已下发中止')
-    toast.success('已下发中止指令')
+    updateActionReceiptAck(res.actionId, t('detail.receiptStopDispatched'), t('detail.receiptStopDispatchedShort'))
+    toast.success(t('detail.receiptStopSent'))
   } catch (err: any) {
     if (actionReceipt.value) {
       actionReceipt.value.status = 'failed'
-      actionReceipt.value.title = '中止失败'
-      actionReceipt.value.detail = err.message || '指令未能下发'
+      actionReceipt.value.title = t('detail.receiptStopFailed')
+      actionReceipt.value.detail = err.message || t('detail.receiptStopErrDetail')
     }
-    toast.error(err.message || '中止失败')
+    toast.error(err.message || t('detail.receiptStopFailed'))
   } finally {
     actionSubmitting.value = false
   }
@@ -1921,22 +2003,22 @@ async function doResume(customPrompt?: string) {
   if (!task.value || actionSubmitting.value) return
   if (nativeMirror.value) return customPrompt && nativeCanSend.value ? dispatchNativeAction('prompt', { prompt: customPrompt }) : undefined
   actionSubmitting.value = true
-  setActionReceipt('resume', '正在向设备下发继续推进指令...', '正在恢复')
+  setActionReceipt('resume', t('detail.receiptResuming'), t('detail.receiptResumingShort'))
   try {
     const payload = customPrompt ? { prompt: customPrompt } : undefined
     const res = await sendTaskAction(task.value.id, 'resume', payload)
-    updateActionReceiptAck(res.actionId, '恢复指令已派发至设备队列，正在恢复现场并拉起模型...', '已恢复推进')
+    updateActionReceiptAck(res.actionId, t('detail.receiptResumeDispatched'), t('detail.receiptResumeDispatchedShort'))
     task.value.status = 'RUNNING'
-    task.value.currentStage = '🚀 正在基于当前工作区现场继续推进排查...'
-    toast.success('已恢复推进排查')
+    task.value.currentStage = t('detail.receiptResumeStage')
+    toast.success(t('detail.receiptResumed'))
     fetchTask()
   } catch (err: any) {
     if (actionReceipt.value) {
       actionReceipt.value.status = 'failed'
-      actionReceipt.value.title = '恢复失败'
-      actionReceipt.value.detail = err.message || '指令未能下发'
+      actionReceipt.value.title = t('detail.receiptResumeFailed')
+      actionReceipt.value.detail = err.message || t('detail.receiptStopErrDetail')
     }
-    toast.error(err.message || '恢复推进失败')
+    toast.error(err.message || t('detail.receiptResumeFailedToast'))
   } finally {
     actionSubmitting.value = false
   }
@@ -1987,7 +2069,7 @@ function handleEnterKey(e: KeyboardEvent) {
 
 function insertQuickPrompt() {
   if (!userPrompt.value) {
-    userPrompt.value = '排查并修复：'
+    userPrompt.value = t('composer.debugPrefill')
   } else {
     userPrompt.value += ' '
   }
@@ -2012,10 +2094,10 @@ async function executeRename() {
       task.value.title = newTitle
       syncDetailToTasksCache(task.value)
     }
-    toast.success('会话名称已更新')
+    toast.success(t('detail.renameSuccess'))
     showRenameModal.value = false
   } catch (err: any) {
-    toast.error(err.message || '重命名失败')
+    toast.error(err.message || t('detail.renameFailed'))
   } finally {
     renaming.value = false
   }
@@ -2035,7 +2117,7 @@ async function copyThreadId() {
       document.execCommand('copy')
       document.body.removeChild(input)
     }
-    toast.success('已复制 Thread ID 📋')
+    toast.success(t('detail.threadIdCopied'))
   } catch {
     toast.info(`Thread ID: ${taskId.value}`)
   }
@@ -2176,19 +2258,13 @@ function pinInitialScrollToBottom() {
   })
 }
 
-watch(messagesWrapperRef, (el) => {
-  if (messagesResizeObserver) {
-    messagesResizeObserver.disconnect()
-    messagesResizeObserver = null
-  }
-  if (!el || typeof ResizeObserver === 'undefined') return
-  messagesResizeObserver = new ResizeObserver(() => {
+function scheduleScrollToBottom() {
+  if (autoScrollRafId !== null) return
+  if (isUserScrolledUp.value || isUserTouching.value || !chatScrollRef.value) return
+  autoScrollRafId = requestAnimationFrame(() => {
+    autoScrollRafId = null
     const scrollEl = chatScrollRef.value
     if (!scrollEl || !isInitialScrolled.value || isUserScrolledUp.value || isUserTouching.value) {
-      return
-    }
-    const inSettleWindow = mountTimestamp > 0 && (Date.now() - mountTimestamp) < 2500
-    if (!inSettleWindow && !isWorking.value) {
       return
     }
     const diff = scrollEl.scrollHeight - (scrollEl.scrollTop + scrollEl.clientHeight)
@@ -2198,26 +2274,44 @@ watch(messagesWrapperRef, (el) => {
       })
     }
   })
+}
+
+watch(messagesWrapperRef, (el) => {
+  if (messagesResizeObserver) {
+    messagesResizeObserver.disconnect()
+    messagesResizeObserver = null
+  }
+  if (!el || typeof ResizeObserver === 'undefined') return
+  messagesResizeObserver = new ResizeObserver(() => {
+    if (!isInitialScrolled.value || isUserScrolledUp.value || isUserTouching.value) {
+      return
+    }
+    const inSettleWindow = mountTimestamp > 0 && (Date.now() - mountTimestamp) < 2500
+    if (!inSettleWindow && !isWorking.value) {
+      return
+    }
+    scheduleScrollToBottom()
+  })
   messagesResizeObserver.observe(el)
 })
 
-function scrollToBottomIfNearBottom() {
-  if ((isUserScrolledUp.value || isUserTouching.value) || !chatScrollRef.value) {
-    return
+watch([earlierSentinelRef, chatScrollRef], ([sentinel, scrollEl]) => {
+  if (earlierIntersectionObserver) {
+    earlierIntersectionObserver.disconnect()
+    earlierIntersectionObserver = null
   }
-  nextTick(() => {
-    if ((isUserScrolledUp.value || isUserTouching.value) || !chatScrollRef.value) {
-      return
-    }
-    const el = chatScrollRef.value
-    const distanceFromBottom = el.scrollHeight - (el.scrollTop + el.clientHeight)
-    if (distanceFromBottom > 4) {
-      runProgrammaticScroll(() => {
-        el.scrollTop = el.scrollHeight
-      })
-    }
-  })
-}
+  if (!sentinel || !scrollEl || typeof IntersectionObserver === 'undefined') return
+  earlierIntersectionObserver = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting || !isInitialScrolled.value || isContentLoading.value) continue
+        loadEarlierMessages()
+      }
+    },
+    { root: scrollEl, rootMargin: '80px 0px 0px 0px', threshold: 0 }
+  )
+  earlierIntersectionObserver.observe(sentinel)
+})
 
 function onChatScroll() {
   if (isInputFocused.value && !userPrompt.value.trim() && detailFiles.value.length === 0) {
@@ -2227,12 +2321,16 @@ function onChatScroll() {
       inputRef.value.style.height = '24px'
     }
   }
-  if (!chatScrollRef.value || !isInitialScrolled.value || programmaticScrollCount > 0) return
-  const { scrollTop, scrollHeight, clientHeight } = chatScrollRef.value
-  const distanceFromBottom = scrollHeight - (scrollTop + clientHeight)
+  if (scrollRafId !== null) return
+  scrollRafId = requestAnimationFrame(() => {
+    scrollRafId = null
+    if (!chatScrollRef.value || !isInitialScrolled.value || programmaticScrollCount > 0) return
+    const { scrollTop, scrollHeight, clientHeight } = chatScrollRef.value
+    const distanceFromBottom = scrollHeight - (scrollTop + clientHeight)
 
-  isUserScrolledUp.value = distanceFromBottom > 35
-  showScrollBottom.value = distanceFromBottom > 60
+    isUserScrolledUp.value = distanceFromBottom > 35
+    showScrollBottom.value = distanceFromBottom > 60
+  })
 }
 
 function handleScrollToBottomClick() {
@@ -2259,16 +2357,18 @@ function scrollToBottom(smooth = false, force = false) {
           chatScrollRef.value.scrollTop = chatScrollRef.value.scrollHeight
         }
       })
-      // 防御：复杂富文本 (表格/代码高亮) 渲染后高度会变化，第二帧确认校准确保彻底触底
-      requestAnimationFrame(() => {
-        if (chatScrollRef.value && (!isUserScrolledUp.value || force)) {
-          runProgrammaticScroll(() => {
-            if (chatScrollRef.value) {
-              chatScrollRef.value.scrollTop = chatScrollRef.value.scrollHeight
-            }
-          })
-        }
-      })
+      // 仅非 smooth 模式在第二帧校准高度，避免打断平滑滚动动画
+      if (!smooth) {
+        requestAnimationFrame(() => {
+          if (chatScrollRef.value && (!isUserScrolledUp.value || force)) {
+            runProgrammaticScroll(() => {
+              if (chatScrollRef.value) {
+                chatScrollRef.value.scrollTop = chatScrollRef.value.scrollHeight
+              }
+            })
+          }
+        })
+      }
     }
   })
 }
@@ -2337,8 +2437,8 @@ onMounted(async () => {
       const text = codeEl?.textContent || ''
       if (text) {
         const onSuccess = () => {
-          const original = btn.textContent || 'Copy'
-          btn.textContent = 'Copied!'
+          const original = btn.textContent || t('chat.copyBtn')
+          btn.textContent = t('chat.copiedBtn')
           btn.classList.add('is-copied')
           setTimeout(() => {
             btn.textContent = original
@@ -2433,6 +2533,20 @@ onUnmounted(() => {
     messagesResizeObserver.disconnect()
     messagesResizeObserver = null
   }
+  if (earlierIntersectionObserver) {
+    earlierIntersectionObserver.disconnect()
+    earlierIntersectionObserver = null
+  }
+  if (scrollRafId !== null) {
+    cancelAnimationFrame(scrollRafId)
+    scrollRafId = null
+  }
+  if (autoScrollRafId !== null) {
+    cancelAnimationFrame(autoScrollRafId)
+    autoScrollRafId = null
+  }
+  lastBuiltBaseMessages = []
+  hasConnectedSSEOnce = false
   flushDetailCache()
   isAwaitingAssistant.value = false
   optimisticMessages.value = []
@@ -2480,6 +2594,8 @@ onUnmounted(() => {
 watch([taskId, routeDeviceId], ([newId]) => {
   if (newId) {
     flushDetailCache()
+    lastBuiltBaseMessages = []
+    hasConnectedSSEOnce = false
     currentFetchSeq++
     nativeReceipt = null
     dismissActionReceipt()
@@ -2686,9 +2802,9 @@ async function doMountRepo(repoName: string) {
     actionSubmitting.value = true
     await sendTaskAction(taskId.value, 'mount_repo', { repo: repoName })
     showMountRepoModal.value = false
-    toast.success(`方案已挂载至 ${repoName}，正在切入工程分支并开始编写代码...`)
+    toast.success(t('detail.mountSuccess', { repo: repoName }))
   } catch (err: any) {
-    toast.error(err?.message || '挂载仓库失败')
+    toast.error(err?.message || t('detail.mountFailed'))
   } finally {
     actionSubmitting.value = false
   }
@@ -2801,6 +2917,7 @@ async function doMountRepo(repoName: string) {
     handleTouchEnd,
     chatScrollRef,
     messagesWrapperRef,
+    earlierSentinelRef,
     showMountRepoModal,
     allRepos,
     repoDetails,

@@ -1,6 +1,7 @@
 import { ref, reactive, computed, watch, onMounted, onActivated, onDeactivated, onUnmounted, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { toast } from '@agent/utils/toast'
+import { t, formatRelativeTime } from '@agent/i18n'
 import {
   getAgentTasks,
   initAgentProject,
@@ -289,7 +290,7 @@ function saveProjectConfig(payload: { projectName: string; path: string; baseBra
     baseBranch: cleanBranch || repoDetails.value[projectName]?.baseBranch || ''
   }
 
-  toast.success(`已保存项目 ${projectName} 的路径与分支配置`)
+  toast.success(t('tasks.projectSaved', { name: projectName }))
 }
 const newProjectInput = ref('')
 const projectInputRef = ref<HTMLInputElement | null>(null)
@@ -437,7 +438,7 @@ const previewImageTitle = ref<string>('')
 function openImagePreview(url?: string, title?: string) {
   if (!url) return
   previewImageUrl.value = url
-  previewImageTitle.value = title || '图片预览'
+  previewImageTitle.value = title || t('lightbox.previewTitle')
 }
 
 function closeImagePreview() {
@@ -471,7 +472,7 @@ function injectOptimisticSession(opts: {
   model?: string
   attachments?: any[]
 }): AgentTask {
-  const smartTitle = formatTaskTitle({ rawContent: opts.input, currentPrompt: opts.input, title: '' } as any) || '排障会话'
+  const smartTitle = formatTaskTitle({ rawContent: opts.input, currentPrompt: opts.input, title: '' } as any) || t('tasks.defaultSessionTitle')
   const optTask: AgentTask = {
     id: opts.taskId,
     deviceId: opts.deviceId,
@@ -492,7 +493,7 @@ function injectOptimisticSession(opts: {
     env: (opts.env as any) || 'test',
     rawContent: opts.input,
     currentPrompt: opts.input,
-    currentStage: '🚀 正在切出隔离分支并初始化工作区...',
+    currentStage: t('tasks.optimisticStage'),
     attachments: opts.attachments,
     chatHistory: [
       {
@@ -505,7 +506,7 @@ function injectOptimisticSession(opts: {
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     logSummary: [
-      `🚀 任务已派发至本地 Agent，正在切出隔离分支并拉起模型推进...`
+      t('tasks.optimisticLog')
     ]
   }
 
@@ -543,10 +544,11 @@ function onInputBlur() {
 }
 
 function insertQuickPrompt() {
+  const prefill = t('composer.debugPrefill')
   if (!claimInput.value) {
-    claimInput.value = '排查并修复：'
-  } else if (!claimInput.value.startsWith('排查并修复：')) {
-    claimInput.value = '排查并修复：' + claimInput.value
+    claimInput.value = prefill
+  } else if (!claimInput.value.startsWith(prefill)) {
+    claimInput.value = prefill + claimInput.value
   }
   isInputFocused.value = true
   nextTick(() => {
@@ -646,7 +648,7 @@ function cycleApprovalMode() {
   const ceiling = composerApprovalCeiling.value
   if (ceiling === 'read-only') {
     selectedApprovalMode.value = 'read-only'
-    toast.info('当前分享会话为只读权限，不可切换写入模式')
+    toast.info(t('tasks.shareReadonlyTip'))
     return
   }
   const order: Array<'auto' | 'ask' | 'read-only'> = ceiling === 'ask' ? ['ask', 'read-only'] : ['auto', 'ask', 'read-only']
@@ -753,7 +755,17 @@ function setPlatformFilter(p: PlatformFilterType) {
 }
 
 const platformOptions = computed<PlatformOption[]>(() => {
-  const opts: PlatformOption[] = [...PLATFORM_OPTIONS]
+  const builtinDescKey: Record<string, string> = {
+    claude: 'tasks.platformClaudeDesc',
+    codex: 'tasks.platformCodexDesc',
+    antigravity: 'tasks.platformAntigravityDesc',
+    deepseek: 'tasks.platformDeepseekDesc',
+    codebuddy: 'tasks.platformCodebuddyDesc',
+  }
+  const opts: PlatformOption[] = PLATFORM_OPTIONS.map(o => ({
+    ...o,
+    desc: builtinDescKey[o.value] ? t(builtinDescKey[o.value]) : o.desc,
+  }))
   for (const eng of engineOptions.value || []) {
     const val = (eng.value || '').trim().toLowerCase()
     if (!val || BUILTIN_PLATFORMS.has(val) || opts.some(o => o.value === val)) continue
@@ -917,17 +929,7 @@ function deduplicateTasks(list: AgentTask[]): AgentTask[] {
 }
 
 function formatTimeAgo(iso?: string): string {
-  if (!iso) return ''
-  const d = new Date(iso)
-  const now = new Date()
-  const diffSec = Math.floor((now.getTime() - d.getTime()) / 1000)
-  if (diffSec < 60) return '刚刚'
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}分钟前`
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}小时前`
-  const days = Math.floor(diffSec / 86400)
-  if (days === 1) return '昨天'
-  if (days < 7) return `${days}天前`
-  return `${d.getMonth() + 1}/${d.getDate()}`
+  return formatRelativeTime(iso)
 }
 
 function getTaskStatusClass(task: AgentTask): string {
@@ -986,35 +988,35 @@ function clearTaskFilters() {
 const composerReadiness = computed(() => {
   const dev = agentAuth.selectedDevice
   if (!dev) {
-    return { ready: false, level: 'error' as const, message: 'No paired device selected' }
+    return { ready: false, level: 'error' as const, message: t('tasks.readinessNoDevice') }
   }
   if (!dev.online) {
-    return { ready: false, level: 'error' as const, message: `${dev.name || dev.hostname} is offline` }
+    return { ready: false, level: 'error' as const, message: t('tasks.readinessOffline', { name: dev.name || dev.hostname }) }
   }
   const repo = (selectedRepo.value || '').trim()
   const devGrant = agentAuth.deviceGrant(dev.deviceId)
   if (!agentAuth.isDeviceOwner(dev.deviceId) && devGrant?.allowedRepos?.length) {
     if (!repo || repo === '未指定仓库' || !devGrant.allowedRepos.includes(repo)) {
-      return { ready: false, level: 'warn' as const, message: 'Select an authorized repo first' }
+      return { ready: false, level: 'warn' as const, message: t('tasks.readinessAuthRepo') }
     }
   }
   if (repo && repo !== '未指定仓库') {
     const detail = repoDetails.value[repo]
     const customPath = userRepoConfigs.value[repo]?.path
     if (detail && !detail.path && !customPath) {
-      return { ready: false, level: 'warn' as const, message: `Repo "${repo}" path not ready` }
+      return { ready: false, level: 'warn' as const, message: t('tasks.readinessRepoPath', { repo }) }
     }
     if (suggestedRepos.value.length > 0 && !suggestedRepos.value.includes(repo) && !detail?.path && !customPath) {
-      return { ready: false, level: 'warn' as const, message: `Repo "${repo}" not found on device` }
+      return { ready: false, level: 'warn' as const, message: t('tasks.readinessRepoMissing', { repo }) }
     }
   }
   if (!agentAuth.isDeviceOwner(dev.deviceId) && devGrant?.allowedEngines?.length && engineOptions.value.length === 0) {
-    return { ready: false, level: 'warn' as const, message: 'No authorized engine available' }
+    return { ready: false, level: 'warn' as const, message: t('tasks.readinessAuthEngine') }
   }
   if (engineOptions.value.length > 0) {
     const eng = engineOptions.value.find(o => o.value === selectedEngine.value)
     if (eng && eng.available === false) {
-      return { ready: false, level: 'warn' as const, message: `${eng.label || selectedEngine.value} unavailable on device` }
+      return { ready: false, level: 'warn' as const, message: t('tasks.readinessEngineUnavailable', { engine: eng.label || selectedEngine.value }) }
     }
   }
   return { ready: true, level: 'ok' as const, message: '' }
@@ -1372,7 +1374,7 @@ function formatTaskTitle(task: AgentTask): string {
     }
   }
 
-  return title || '排障会话'
+  return title || t('tasks.defaultSessionTitle')
 }
 
 async function quickUnarchive(targetTask: AgentTask) {
@@ -1380,11 +1382,11 @@ async function quickUnarchive(targetTask: AgentTask) {
     targetTask.isArchived = false
     patchTaskSummaryInCache(agentAuth.sessionId, targetTask.deviceId || selectedDeviceId.value, targetTask, false)
     await postAgentTaskAction(targetTask.id, 'unarchive', undefined, targetTask.deviceId || selectedDeviceId.value)
-    toast.success('Restored to active sessions')
+    toast.success(t('tasks.sessionRestored'))
   } catch (err: any) {
     targetTask.isArchived = true
     patchTaskSummaryInCache(agentAuth.sessionId, targetTask.deviceId || selectedDeviceId.value, targetTask, false)
-    toast.error('Failed to restore session: ' + (err.message || 'network error'))
+    toast.error(t('tasks.restoreFailed', { err: err.message || t('common.networkError') }))
   }
 }
 
@@ -1394,11 +1396,11 @@ async function toggleTaskPin(targetTask: AgentTask) {
   patchTaskSummaryInCache(agentAuth.sessionId, targetTask.deviceId || selectedDeviceId.value, targetTask, false)
   try {
     await postAgentTaskAction(targetTask.id, nextPinned ? 'pin' : 'unpin', undefined, targetTask.deviceId || selectedDeviceId.value)
-    toast.success(nextPinned ? 'Session pinned' : 'Session unpinned')
+    toast.success(nextPinned ? t('tasks.sessionPinned') : t('tasks.sessionUnpinned'))
   } catch (err: any) {
     targetTask.isPinned = !nextPinned
     patchTaskSummaryInCache(agentAuth.sessionId, targetTask.deviceId || selectedDeviceId.value, targetTask, false)
-    toast.error('Failed to update pin: ' + (err.message || 'network error'))
+    toast.error(t('tasks.actionFailed', { err: err.message || t('common.networkError') }))
   }
 }
 
@@ -1408,11 +1410,11 @@ async function toggleTaskArchive(targetTask: AgentTask) {
   patchTaskSummaryInCache(agentAuth.sessionId, targetTask.deviceId || selectedDeviceId.value, targetTask, false)
   try {
     await postAgentTaskAction(targetTask.id, willArchive ? 'archive' : 'unarchive', undefined, targetTask.deviceId || selectedDeviceId.value)
-    toast.success(willArchive ? 'Moved to Archived' : 'Restored to active sessions')
+    toast.success(willArchive ? t('tasks.sessionArchived') : t('tasks.sessionRestored'))
   } catch (err: any) {
     targetTask.isArchived = !willArchive
     patchTaskSummaryInCache(agentAuth.sessionId, targetTask.deviceId || selectedDeviceId.value, targetTask, false)
-    toast.error('Failed to update archive: ' + (err.message || 'network error'))
+    toast.error(t('tasks.actionFailed', { err: err.message || t('common.networkError') }))
   }
 }
 
@@ -1424,11 +1426,11 @@ async function renameTaskSession(targetTask: AgentTask, newTitle: string) {
   patchTaskSummaryInCache(agentAuth.sessionId, targetTask.deviceId || selectedDeviceId.value, targetTask, false)
   try {
     await postAgentTaskAction(targetTask.id, 'rename', { title: cleanTitle }, targetTask.deviceId || selectedDeviceId.value)
-    toast.success('Session renamed')
+    toast.success(t('detail.renameSuccess'))
   } catch (err: any) {
     targetTask.title = prevTitle
     patchTaskSummaryInCache(agentAuth.sessionId, targetTask.deviceId || selectedDeviceId.value, targetTask, false)
-    toast.error('Failed to rename session: ' + (err.message || 'network error'))
+    toast.error(t('detail.renameFailed') + ': ' + (err.message || t('common.networkError')))
     throw err
   }
 }
@@ -1439,7 +1441,7 @@ async function deleteTaskSession(targetTask: AgentTask) {
   await deleteAgentTask(targetId, devId)
   tasks.value = tasks.value.filter(t => t.id !== targetId)
   removeTaskFromCache(agentAuth.sessionId, devId, targetId, false)
-  toast.success('Session deleted')
+  toast.success(t('tasks.deleteSession'))
 }
 
 
@@ -1518,7 +1520,7 @@ async function updateFollowedProject(repo: string, action: 'add' | 'remove') {
     savedProjects.value = result.projects
     return true
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '同步项目失败')
+    toast.error(err instanceof Error ? err.message : t('tasks.syncProjectsFailed'))
     return false
   }
 }
@@ -1593,7 +1595,7 @@ async function onProjectCreated(payload: { project: string; path?: string; devic
   activeProjectFilter.value = name
   emptyProjectsExpanded.value = true
   collapsedProjects.value[name] = false
-  toast.success(payload.path ? `已添加项目 ${name}` : `已初始化项目 ${name}`)
+  toast.success(payload.path ? t('tasks.projectAdded', { name }) : t('tasks.projectInited', { name }))
 
   isInputFocused.value = true
   nextTick(() => {
@@ -1605,7 +1607,7 @@ async function confirmAddProject(explicitName?: string, explicitPath?: string) {
   const name = (explicitName || newProjectInput.value).trim()
   if (!name || addingProject.value) return
   if (!/^[a-zA-Z0-9_.\-]+$/.test(name) || name === '.' || name === '..' || name.includes('..')) {
-    addProjectError.value = '项目名仅支持字母、数字、下划线、点与中划线'
+    addProjectError.value = t('project.invalidName')
     return
   }
   addingProject.value = true
@@ -1621,7 +1623,7 @@ async function confirmAddProject(explicitName?: string, explicitPath?: string) {
       projects: Array.isArray(res?.projects) ? res.projects : undefined,
     })
   } catch (err: any) {
-    addProjectError.value = err?.message || '初始化项目失败'
+    addProjectError.value = err?.message || t('tasks.projectInitFailed')
   } finally {
     addingProject.value = false
   }
@@ -1806,7 +1808,7 @@ async function silentUploadClaimFile(item: AttachedFile, tid: string) {
   } catch (err: any) {
     console.warn('[silentUploadClaimFile] 附件上传异常:', err)
     match.status = 'error'
-    match.errorMessage = err?.message || '网络异常，上传失败'
+    match.errorMessage = err?.message || t('common.networkError')
   }
 }
 
@@ -2097,7 +2099,7 @@ async function handleClaim() {
   if (selectedFiles.value.length > 0) {
     const hasUploading = selectedFiles.value.some(f => f.status === 'uploading')
     if (hasUploading) {
-      toast.info('正在等待图片后台上传完成，请稍候...')
+      toast.info(t('composer.uploadingWait'))
       const start = Date.now()
       while (selectedFiles.value.some(f => f.status === 'uploading') && Date.now() - start < 5000) {
         await new Promise(r => setTimeout(r, 200))
@@ -2105,7 +2107,7 @@ async function handleClaim() {
     }
     const hasError = selectedFiles.value.find(f => f.status === 'error')
     if (hasError) {
-      toast.warning(`图片【${hasError.name}】上传失败，请点击图片重试或移除后再发送`)
+      toast.warning(t('composer.attachmentUploadError', { name: hasError.name }))
       return
     }
   }
@@ -2113,7 +2115,7 @@ async function handleClaim() {
   // 附件大小检查与组装
   const oversized = selectedFiles.value.find(f => f.size > 2 * 1024 * 1024)
   if (oversized) {
-    toast.warning(`附件 ${oversized.name} 超过 2MB，请截取关键区域重新上传`)
+    toast.warning(t('composer.attachmentOversized', { name: oversized.name }))
     return
   }
 
@@ -2132,9 +2134,9 @@ async function handleClaim() {
   const logFiles = selectedFiles.value.filter(f => f.content)
   if (logFiles.length > 0) {
     const attachDesc = logFiles.map(f => `[附件日志: ${f.name}]\n${f.content}`).join('\n\n')
-    input = input ? `${input}\n\n${attachDesc}` : `排查处理附件中的问题:\n\n${attachDesc}`
+    input = input ? `${input}\n\n${attachDesc}` : t('composer.analyzeLogsPrefix', { logs: attachDesc })
   } else if (!input && selectedFiles.value.length > 0) {
-    input = '请查看并分析附件图片中的内容'
+    input = t('composer.analyzeImagesDetail')
   }
 
   // 自动将所选项目与环境注入提示词，保证会话内容显式具备上下文
@@ -2143,7 +2145,7 @@ async function handleClaim() {
   if (targetRepo && !input.startsWith('【项目:') && !input.startsWith('【环境:')) {
     const envTag = targetEnv ? ` | 环境: ${targetEnv}` : ''
     const contextTag = `【项目: ${targetRepo}${envTag}】`
-    input = input ? `${contextTag}\n${input}` : `${contextTag}\n排查处理相关问题`
+    input = input ? `${contextTag}\n${input}` : `${contextTag}\n${t('composer.analyzeProblemFallback')}`
   }
 
   submitting.value = true
@@ -2189,7 +2191,7 @@ async function handleClaim() {
         attachments: attachmentsPayload
       })
       fetchTasks().catch(() => {})
-      const cleanTitle = input.replace(/【[^】]*】/g, '').trim().slice(0, 30) || input.slice(0, 30) || '新建会话'
+      const cleanTitle = input.replace(/【[^】]*】/g, '').trim().slice(0, 30) || input.slice(0, 30) || t('composer.newSessionDefault')
       router.push({
         name: 'agent-detail',
         params: { id: res.taskId },
@@ -2247,7 +2249,7 @@ async function handleClaim() {
 
     await fetchTasks()
   } catch (err: any) {
-    toast.error(err.message || '开启会话失败')
+    toast.error(err.message || t('tasks.openSessionFailed'))
   } finally {
     submitting.value = false
     pendingTaskId.value = ''

@@ -31,9 +31,10 @@ import (
 )
 
 const (
-	defaultVAPIDSubject = "mailto:push@airhelm.dev"
-	webPushRecordSize   = 4096
-	webPushHTTPTimeout  = 10 * time.Second
+	defaultVAPIDSubject   = "mailto:push@airhelm.dev"
+	webPushRecordSize     = 4096
+	webPushHTTPTimeout    = 6 * time.Second
+	webPushMaxConcurrency = 8
 )
 
 type webPushSubscription struct {
@@ -909,34 +910,97 @@ func (s *Server) dispatchWebPushEvents(events []webPushEvent) {
 		return
 	}
 
-	safego.Go(func() {
-		for _, ev := range events {
-			delivered := 0
-			matched := 0
-			for _, sub := range subs {
-				sess := s.pairing.GetSessionSnapshot(sub.SessionID)
-				if sess == nil || !sess.OwnsDevice(ev.DeviceID) || !sess.RepoAllowed(ev.DeviceID, ev.RepoName) {
-					continue
-				}
+	type pushJob struct {
+		sub webPushSubscription
+		ev  webPushEvent
+	}
+	var jobs []pushJob
+	sessions := make(map[string]*SessionRecord)
+	orphaned := make(map[string]webPushSubscription)
+	prefsCache := make(map[string]bool)
+
+	for _, sub := range subs {
+		sess, ok := sessions[sub.SessionID]
+		if !ok {
+			sess = s.pairing.GetSessionSnapshot(sub.SessionID)
+			sessions[sub.SessionID] = sess
+			if sess != nil {
+				enabled := true
 				if prefs := s.broker.GetSessionPrefs(sub.SessionID); prefs != nil {
-					if enabled, exists := prefs["notifyOnComplete"].(bool); exists && !enabled {
-						continue
+					if v, exists := prefs["notifyOnComplete"].(bool); exists {
+						enabled = v
 					}
 				}
-				matched++
-				ctx, cancel := context.WithTimeout(context.Background(), webPushHTTPTimeout)
-				expired, err := s.webpush.Send(ctx, sub, ev.Payload, ev.Urgency)
-				cancel()
-				if expired {
-					_ = s.webpush.DeleteSubscription("", sub.Endpoint)
-				} else if err != nil {
-					log.Printf("[WebPush] 推送失败 (session=%s, task=%s): %v", sub.SessionID, ev.Payload.TaskID, err)
-				} else {
-					delivered++
-				}
+				prefsCache[sub.SessionID] = enabled
 			}
+		}
+		if sess == nil {
+			orphaned[sub.Endpoint] = sub
+			continue
+		}
+		if !prefsCache[sub.SessionID] {
+			continue
+		}
+		for _, ev := range events {
+			if !sess.OwnsDevice(ev.DeviceID) || !sess.RepoAllowed(ev.DeviceID, ev.RepoName) {
+				continue
+			}
+			jobs = append(jobs, pushJob{sub: sub, ev: ev})
+		}
+	}
+
+	if len(orphaned) == 0 && len(jobs) == 0 {
+		return
+	}
+
+	safego.Go(func() {
+		for _, sub := range orphaned {
+			_ = s.webpush.DeleteSubscription(sub.SessionID, sub.Endpoint)
+		}
+		if len(jobs) == 0 {
+			return
+		}
+
+		var mu sync.Mutex
+		matchedByTask := make(map[string]int)
+		deliveredByTask := make(map[string]int)
+		kindByTask := make(map[string]string)
+
+		sem := make(chan struct{}, webPushMaxConcurrency)
+		var wg sync.WaitGroup
+		for _, job := range jobs {
+			sem <- struct{}{}
+			wg.Add(1)
+			j := job
+			safego.Go(func() {
+				defer wg.Done()
+				defer func() { <-sem }()
+
+				ctx, cancel := context.WithTimeout(context.Background(), webPushHTTPTimeout)
+				expired, err := s.webpush.Send(ctx, j.sub, j.ev.Payload, j.ev.Urgency)
+				cancel()
+
+				mu.Lock()
+				key := j.ev.Payload.Kind + ":" + j.ev.Payload.TaskID
+				kindByTask[key] = j.ev.Payload.Kind + " (" + j.ev.Payload.TaskID + ")"
+				matchedByTask[key]++
+				if !expired && err == nil {
+					deliveredByTask[key]++
+				}
+				mu.Unlock()
+
+				if expired {
+					_ = s.webpush.DeleteSubscription("", j.sub.Endpoint)
+				} else if err != nil {
+					log.Printf("[WebPush] 推送失败 (session=%s, task=%s): %v", j.sub.SessionID, j.ev.Payload.TaskID, err)
+				}
+			})
+		}
+		wg.Wait()
+
+		for key, matched := range matchedByTask {
 			if matched > 0 {
-				log.Printf("🔔 [WebPush] 已向 %d/%d 个订阅端推送: %s (%s)", delivered, matched, ev.Payload.Kind, ev.Payload.TaskID)
+				log.Printf("🔔 [WebPush] 已向 %d/%d 个订阅端推送: %s", deliveredByTask[key], matched, kindByTask[key])
 			}
 		}
 	})

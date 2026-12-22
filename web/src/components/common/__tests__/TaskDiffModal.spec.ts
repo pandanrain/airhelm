@@ -47,7 +47,7 @@ describe('TaskDiffModal (Diff review & action workbench)', () => {
     const revertBtns = wrapper.findAll('.btn-file-revert')
     expect(revertBtns.length).toBe(2)
     await revertBtns[0].trigger('click')
-    expect(revertBtns[0].text()).toContain('确认还原')
+    expect(revertBtns[0].text()).toContain('Confirm Revert')
     expect(wrapper.emitted('revertFile')).toBeUndefined()
 
     await revertBtns[0].trigger('click')
@@ -57,7 +57,7 @@ describe('TaskDiffModal (Diff review & action workbench)', () => {
     const rollbackBtn = wrapper.find('.btn-rollback-all')
     expect(rollbackBtn.exists()).toBe(true)
     await rollbackBtn.trigger('click')
-    expect(rollbackBtn.text()).toContain('确认回滚全部')
+    expect(rollbackBtn.text()).toContain('Confirm Rollback All')
     expect(wrapper.emitted('rollbackRound')).toBeUndefined()
 
     await rollbackBtn.trigger('click')
@@ -107,10 +107,29 @@ describe('TaskDiffModal (Diff review & action workbench)', () => {
     expect(wrapper.findAll('.diff-code-row').length).toBe(120)
     const expandBtn = wrapper.find('.btn-expand-hunk-lines')
     expect(expandBtn.exists()).toBe(true)
-    expect(expandBtn.text()).toContain('展开剩余 30 行')
+    expect(expandBtn.text()).toContain('Show remaining 30 lines')
 
     await expandBtn.trigger('click')
     expect(wrapper.findAll('.diff-code-row').length).toBe(150)
     expect(wrapper.find('.btn-expand-hunk-lines').exists()).toBe(false)
+  })
+
+  it('toggles soft line wrap mode with unified gutter/code rows for mobile readability', async () => {
+    const wrapper = mount(TaskDiffModal, {
+      props: {
+        modelValue: true,
+        repoName: 'airhelm',
+        diffSummary: SAMPLE_MULTI_FILE_DIFF,
+      },
+    })
+
+    const wrapBtn = wrapper.find('.btn-wrap-toggle')
+    expect(wrapBtn.exists()).toBe(true)
+    expect(wrapper.find('.hunk-diff-viewer.is-wrapped').exists()).toBe(false)
+
+    await wrapBtn.trigger('click')
+    expect(wrapBtn.classes()).toContain('is-active')
+    expect(wrapper.find('.hunk-diff-viewer.is-wrapped').exists()).toBe(true)
+    expect(wrapper.findAll('.diff-wrapped-row').length).toBeGreaterThan(0)
   })
 })

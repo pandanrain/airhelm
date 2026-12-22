@@ -2,11 +2,11 @@
   <div class="plugin-ui-frame-wrap">
     <div v-if="loading && !sandboxedHtml" class="plugin-ui-state">
       <span class="plugin-ui-spinner"></span>
-      <span>Loading {{ plugin.name }}...</span>
+      <span>{{ t('sources.loadingPlugin', { name: plugin.name }) }}</span>
     </div>
     <div v-else-if="errorMessage" class="plugin-ui-state is-error">
       <p>{{ errorMessage }}</p>
-      <button type="button" class="plugin-ui-retry-btn" @click="loadUI(true)">Retry</button>
+      <button type="button" class="plugin-ui-retry-btn" @click="loadUI(true)">{{ t('common.retry') }}</button>
     </div>
     <iframe
       v-else-if="sandboxedHtml"
@@ -31,6 +31,7 @@ import {
 } from '@agent/api/agent'
 import { resolveAssetUrl } from '@agent/utils/assetUrl'
 import { toast } from '@agent/utils/toast'
+import { t } from '@agent/i18n'
 
 const props = defineProps<{
   plugin: SourcePluginDescriptor
@@ -216,7 +217,7 @@ async function loadUI(forceRefresh = false) {
     const res = await getAgentSourceUI(plugin.id, props.deviceId || undefined)
     const html = res?.html || ''
     const hash = res?.hash || ''
-    if (!html) throw new Error('Plugin returned empty UI')
+    if (!html) throw new Error(t('sources.pluginEmpty'))
     uiCache.set(cacheKey, { html, hash })
     if (!forceRefresh || !sandboxedHtml.value || hash !== prevHash) {
       activeChannelToken = makeChannelToken()
@@ -226,7 +227,7 @@ async function loadUI(forceRefresh = false) {
       postToFrame({ token: activeChannelToken, type: 'event', event: 'refresh' })
     }
   } catch (err: any) {
-    errorMessage.value = err?.response?.data?.error || err?.response?.data?.message || err?.message || 'Failed to load plugin UI'
+    errorMessage.value = err?.response?.data?.error || err?.response?.data?.message || err?.message || t('sources.pluginLoadFailed')
   } finally {
     loading.value = false
     emit('loading-change', false)
@@ -285,7 +286,7 @@ async function handleBridgeCall(method: string, params: any): Promise<{ result: 
       const att = params?.attachment
       const url = resolveAssetUrl(att)
       if (url) {
-        emit('preview-image', url, String(params?.title || att?.name || '图片预览'))
+        emit('preview-image', url, String(params?.title || att?.name || t('lightbox.previewTitle')))
       }
       return { result: true }
     }

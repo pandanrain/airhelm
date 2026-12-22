@@ -2,13 +2,13 @@
   <Teleport to="body">
     <Transition name="source-drawer-slide">
       <div v-if="visible" class="source-drawer-overlay" @click.self="close">
-        <div class="source-drawer-sheet" role="dialog" aria-modal="true" aria-label="Source Plugins">
+        <div class="source-drawer-sheet" role="dialog" aria-modal="true" :aria-label="t('sources.dialogAria')">
           <div class="sheet-drag-handle"></div>
           <header class="source-drawer-header">
             <div class="source-header-left">
               <span class="source-header-icon">{{ activePlugin?.icon || '🔌' }}</span>
               <div class="source-header-title-wrap">
-                <h3 class="source-header-title">{{ activePlugin?.name || 'Sources' }}</h3>
+                <h3 class="source-header-title">{{ activePlugin?.name || t('sources.defaultTitle') }}</h3>
                 <p v-if="activePlugin?.description" class="source-header-desc">{{ activePlugin.description }}</p>
               </div>
             </div>
@@ -17,12 +17,12 @@
                 type="button"
                 class="source-icon-btn"
                 :disabled="loading || uiLoading || !activePlugin"
-                title="Refresh from local plugin"
+                :title="t('sources.refreshTitle')"
                 @click="refreshActive"
               >
                 <span :class="{ 'is-spinning': loading || uiLoading }">↻</span>
               </button>
-              <button type="button" class="source-icon-btn" title="Close" @click="close">✕</button>
+              <button type="button" class="source-icon-btn" :title="t('common.close')" @click="close">✕</button>
             </div>
           </header>
 
@@ -70,7 +70,7 @@
               </label>
             </div>
             <button type="button" class="source-query-btn" :disabled="loading" @click="submitQuery">
-              Fetch
+              {{ t('sources.fetchBtn') }}
             </button>
           </div>
 
@@ -79,11 +79,11 @@
               v-model="queryInput"
               type="text"
               class="source-query-input"
-              :placeholder="activePlugin.queryPlaceholder || activePlugin.queryLabel || 'Filter query...'"
+              :placeholder="activePlugin.queryPlaceholder || activePlugin.queryLabel || t('sources.filterPlaceholder')"
               @keydown.enter.prevent="submitQuery"
             />
             <button type="button" class="source-query-btn" :disabled="loading" @click="submitQuery">
-              Fetch
+              {{ t('sources.fetchBtn') }}
             </button>
           </div>
 
@@ -97,30 +97,30 @@
               @click="pickRecentPreset(preset)"
             >
               <span>{{ preset.label }}</span>
-              <span class="chip-remove" title="Remove" @click.stop="removeRecentPreset(preset.id)">×</span>
+              <span class="chip-remove" :title="t('sources.removePreset')" @click.stop="removeRecentPreset(preset.id)">×</span>
             </button>
           </div>
 
           <div class="source-drawer-body">
             <div v-if="!activePlugin" class="source-empty-state">
-              <p>No local source plugins installed on this device.</p>
-              <p class="source-empty-hint">Add a manifest under <code>~/.airhelm/plugins/&lt;id&gt;/plugin.yaml</code>.</p>
+              <p>{{ t('sources.noPlugins') }}</p>
+              <p class="source-empty-hint">{{ t('sources.noPluginsHintPrefix') }}<code>~/.airhelm/plugins/&lt;id&gt;/plugin.yaml</code>.</p>
             </div>
 
             <div v-else-if="loading && items.length === 0" class="source-loading-state">
               <span class="source-spinner"></span>
-              <span>Fetching from {{ activePlugin.name }}...</span>
+              <span>{{ t('sources.fetching', { name: activePlugin.name }) }}</span>
             </div>
 
             <div v-else-if="errorMessage" class="source-error-state">
               <p>{{ errorMessage }}</p>
-              <button type="button" class="source-retry-btn" @click="loadItems(true)">Retry</button>
+              <button type="button" class="source-retry-btn" @click="loadItems(true)">{{ t('common.retry') }}</button>
             </div>
 
             <div v-else-if="items.length === 0" class="source-empty-state">
-              <p>No items returned.</p>
+              <p>{{ t('sources.noItems') }}</p>
               <p v-if="(hasFields || activePlugin.supportsQuery) && !hasQueryInput" class="source-empty-hint">
-                Enter {{ activePlugin.queryLabel || 'query parameters' }} above and click Fetch.
+                {{ t('sources.noItemsHint', { label: activePlugin.queryLabel || t('sources.defaultQueryLabel') }) }}
               </p>
             </div>
 
@@ -169,12 +169,12 @@
                         :key="att.key || att.url || idx"
                         type="button"
                         class="source-thumb-btn"
-                        :title="att.name || 'Preview image'"
+                        :title="att.name || t('sources.previewAlt')"
                         @click="openAttachmentPreview(att)"
                       >
                         <img
                           :src="resolveAttachmentUrl(att)"
-                          :alt="att.name || 'attachment'"
+                          :alt="att.name || t('chat.attachmentAlt')"
                           class="source-thumb-img"
                           loading="lazy"
                         />
@@ -184,8 +184,8 @@
                 </div>
 
                 <div v-if="expandedId === item.id" class="source-item-detail">
-                  <div v-if="detailLoadingId === item.id" class="source-detail-loading">Loading details...</div>
-                  <pre v-else class="source-detail-body">{{ item.body || item.summary || '(No description)' }}</pre>
+                  <div v-if="detailLoadingId === item.id" class="source-detail-loading">{{ t('sources.loadDetails') }}</div>
+                  <pre v-else class="source-detail-body">{{ item.body || item.summary || t('sources.noDesc') }}</pre>
                   <div v-if="item.tags && item.tags.length > 0" class="source-item-tags">
                     <span v-for="t in item.tags" :key="t" class="source-tag">{{ t }}</span>
                   </div>
@@ -198,14 +198,14 @@
                     class="source-btn-ghost"
                     @click="toggleExpand(item)"
                   >
-                    {{ expandedId === item.id ? 'Hide' : 'Details' }}
+                    {{ expandedId === item.id ? t('sources.hideBtn') : t('sources.detailsBtn') }}
                   </button>
                   <button
                     type="button"
                     class="source-btn-primary"
                     @click="dispatchItems([item])"
                   >
-                    Send to Agent
+                    {{ t('sources.sendToAgent') }}
                   </button>
                 </div>
               </li>
@@ -219,17 +219,17 @@
                 @click="loadMore"
               >
                 <span v-if="loading" class="source-spinner is-small"></span>
-                <span>{{ loading ? 'Loading...' : (items.length ? `Load more · ${items.length} shown` : 'Load earlier') }}</span>
+                <span>{{ loading ? t('common.loading') : (items.length ? t('sources.loadMoreShown', { count: items.length }) : t('sources.loadEarlier')) }}</span>
               </button>
             </div>
           </div>
 
           <footer v-if="selectedItems.length > 0" class="source-drawer-footer">
-            <span class="source-selected-count">{{ selectedItems.length }} selected</span>
+            <span class="source-selected-count">{{ t('sources.selectedCount', { count: selectedItems.length }) }}</span>
             <div class="source-footer-btns">
-              <button type="button" class="source-btn-ghost" @click="selectedIds = []">Clear</button>
+              <button type="button" class="source-btn-ghost" @click="selectedIds = []">{{ t('sources.clearBtn') }}</button>
               <button type="button" class="source-btn-primary" @click="dispatchItems(selectedItems)">
-                Send {{ selectedItems.length }} to Agent
+                {{ t('sources.sendSelected', { count: selectedItems.length }) }}
               </button>
             </div>
           </footer>
@@ -251,6 +251,7 @@ import {
 } from '@agent/api/agent'
 import { resolveAssetUrl } from '@agent/utils/assetUrl'
 import PluginUiSandbox from '@agent/components/tasks/PluginUiSandbox.vue'
+import { t } from '@agent/i18n'
 
 const props = defineProps<{
   visible: boolean
@@ -336,7 +337,7 @@ function resolveAttachmentUrl(att: SourceAttachment): string {
 function openAttachmentPreview(att: SourceAttachment) {
   const url = resolveAttachmentUrl(att)
   if (!url) return
-  emit('preview-image', url, att.name || '图片预览')
+  emit('preview-image', url, att.name || t('sources.previewAlt'))
 }
 
 function shortToken(val: string): string {
@@ -543,7 +544,7 @@ async function loadItems(refresh: boolean) {
     selectedIds.value = []
     expandedId.value = null
   } catch (err: any) {
-    errorMessage.value = err?.response?.data?.error || err?.response?.data?.message || err?.message || 'Failed to fetch source items'
+    errorMessage.value = err?.response?.data?.error || err?.response?.data?.message || err?.message || t('sources.fetchFailed')
     if (refresh) items.value = []
   } finally {
     loading.value = false

@@ -2,18 +2,18 @@
   <div class="room-chat-page">
     <header class="rc-header">
       <div class="rc-header-inner">
-        <button type="button" class="rc-icon-btn" @click="router.push('/rooms')" title="返回群聊列表">
+        <button type="button" class="rc-icon-btn" @click="router.push('/rooms')" :title="t('nav.backToRooms')">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="15 18 9 12 15 6"></polyline>
           </svg>
         </button>
 
         <div class="rc-title-block">
-          <div class="rc-title">{{ snapshot?.room.name || '群聊加载中...' }}</div>
+          <div class="rc-title">{{ snapshot?.room.name || t('roomChat.loadingRoom') }}</div>
           <div v-if="snapshot" class="rc-subtitle">
-            <span>{{ snapshot.members.length }} 位成员</span>
+            <span>{{ t('rooms.membersCount', { count: snapshot.members.length }) }}</span>
             <span>·</span>
-            <span>{{ onlineAgentsCount }}/{{ snapshot.agents.length }} Agent 在线</span>
+            <span>{{ t('rooms.agentsOnline', { online: onlineAgentsCount, total: snapshot.agents.length }) }}</span>
           </div>
         </div>
 
@@ -22,18 +22,19 @@
             v-if="snapshot"
             type="button"
             class="rc-pill-btn"
-            title="复制群聊邀请码和链接"
+            :title="t('roomChat.copyInviteTitle')"
             @click="copyInviteLink"
           >
-            邀请码: {{ snapshot.room.inviteCode }}
+            {{ t('roomChat.inviteCodePrefix', { code: snapshot.room.inviteCode }) }}
           </button>
           <button
             type="button"
             class="rc-pill-btn is-primary"
             @click="openManageDrawer"
           >
-            成员 {{ snapshot?.members.length || 0 }} · Agent {{ snapshot?.agents.length || 0 }}
+            {{ t('roomChat.manageBtn', { members: snapshot?.members.length || 0, agents: snapshot?.agents.length || 0 }) }}
           </button>
+          <AgentLocaleToggle />
           <AgentThemeToggle />
         </div>
       </div>
@@ -46,7 +47,7 @@
           type="button"
           class="rc-agent-chip"
           :class="{ 'is-online': ag.online, 'is-mine': ag.ownerSessionId === snapshot.mySessionId }"
-          :title="`${ag.ownerName || '成员'} · ${ag.engine}${ag.repoName ? ' · ' + ag.repoName : ''} · 安全只读`"
+          :title="t('roomChat.agentTooltip', { owner: ag.ownerName || t('roomChat.memberFallback'), engine: ag.engine, repo: ag.repoName ? ' · ' + ag.repoName : '' })"
           @click="insertMention(ag.mentionName)"
         >
           <span class="rc-dot"></span>
@@ -55,7 +56,7 @@
         <button
           type="button"
           class="rc-agent-chip is-all"
-          title="@all 同时向群内所有在线 Agent 提问"
+          :title="t('roomChat.allAgentsTitle')"
           @click="insertMention('all')"
         >
           <span>@all</span>
@@ -63,7 +64,7 @@
       </div>
     </header>
 
-    <div v-if="!agentAuth.initialized" class="rc-center-msg">Checking session...</div>
+    <div v-if="!agentAuth.initialized" class="rc-center-msg">{{ t('common.checkingSession') }}</div>
     <div v-else-if="!agentAuth.authenticated" class="rc-pair-wrap">
       <AgentPairCard @paired="onPaired" />
     </div>
@@ -74,8 +75,8 @@
       <main ref="messagesScrollRef" class="rc-messages-scroll">
         <div class="rc-messages-inner">
           <div v-if="snapshot.agents.length === 0" class="rc-onboard-banner">
-            <div>群里还没有接入任何 Agent。点右上角「成员与 Agent」把你电脑上的 Agent 接入群聊即可开始 @ 问答。</div>
-            <button type="button" class="rc-onboard-btn" @click="openManageDrawer">立即接入我的 Agent</button>
+            <div>{{ t('roomChat.emptyAgentsBanner') }}</div>
+            <button type="button" class="rc-onboard-btn" @click="openManageDrawer">{{ t('roomChat.emptyAgentsBtn') }}</button>
           </div>
 
           <div v-for="msg in snapshot.messages" :key="msg.id" class="rc-msg-row" :class="rowClass(msg)">
@@ -94,10 +95,10 @@
                   :key="att.key || att.url || idx"
                   type="button"
                   class="rc-msg-image-btn"
-                  :title="`${att.name || '图片'}（点击放大预览）`"
-                  @click="openImagePreview(resolveAttachmentSrc(att), att.name || '图片')"
+                  :title="t('composer.previewTileTitle', { name: att.name || t('chat.imageAlt') })"
+                  @click="openImagePreview(resolveAttachmentSrc(att), att.name || t('chat.imageAlt'))"
                 >
-                  <img :src="resolveAttachmentSrc(att)" :alt="att.name || '图片'" class="rc-msg-image" />
+                  <img :src="resolveAttachmentSrc(att)" :alt="att.name || t('chat.imageAlt')" class="rc-msg-image" />
                 </button>
               </div>
               <div v-if="msg.content" class="rc-user-bubble">{{ msg.content }}</div>
@@ -113,13 +114,13 @@
               <div class="rc-agent-card" :class="`is-${msg.status || 'completed'}`">
                 <div v-if="msg.status === 'pending' || msg.status === 'running'" class="rc-status-line">
                   <span class="rc-spinner"></span>
-                  <span>{{ msg.status === 'pending' ? '已派发至对方设备，等待启动…' : '正在本机分析并整理回答…' }}</span>
+                  <span>{{ msg.status === 'pending' ? t('roomChat.pendingText') : t('roomChat.runningText') }}</span>
                 </div>
                 <div v-else-if="msg.status === 'waiting_approval'" class="rc-status-line is-approval">
-                  <span>🛡️ 该操作触发权限门控，等待设备主人确认后继续…</span>
+                  <span>{{ t('roomChat.approvalText') }}</span>
                 </div>
                 <div v-else-if="msg.status === 'failed'" class="rc-status-line is-failed">
-                  <span>⚠️ {{ msg.error || '执行失败' }}</span>
+                  <span>⚠️ {{ msg.error || t('roomChat.failedFallback') }}</span>
                 </div>
                 <div
                   v-else
@@ -133,7 +134,7 @@
                   type="button"
                   class="rc-copy-btn"
                   :class="{ 'is-copied': copiedMsgId === msg.id }"
-                  title="复制回答内容"
+                  :title="t('roomChat.copyReplyTitle')"
                   @click="copyMessageContent(msg.content, msg.id)"
                 >
                   <svg v-if="copiedMsgId !== msg.id" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -143,7 +144,7 @@
                   <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                     <polyline points="20 6 9 17 4 12"/>
                   </svg>
-                  <span>{{ copiedMsgId === msg.id ? '已复制' : '复制' }}</span>
+                  <span>{{ copiedMsgId === msg.id ? t('chat.copiedBtn') : t('chat.copyBtn') }}</span>
                 </button>
               </div>
             </div>
@@ -159,15 +160,15 @@
             :key="img.id"
             class="rc-pending-tile"
             :class="`is-${img.status}`"
-            :title="img.status === 'error' ? (img.errorMessage || '上传失败，点击重试') : `${img.name}（点击预览）`"
+            :title="img.status === 'error' ? (img.errorMessage || t('composer.uploadFailedTitle')) : t('composer.previewTileTitle', { name: img.name })"
             @click="handlePendingImageClick(img)"
           >
             <img :src="img.previewUrl || img.url" :alt="img.name" />
             <div v-if="img.status === 'uploading'" class="rc-tile-overlay">
               <span class="rc-spinner"></span>
             </div>
-            <div v-else-if="img.status === 'error'" class="rc-tile-overlay is-error">重试</div>
-            <button type="button" class="rc-tile-remove" title="移除图片" @click.stop="removePendingImage(idx)">×</button>
+            <div v-else-if="img.status === 'error'" class="rc-tile-overlay is-error">{{ t('common.retry') }}</div>
+            <button type="button" class="rc-tile-remove" :title="t('composer.removeAttachment')" @click.stop="removePendingImage(idx)">×</button>
           </div>
         </div>
 
@@ -198,7 +199,7 @@
           <button
             type="button"
             class="rc-attach-btn"
-            title="上传图片（也支持直接 Ctrl+V / Cmd+V 粘贴截图）"
+            :title="t('roomChat.uploadImgTitle')"
             @click="triggerImagePicker"
           >
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -213,7 +214,7 @@
             v-model="draft"
             rows="2"
             class="rc-textarea"
-            placeholder="输入消息或粘贴截图，使用 @Agent名称 点名对方电脑上的 Agent 回答（Enter 发送）"
+            :placeholder="t('roomChat.composerPlaceholder')"
             @input="handleDraftInput"
             @paste="handleComposerPaste"
             @keydown="handleComposerKeydown"
@@ -224,7 +225,7 @@
             :disabled="!canSend"
             @click="handleSend"
           >
-            {{ sending ? '发送中' : hasUploadingImages ? '传图中' : '发送' }}
+            {{ sending ? t('roomChat.sendingBtn') : hasUploadingImages ? t('roomChat.uploadingBtn') : t('roomChat.sendBtn') }}
           </button>
         </div>
       </footer>
@@ -239,37 +240,37 @@
     <!-- 从下往上弹出的群 Agent 管理抽屉 -->
     <Transition name="rc-sheet">
       <div v-if="showManageDrawer && snapshot" class="rc-sheet-mask" @click.self="showManageDrawer = false">
-        <section class="rc-sheet-panel" role="dialog" aria-modal="true" aria-label="群 Agent 管理">
+        <section class="rc-sheet-panel" role="dialog" aria-modal="true" :aria-label="t('roomChat.drawerAria')">
           <div class="rc-sheet-handle" aria-hidden="true"></div>
           <div class="rc-sheet-head">
             <div>
-              <h2>群成员与 Agent 管理</h2>
-              <p class="rc-sheet-sub">真人成员负责发问与补充上下文，各自电脑上的 Agent 负责被 @ 协同回答</p>
+              <h2>{{ t('roomChat.drawerTitle') }}</h2>
+              <p class="rc-sheet-sub">{{ t('roomChat.drawerSub') }}</p>
             </div>
-            <button type="button" class="rc-close-btn" aria-label="关闭" @click="showManageDrawer = false">✕</button>
+            <button type="button" class="rc-close-btn" :aria-label="t('common.close')" @click="showManageDrawer = false">✕</button>
           </div>
 
           <div class="rc-sheet-body">
             <section class="rc-sheet-section">
               <div class="rc-sec-head">
-                <span class="rc-sec-title">群成员 ({{ snapshot.members.length }})</span>
+                <span class="rc-sec-title">{{ t('roomChat.membersSection', { count: snapshot.members.length }) }}</span>
               </div>
               <div class="rc-members-row">
                 <span v-for="m in snapshot.members" :key="m.sessionId" class="rc-member-pill" :class="{ 'is-me': m.sessionId === snapshot.mySessionId }">
                   <span>{{ m.displayName }}</span>
-                  <small v-if="m.sessionId === snapshot.mySessionId">我</small>
-                  <small v-else-if="m.role === 'owner'">群主</small>
+                  <small v-if="m.sessionId === snapshot.mySessionId">{{ t('roomChat.meTag') }}</small>
+                  <small v-else-if="m.role === 'owner'">{{ t('roomChat.ownerTag') }}</small>
                 </span>
               </div>
             </section>
 
             <section class="rc-sheet-section">
               <div class="rc-sec-head">
-                <span class="rc-sec-title">已接入 Agent ({{ snapshot.agents.length }})</span>
-                <span v-if="snapshot.agents.length > 0" class="rc-sec-hint">{{ onlineAgentsCount }}/{{ snapshot.agents.length }} 在线</span>
+                <span class="rc-sec-title">{{ t('roomChat.agentsSection', { count: snapshot.agents.length }) }}</span>
+                <span v-if="snapshot.agents.length > 0" class="rc-sec-hint">{{ t('roomChat.agentsOnlineHint', { online: onlineAgentsCount, total: snapshot.agents.length }) }}</span>
               </div>
               <div v-if="snapshot.agents.length === 0" class="rc-empty-card">
-                还没有任何 Agent 接入，在下方把你电脑上的本地 Agent 挂载进来即可被 @ 提问。
+                {{ t('roomChat.emptyAgentsHint') }}
               </div>
               <div v-else class="rc-agent-cards">
                 <div v-for="ag in snapshot.agents" :key="ag.id" class="rc-bound-agent-card">
@@ -285,30 +286,30 @@
                         class="rc-quota-pill"
                         :class="{ 'is-exhausted': (ag.replyCount || 0) >= (ag.maxReplies || 0) }"
                       >
-                        回复 {{ ag.replyCount || 0 }}/{{ ag.maxReplies }}
+                        {{ t('roomChat.repliesQuota', { count: ag.replyCount || 0, max: ag.maxReplies || 0 }) }}
                       </span>
                     </div>
-                    <span class="rc-owner-label">{{ ag.ownerName }} · {{ ag.deviceName || '本机' }}</span>
+                    <span class="rc-owner-label">{{ ag.ownerName }} · {{ ag.deviceName || t('roomChat.localDevice') }}</span>
                   </div>
 
                   <!-- 设备主人本人可调整模型、回复次数上限或移除 -->
                   <div v-if="ag.ownerSessionId === snapshot.mySessionId" class="rc-owner-controls">
-                    <span class="rc-perm-badge">安全只读</span>
+                    <span class="rc-perm-badge">{{ t('roomChat.readOnlyPerm') }}</span>
                     <div class="rc-owner-actions">
                       <select
                         v-if="modelsForEngine(ag.engine).length > 0"
                         class="rc-card-model-select"
                         :value="ag.model || ''"
-                        aria-label="切换模型"
+                        :aria-label="t('roomChat.switchModelAria')"
                         @change="handleUpdateAgentModel(ag, ($event.target as HTMLSelectElement).value)"
                       >
-                        <option value="">默认模型</option>
+                        <option value="">{{ t('roomChat.defaultModel') }}</option>
                         <option v-for="m in modelsForEngine(ag.engine)" :key="m.value" :value="m.value">
                           {{ m.label }}
                         </option>
                       </select>
-                      <label class="rc-quota-input-wrap" title="最多回复次数（0 表示不限，防他人无限耗 Token）">
-                        <span>上限</span>
+                      <label class="rc-quota-input-wrap" :title="t('roomChat.maxRepliesTitle')">
+                        <span>{{ t('roomChat.maxLabel') }}</span>
                         <input
                           type="number"
                           min="0"
@@ -317,23 +318,23 @@
                           :value="ag.maxReplies || 0"
                           @change="handleUpdateAgentMaxReplies(ag, ($event.target as HTMLInputElement).value)"
                         />
-                        <span>次</span>
+                        <span>{{ t('roomChat.timesLabel') }}</span>
                       </label>
                       <button
                         v-if="(ag.replyCount || 0) > 0"
                         type="button"
                         class="rc-reset-btn"
-                        title="将已回复计数清零"
+                        :title="t('roomChat.resetCountTitle')"
                         @click="handleResetAgentReplyCount(ag)"
                       >
-                        重置
+                        {{ t('common.reset') }}
                       </button>
-                      <button type="button" class="rc-remove-btn" @click="handleRemoveAgent(ag)">移除</button>
+                      <button type="button" class="rc-remove-btn" @click="handleRemoveAgent(ag)">{{ t('common.remove') }}</button>
                     </div>
                   </div>
                   <div v-else class="rc-readonly-perm">
-                    <span class="rc-perm-badge">安全只读</span>
-                    <span class="rc-perm-note">可读代码与只读排查命令，禁止写入</span>
+                    <span class="rc-perm-badge">{{ t('roomChat.readOnlyPerm') }}</span>
+                    <span class="rc-perm-note">{{ t('roomChat.permNote') }}</span>
                   </div>
                 </div>
               </div>
@@ -341,26 +342,26 @@
 
             <section class="rc-sheet-section rc-bind-panel">
               <div class="rc-sec-head">
-                <span class="rc-sec-title">接入我的本地 Agent</span>
+                <span class="rc-sec-title">{{ t('roomChat.bindSection') }}</span>
               </div>
               <form class="rc-bind-form" @submit.prevent="handleBindAgent">
                 <div class="rc-form-grid">
                   <label class="rc-field">
-                    <span>选择设备</span>
+                    <span>{{ t('roomChat.selectDevice') }}</span>
                     <select v-model="bindForm.deviceId" :disabled="agentAuth.ownedDevices.length === 0" @change="loadDeviceCapabilities">
-                      <option v-if="agentAuth.ownedDevices.length === 0" value="">暂无可挂载的自有设备（受限分享设备不可接入群聊）</option>
+                      <option v-if="agentAuth.ownedDevices.length === 0" value="">{{ t('roomChat.noOwnedDeviceOpt') }}</option>
                       <option v-for="d in agentAuth.ownedDevices" :key="d.deviceId" :value="d.deviceId">
-                        {{ d.name || d.hostname || d.deviceId }} {{ d.online ? '(在线)' : '(离线)' }}
+                        {{ d.name || d.hostname || d.deviceId }} ({{ d.online ? t('common.online') : t('common.offline') }})
                       </option>
                     </select>
                   </label>
 
                   <label class="rc-field">
-                    <span>群内 @名称（唯一）</span>
+                    <span>{{ t('roomChat.mentionLabel') }}</span>
                     <input
                       v-model="bindForm.mentionName"
                       type="text"
-                      placeholder="例如：devA、qaB、pmC"
+                      :placeholder="t('roomChat.mentionPlaceholder')"
                       maxlength="32"
                     />
                   </label>
@@ -368,7 +369,7 @@
 
                 <div class="rc-form-grid">
                   <label class="rc-field">
-                    <span>底层引擎</span>
+                    <span>{{ t('roomChat.engineLabel') }}</span>
                     <select v-model="bindForm.engine" @change="bindForm.model = ''">
                       <option v-for="eng in availableEngines" :key="eng.value" :value="eng.value">
                         {{ eng.label }} ({{ eng.value }})
@@ -377,10 +378,10 @@
                   </label>
 
                   <label class="rc-field">
-                    <span>模型（可选）</span>
+                    <span>{{ t('roomChat.modelLabel') }}</span>
                     <select v-model="bindForm.model">
                       <option value="">
-                        默认模型{{ currentEngineDefaultModel ? ` (${currentEngineDefaultModel})` : '' }}
+                        {{ t('roomChat.defaultModel') }}{{ currentEngineDefaultModel ? ` (${currentEngineDefaultModel})` : '' }}
                       </option>
                       <option v-for="m in selectedEngineModels" :key="m.value" :value="m.value">
                         {{ m.label }}
@@ -390,47 +391,47 @@
 
                   <div class="rc-field">
                     <div class="rc-field-label-row">
-                      <label for="rc-bind-repo-select">限定本地仓库（可选）</label>
+                      <label for="rc-bind-repo-select">{{ t('roomChat.repoLabel') }}</label>
                       <button
                         type="button"
                         class="rc-quick-add-repo-btn"
                         :disabled="!bindForm.deviceId"
-                        title="在当前所选设备上快速添加或初始化项目"
+                        :title="t('roomChat.addProjectTitle')"
                         @click="openRoomAddProject"
                       >
-                        + 添加项目
+                        {{ t('roomChat.addProjectBtn') }}
                       </button>
                     </div>
                     <select id="rc-bind-repo-select" v-model="bindForm.repoName">
-                      <option value="">不绑定仓库（纯问答）</option>
+                      <option value="">{{ t('roomChat.noRepoOpt') }}</option>
                       <option v-for="r in availableRepos" :key="r" :value="r">{{ r }}</option>
                     </select>
                   </div>
 
                   <label class="rc-field">
-                    <span>最多回复次数（0 为不限，防刷 Token）</span>
+                    <span>{{ t('roomChat.maxRepliesLabel') }}</span>
                     <input
                       v-model.number="bindForm.maxReplies"
                       type="number"
                       min="0"
                       step="1"
-                      placeholder="0（不限次数）"
+                      :placeholder="t('roomChat.maxRepliesPlaceholder')"
                     />
                   </label>
                 </div>
 
                 <div class="rc-safe-hint">
-                  群内 Agent 统一以「安全只读」模式运行：可读代码与执行 git show/diff 等只读检查，禁止写入修改或切换分支。
+                  {{ t('roomChat.safeHint') }}
                 </div>
 
                 <button type="submit" class="rc-bind-submit" :disabled="binding || !bindForm.mentionName.trim()">
-                  {{ binding ? '接入中...' : '接入到当前群聊' }}
+                  {{ binding ? t('roomChat.bindingBtn') : t('roomChat.bindSubmitBtn') }}
                 </button>
               </form>
             </section>
 
             <div class="rc-sheet-footer">
-              <span class="rc-collab-foot">共 {{ snapshot.members.length }} 位成员 · {{ snapshot.agents.length }} 个 Agent</span>
+              <span class="rc-collab-foot">{{ t('roomChat.footerStats', { members: snapshot.members.length, agents: snapshot.agents.length }) }}</span>
               <div class="rc-sheet-footer-actions">
                 <template v-if="canDissolveRoom && confirmDissolve">
                   <button
@@ -439,7 +440,7 @@
                     :disabled="dissolving"
                     @click="handleDissolveRoom"
                   >
-                    {{ dissolving ? '解散中...' : '确认解散' }}
+                    {{ dissolving ? t('roomChat.dissolving') : t('roomChat.confirmDissolve') }}
                   </button>
                   <button
                     type="button"
@@ -447,7 +448,7 @@
                     :disabled="dissolving"
                     @click="confirmDissolve = false"
                   >
-                    取消
+                    {{ t('common.cancel') }}
                   </button>
                 </template>
                 <template v-else>
@@ -457,9 +458,9 @@
                     class="rc-dissolve-btn"
                     @click="confirmDissolve = true"
                   >
-                    解散群聊
+                    {{ t('roomChat.dissolveBtn') }}
                   </button>
-                  <button type="button" class="rc-leave-btn" @click="handleLeaveRoom">退出群聊</button>
+                  <button type="button" class="rc-leave-btn" @click="handleLeaveRoom">{{ t('roomChat.leaveBtn') }}</button>
                 </template>
               </div>
             </div>
@@ -499,9 +500,11 @@ import {
 import { renderMarkdown } from '@agent/utils/agentChat'
 import { toast } from '@agent/utils/toast'
 import AgentThemeToggle from '@agent/components/common/AgentThemeToggle.vue'
+import AgentLocaleToggle from '@agent/components/common/AgentLocaleToggle.vue'
 import AgentPairCard from '@agent/components/common/AgentPairCard.vue'
 import ImagePreviewLightbox from '@agent/components/common/ImagePreviewLightbox.vue'
 import CreateProjectModal from '@agent/components/common/CreateProjectModal.vue'
+import { t } from '@agent/i18n'
 
 interface PendingRoomImage {
   id: string
@@ -654,7 +657,7 @@ async function fetchSnapshot() {
       scrollToBottom()
     }
   } catch (e: any) {
-    loadError.value = e?.message || '加载群聊失败'
+    loadError.value = e?.message || t('roomChat.loadFail')
   }
 }
 
@@ -760,7 +763,7 @@ async function handleSend() {
   const atts = readyAttachments.value
   if ((!text && atts.length === 0) || sending.value || hasUploadingImages.value || !roomId.value) return
   if (pendingImages.value.some((i) => i.status === 'error')) {
-    toast.error('存在上传失败的图片，请点击重试或移除后再发送')
+    toast.error(t('roomChat.uploadErrBeforeSend'))
     return
   }
   sending.value = true
@@ -777,7 +780,7 @@ async function handleSend() {
     pendingImages.value = []
     scrollToBottom()
   } catch (e: any) {
-    toast.error(e?.message || '发送失败')
+    toast.error(e?.message || t('roomChat.sendFail'))
   } finally {
     sending.value = false
   }
@@ -793,7 +796,7 @@ function resolveAttachmentSrc(att: RoomAttachment): string {
 function openImagePreview(url: string, title: string) {
   if (!url) return
   previewImageUrl.value = url
-  previewImageTitle.value = title || '图片预览'
+  previewImageTitle.value = title || t('lightbox.previewTitle')
 }
 
 function closeImagePreview() {
@@ -831,7 +834,7 @@ async function copyTextToClipboard(text?: string): Promise<boolean> {
 async function copyMessageContent(content: string, id: string) {
   const copied = await copyTextToClipboard(content)
   if (!copied) {
-    toast.info('复制失败，请长按文本复制')
+    toast.info(t('chat.copyMsgFailed'))
     return
   }
   copiedMsgId.value = id
@@ -839,7 +842,7 @@ async function copyMessageContent(content: string, id: string) {
   copyMsgTimer = setTimeout(() => {
     copiedMsgId.value = ''
   }, 1500)
-  toast.success('已复制回答内容')
+  toast.success(t('roomChat.copyReplyOk'))
 }
 
 async function handleMarkdownClick(e: MouseEvent) {
@@ -855,18 +858,18 @@ async function handleMarkdownClick(e: MouseEvent) {
     if (!codeText) return
     const copied = await copyTextToClipboard(codeText)
     if (!copied) {
-      toast.info('复制失败，请长按代码文本复制')
+      toast.info(t('chat.copyCodeFailed'))
       return
     }
     if (!copyBtn.dataset.origText) {
-      copyBtn.dataset.origText = copyBtn.textContent?.trim() || 'Copy'
+      copyBtn.dataset.origText = copyBtn.textContent?.trim() || t('chat.copyBtn')
     }
     const existingTimer = Number(copyBtn.dataset.copyTimer || 0)
     if (existingTimer) clearTimeout(existingTimer)
-    copyBtn.textContent = 'Copied!'
+    copyBtn.textContent = t('chat.copiedBtn')
     copyBtn.classList.add('is-copied')
     const timer = window.setTimeout(() => {
-      copyBtn.textContent = copyBtn.dataset.origText || 'Copy'
+      copyBtn.textContent = copyBtn.dataset.origText || t('chat.copyBtn')
       copyBtn.classList.remove('is-copied')
       delete copyBtn.dataset.copyTimer
     }, 1500)
@@ -875,7 +878,7 @@ async function handleMarkdownClick(e: MouseEvent) {
   }
   if (target.tagName === 'IMG') {
     const img = target as HTMLImageElement
-    openImagePreview(img.currentSrc || img.src, img.alt || '图片')
+    openImagePreview(img.currentSrc || img.src, img.alt || t('chat.imageAlt'))
   }
 }
 
@@ -918,12 +921,12 @@ function handleComposerDrop(e: DragEvent) {
 function addImageFiles(files: File[]) {
   const imageFiles = files.filter((f) => f.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp)$/i.test(f.name))
   if (imageFiles.length === 0) {
-    toast.warning('群聊暂仅支持发送图片文件')
+    toast.warning(t('roomChat.onlyImagesWarn'))
     return
   }
   for (const file of imageFiles) {
     if (pendingImages.value.length >= 6) {
-      toast.warning('单条消息最多附带 6 张图片')
+      toast.warning(t('roomChat.maxImagesWarn'))
       break
     }
     const item: PendingRoomImage = reactive({
@@ -950,7 +953,7 @@ async function uploadPendingImage(item: PendingRoomImage) {
     item.status = 'done'
   } catch (err: any) {
     item.status = 'error'
-    item.errorMessage = err?.message || '上传失败'
+    item.errorMessage = err?.message || t('roomChat.uploadFailed')
   }
 }
 
@@ -975,10 +978,10 @@ async function copyInviteLink() {
   const code = snapshot.value.room.inviteCode
   const url = `${window.location.origin}/rooms?join=${encodeURIComponent(code)}`
   try {
-    await navigator.clipboard.writeText(`加入 Airhelm 群聊「${snapshot.value.room.name}」\n邀请码: ${code}\n链接: ${url}`)
-    toast.success('已复制邀请码与链接')
+    await navigator.clipboard.writeText(t('roomChat.inviteText', { name: snapshot.value.room.name, code, url }))
+    toast.success(t('roomChat.inviteCopied'))
   } catch {
-    toast.info(`邀请码：${code}`)
+    toast.info(t('roomChat.inviteFallback', { code }))
   }
 }
 
@@ -1010,7 +1013,7 @@ function openManageDrawer() {
 
 function openRoomAddProject() {
   if (!bindForm.value.deviceId) {
-    toast.warning('请先选择一台在线自有设备')
+    toast.warning(t('roomChat.selectOnlineDevice'))
     return
   }
   showRoomAddProjectModal.value = true
@@ -1023,7 +1026,7 @@ function handleRoomProjectCreated(payload: { project: string; path?: string; dev
     availableRepos.value = [name, ...availableRepos.value]
   }
   bindForm.value.repoName = name
-  toast.success(`项目 ${name} 已添加并选中`)
+  toast.success(t('roomChat.projectAdded', { name }))
   void loadDeviceCapabilities()
 }
 
@@ -1042,9 +1045,9 @@ async function handleBindAgent() {
     snapshot.value = snap
     bindForm.value.mentionName = ''
     bindForm.value.model = ''
-    toast.success('已接入群聊')
+    toast.success(t('roomChat.boundSuccess'))
   } catch (e: any) {
-    toast.error(e?.message || '接入失败')
+    toast.error(e?.message || t('roomChat.bindFail'))
   } finally {
     binding.value = false
   }
@@ -1055,9 +1058,9 @@ async function handleUpdateAgentModel(ag: RoomAgent, model: string) {
   try {
     const snap = await updateRoomAgent(roomId.value, { agentId: ag.id, model })
     snapshot.value = snap
-    toast.success(`@${ag.mentionName} 模型已切换为 ${model || '默认模型'}`)
+    toast.success(t('roomChat.modelSwitched', { name: ag.mentionName, model: model || t('roomChat.defaultModel') }))
   } catch (e: any) {
-    toast.error(e?.message || '切换模型失败')
+    toast.error(e?.message || t('roomChat.modelSwitchFail'))
   }
 }
 
@@ -1067,9 +1070,9 @@ async function handleUpdateAgentMaxReplies(ag: RoomAgent, raw: string) {
   try {
     const snap = await updateRoomAgent(roomId.value, { agentId: ag.id, maxReplies: parsed })
     snapshot.value = snap
-    toast.success(parsed > 0 ? `@${ag.mentionName} 回复上限已设为 ${parsed} 次` : `@${ag.mentionName} 已取消回复次数限制`)
+    toast.success(parsed > 0 ? t('roomChat.maxRepliesSet', { name: ag.mentionName, max: parsed }) : t('roomChat.maxRepliesUnlimited', { name: ag.mentionName }))
   } catch (e: any) {
-    toast.error(e?.message || '更新回复上限失败')
+    toast.error(e?.message || t('roomChat.maxRepliesFail'))
   }
 }
 
@@ -1078,9 +1081,9 @@ async function handleResetAgentReplyCount(ag: RoomAgent) {
   try {
     const snap = await updateRoomAgent(roomId.value, { agentId: ag.id, resetReplyCount: true })
     snapshot.value = snap
-    toast.success(`@${ag.mentionName} 已回复计数已清零`)
+    toast.success(t('roomChat.countReset', { name: ag.mentionName }))
   } catch (e: any) {
-    toast.error(e?.message || '重置计数失败')
+    toast.error(e?.message || t('roomChat.resetFail'))
   }
 }
 
@@ -1089,9 +1092,9 @@ async function handleRemoveAgent(ag: RoomAgent) {
   try {
     const snap = await removeRoomAgent(roomId.value, ag.id)
     snapshot.value = snap
-    toast.success(`已移除 @${ag.mentionName}`)
+    toast.success(t('roomChat.removedAgent', { name: ag.mentionName }))
   } catch (e: any) {
-    toast.error(e?.message || '移除失败')
+    toast.error(e?.message || t('roomChat.removeFail'))
   }
 }
 
@@ -1100,10 +1103,10 @@ async function handleLeaveRoom() {
   try {
     await leaveRoom(roomId.value)
     closeSSE()
-    toast.success('已退出群聊')
+    toast.success(t('roomChat.leftRoom'))
     router.push('/rooms')
   } catch (e: any) {
-    toast.error(e?.message || '退出失败')
+    toast.error(e?.message || t('roomChat.leaveFail'))
   }
 }
 
@@ -1115,10 +1118,10 @@ async function handleDissolveRoom() {
     closeSSE()
     confirmDissolve.value = false
     showManageDrawer.value = false
-    toast.success('群聊已解散')
+    toast.success(t('roomChat.dissolvedRoom'))
     router.push('/rooms')
   } catch (e: any) {
-    toast.error(e?.message || '解散失败')
+    toast.error(e?.message || t('roomChat.dissolveFail'))
   } finally {
     dissolving.value = false
   }

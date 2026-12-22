@@ -340,6 +340,21 @@ func isWorktreeDir(dirPath string) bool {
 	return err == nil && !fi.IsDir()
 }
 
+const staleTranscriptRunningWindow = 3 * time.Minute
+
+func isTranscriptSnapshotFresh(cached *transcriptSnapshotEntry, fi os.FileInfo) bool {
+	if cached == nil || fi == nil {
+		return false
+	}
+	if !cached.modTime.Equal(fi.ModTime()) || cached.size != fi.Size() {
+		return false
+	}
+	if cached.status == model.StatusRunning && time.Since(fi.ModTime()) >= staleTranscriptRunningWindow {
+		return false
+	}
+	return true
+}
+
 type transcriptSnapshotEntry struct {
 	modTime      time.Time
 	size         int64
@@ -1709,12 +1724,12 @@ func InspectNativeSession(engine, nativeSessionID string) ([]model.ChatMessage, 
 		}
 		targetFileInfo = fi
 		transcriptSnapshotMu.RLock()
-		if cached, ok := transcriptSnapshots[targetFilePath]; ok && cached.modTime.Equal(fi.ModTime()) && cached.size == fi.Size() {
+		if cached, ok := transcriptSnapshots[targetFilePath]; ok && isTranscriptSnapshotFresh(cached, fi) {
 			transcriptSnapshotMu.RUnlock()
 			return cached.chatHistory, cached.status, cached.currentStage, nil
 		}
 		transcriptSnapshotMu.RUnlock()
-		isRecent := time.Since(fi.ModTime()) < 15*time.Minute
+		isRecent := time.Since(fi.ModTime()) < staleTranscriptRunningWindow
 
 		f, openErr := os.Open(targetFilePath)
 		if openErr != nil {
@@ -1859,7 +1874,7 @@ func InspectNativeSession(engine, nativeSessionID string) ([]model.ChatMessage, 
 		}
 		targetFileInfo = fi
 		transcriptSnapshotMu.RLock()
-		if cached, ok := transcriptSnapshots[targetFilePath]; ok && cached.modTime.Equal(fi.ModTime()) && cached.size == fi.Size() {
+		if cached, ok := transcriptSnapshots[targetFilePath]; ok && isTranscriptSnapshotFresh(cached, fi) {
 			transcriptSnapshotMu.RUnlock()
 			return cached.chatHistory, cached.status, cached.currentStage, nil
 		}
@@ -1881,7 +1896,7 @@ func InspectNativeSession(engine, nativeSessionID string) ([]model.ChatMessage, 
 		}
 		targetFileInfo = fi
 		transcriptSnapshotMu.RLock()
-		if cached, ok := transcriptSnapshots[targetFilePath]; ok && cached.modTime.Equal(fi.ModTime()) && cached.size == fi.Size() {
+		if cached, ok := transcriptSnapshots[targetFilePath]; ok && isTranscriptSnapshotFresh(cached, fi) {
 			transcriptSnapshotMu.RUnlock()
 			return cached.chatHistory, cached.status, cached.currentStage, nil
 		}
@@ -1968,12 +1983,12 @@ func inspectCodexSession(path string) ([]model.ChatMessage, model.TaskStatus, st
 		return nil, model.StatusFinished, ""
 	}
 	transcriptSnapshotMu.RLock()
-	if cached, ok := transcriptSnapshots[path]; ok && cached.modTime.Equal(fi.ModTime()) && cached.size == fi.Size() {
+	if cached, ok := transcriptSnapshots[path]; ok && isTranscriptSnapshotFresh(cached, fi) {
 		transcriptSnapshotMu.RUnlock()
 		return cached.chatHistory, cached.status, cached.currentStage
 	}
 	transcriptSnapshotMu.RUnlock()
-	isRecent := time.Since(fi.ModTime()) < 15*time.Minute
+	isRecent := time.Since(fi.ModTime()) < staleTranscriptRunningWindow
 
 	f, err := os.Open(path)
 	if err != nil {
@@ -2204,6 +2219,9 @@ func inspectCodexSession(path string) ([]model.ChatMessage, model.TaskStatus, st
 	}
 
 	transcriptSnapshotMu.Lock()
+	if len(transcriptSnapshots) > 200 {
+		clear(transcriptSnapshots)
+	}
 	transcriptSnapshots[path] = &transcriptSnapshotEntry{
 		modTime:      fi.ModTime(),
 		size:         fi.Size(),

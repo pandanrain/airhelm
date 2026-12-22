@@ -1,5 +1,6 @@
 import { ref, computed, watch, type Ref } from 'vue'
 import { getAgentEngines, type EngineInfo, type EngineModelOption } from '@agent/api/agent'
+import { t } from '@agent/i18n'
 
 const EFFORT_SUFFIX_RE = /-(low|medium|high|xhigh|max)$/i
 
@@ -14,22 +15,22 @@ const EFFORT_SHORT_LABELS: Record<string, string> = {
   ultra: 'Ultra'
 }
 
-const EFFORT_CN_SHORT_LABELS: Record<string, string> = {
-  low: '低 (Low)',
-  medium: '中 (Medium)',
-  high: '高 (High)',
-  xhigh: '极高 (XHigh)',
-  max: '最大 (Max)',
-  ultra: '极限 (Ultra)'
+const EFFORT_SHORT_KEYS: Record<string, string> = {
+  low: 'engine.effortLow',
+  medium: 'engine.effortMedium',
+  high: 'engine.effortHigh',
+  xhigh: 'engine.effortXhigh',
+  max: 'engine.effortMax',
+  ultra: 'engine.effortUltra'
 }
 
-const EFFORT_DISPLAY_NAMES: Record<string, string> = {
-  low: 'Low (低档)',
-  medium: 'Medium (中档)',
-  high: 'High (高档)',
-  xhigh: 'XHigh (极高)',
-  max: 'Max (最大)',
-  ultra: 'Ultra (极限)'
+const EFFORT_DISPLAY_KEYS: Record<string, string> = {
+  low: 'engine.effortDisplayLow',
+  medium: 'engine.effortDisplayMedium',
+  high: 'engine.effortDisplayHigh',
+  xhigh: 'engine.effortDisplayXhigh',
+  max: 'engine.effortDisplayMax',
+  ultra: 'engine.effortDisplayUltra'
 }
 
 export function createDefaultEngineOptions(): EngineInfo[] {
@@ -37,80 +38,80 @@ export function createDefaultEngineOptions(): EngineInfo[] {
     {
       label: 'Antigravity',
       value: 'antigravity',
-      desc: 'Google DeepMind 智能推理编程引擎',
+      desc: t('engine.descAntigravity'),
       model: 'gemini-4-hydrogen',
       account: '',
-      balance: '待检测',
+      balance: t('engine.pendingCheck'),
       balanceType: 'warning',
       quotaDetails: '',
       models: [
-        { label: 'Gemini 4 Hydrogen', value: 'gemini-4-hydrogen', desc: 'Google 旗舰推理代码模型，支持 Low/Medium/High/XHigh', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high', effortMode: 'suffix' },
-        { label: 'Gemini 3.8 Flash', value: 'gemini-3.8-flash', desc: '快速推理模型；推理档位单独选择', efforts: ['low', 'medium', 'high'], defaultEffort: 'high', effortMode: 'suffix' },
-        { label: 'Claude Sonnet 4.6 (Thinking)', value: 'claude-sonnet-4-6', desc: 'Anthropic 深度代码思维链', effortMode: 'none' },
-        { label: 'Claude Opus 4.6 (Thinking)', value: 'claude-opus-4-6-thinking', desc: '超复杂大工程架构设计', effortMode: 'none' },
-        { label: 'GPT-OSS 120B', value: 'gpt-oss-120b-medium', desc: '开源大模型推理引擎', effortMode: 'none' }
+        { label: 'Gemini 4 Hydrogen', value: 'gemini-4-hydrogen', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high', effortMode: 'suffix' },
+        { label: 'Gemini 3.8 Flash', value: 'gemini-3.8-flash', efforts: ['low', 'medium', 'high'], defaultEffort: 'high', effortMode: 'suffix' },
+        { label: 'Claude Sonnet 4.6 (Thinking)', value: 'claude-sonnet-4-6', effortMode: 'none' },
+        { label: 'Claude Opus 4.6 (Thinking)', value: 'claude-opus-4-6-thinking', effortMode: 'none' },
+        { label: 'GPT-OSS 120B', value: 'gpt-oss-120b-medium', effortMode: 'none' }
       ]
     },
     {
       label: 'Codex',
       value: 'codex',
-      desc: '自主推理代码模型，支持本地工作区自主排查与编写',
+      desc: t('engine.descCodex'),
       model: 'gpt-6.2-astra',
       account: '',
-      balance: '待检测',
+      balance: t('engine.pendingCheck'),
       balanceType: 'warning',
       quotaDetails: '',
       models: [
-        { label: 'GPT-6.2 Astra', value: 'gpt-6.2-astra', desc: 'OpenAI 旗舰推理代码模型，自主探索与复杂系统排查', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high', effortMode: 'flag' },
-        { label: 'GPT-6.2 Sol', value: 'gpt-6.2-sol', desc: '高深度代码架构与逻辑推理模型', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high', effortMode: 'flag' },
-        { label: 'GPT-6.1 Terra', value: 'gpt-6.1-terra', desc: '敏捷高效代码与单点修复模型', efforts: ['low', 'medium', 'high'], defaultEffort: 'high', effortMode: 'flag' }
+        { label: 'GPT-6.2 Astra', value: 'gpt-6.2-astra', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high', effortMode: 'flag' },
+        { label: 'GPT-6.2 Sol', value: 'gpt-6.2-sol', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high', effortMode: 'flag' },
+        { label: 'GPT-6.1 Terra', value: 'gpt-6.1-terra', efforts: ['low', 'medium', 'high'], defaultEffort: 'high', effortMode: 'flag' }
       ]
     },
     {
       label: 'DeepSeek',
       value: 'deepseek',
-      desc: '深度推理代码模型，高逻辑性与回归验证能力',
+      desc: t('engine.descDeepseek'),
       model: 'deepseek-v4.1-flash',
       account: '',
-      balance: '待检测',
+      balance: t('engine.pendingCheck'),
       balanceType: 'warning',
       quotaDetails: '',
       models: [
-        { label: 'DeepSeek 4.1 Flash', value: 'deepseek-v4.1-flash', desc: '极速高精度推理与代码回归验证', effortMode: 'none' },
-        { label: 'DeepSeek 4.0 Pro', value: 'deepseek-v4-pro', desc: '严密综合大模型', effortMode: 'none' },
-        { label: 'DeepSeek R1 (Reasoner)', value: 'deepseek-reasoner', desc: '原生深度思维链逻辑推理', effortMode: 'none' },
-        { label: 'DeepSeek V3 (Chat)', value: 'deepseek-chat', desc: '通用高性价比编程对话', effortMode: 'none' }
+        { label: 'DeepSeek 4.1 Flash', value: 'deepseek-v4.1-flash', effortMode: 'none' },
+        { label: 'DeepSeek 4.0 Pro', value: 'deepseek-v4-pro', effortMode: 'none' },
+        { label: 'DeepSeek R1 (Reasoner)', value: 'deepseek-reasoner', effortMode: 'none' },
+        { label: 'DeepSeek V3 (Chat)', value: 'deepseek-chat', effortMode: 'none' }
       ]
     },
     {
       label: 'Claude Code',
       value: 'claude',
-      desc: 'Anthropic Claude Code 终端与编程引擎',
+      desc: t('engine.descClaude'),
       model: 'claude-sonnet-4-6',
       account: '',
-      balance: '待检测',
+      balance: t('engine.pendingCheck'),
       balanceType: 'warning',
       quotaDetails: '',
       models: [
-        { label: 'Claude Sonnet 4.6', value: 'claude-sonnet-4-6', desc: '均衡高速工程开发模型（默认）', effortMode: 'none' },
-        { label: 'Claude Opus 4.6', value: 'claude-opus-4-6', desc: '旗舰深度架构与复杂推理模型', effortMode: 'none' },
-        { label: 'Claude Haiku 4.5', value: 'claude-haiku-4-5', desc: '轻量极速代码辅助与问答模型', effortMode: 'none' }
+        { label: 'Claude Sonnet 4.6', value: 'claude-sonnet-4-6', effortMode: 'none' },
+        { label: 'Claude Opus 4.6', value: 'claude-opus-4-6', effortMode: 'none' },
+        { label: 'Claude Haiku 4.5', value: 'claude-haiku-4-5', effortMode: 'none' }
       ]
     },
     {
       label: 'CodeBuddy',
       value: 'codebuddy',
-      desc: '通用代码辅助引擎',
+      desc: t('engine.descCodebuddy'),
       model: 'hy4std',
       account: '',
-      balance: '待检测',
+      balance: t('engine.pendingCheck'),
       balanceType: 'warning',
       quotaDetails: '',
       models: [
-        { label: '混元 4 Standard', value: 'hy4std', desc: '腾讯混元主流代码辅助模型', effortMode: 'none' },
-        { label: '混元 4 Flash', value: 'hy4flash', desc: '腾讯混元 4.0 极速轻量代码模型，超低延迟与即时响应', effortMode: 'none' },
-        { label: '混元 4 Pro', value: 'hy4pro', desc: '混元高阶深度推理模型', effortMode: 'none' },
-        { label: '混元 T1 (Thinking)', value: 'hy-t1', desc: '腾讯混元思维链深度逻辑推理模型', effortMode: 'none' }
+        { label: 'Hunyuan 4 Standard', value: 'hy4std', effortMode: 'none' },
+        { label: 'Hunyuan 4 Flash', value: 'hy4flash', effortMode: 'none' },
+        { label: 'Hunyuan 4 Pro', value: 'hy4pro', effortMode: 'none' },
+        { label: 'Hunyuan T1 (Thinking)', value: 'hy-t1', effortMode: 'none' }
       ]
     }
   ]
@@ -167,12 +168,14 @@ export function formatEffortShortLabel(effort?: string): string {
 
 export function formatEffortScaleLabel(effort: string): string {
   const key = effort.trim().toLowerCase()
-  return EFFORT_CN_SHORT_LABELS[key] || formatEffortShortLabel(key)
+  const i18nKey = EFFORT_SHORT_KEYS[key]
+  return i18nKey ? t(i18nKey) : formatEffortShortLabel(key)
 }
 
 export function formatEffortDisplayName(effort: string): string {
   const key = effort.trim().toLowerCase()
-  return EFFORT_DISPLAY_NAMES[key] || formatEffortShortLabel(key)
+  const i18nKey = EFFORT_DISPLAY_KEYS[key]
+  return i18nKey ? t(i18nKey) : formatEffortShortLabel(key)
 }
 
 export function findEngineInfo(options: EngineInfo[] | undefined, engine?: string): EngineInfo | undefined {
@@ -328,7 +331,7 @@ export function stripRedundantEffortSuffixFromLabel(label: string): string {
 
 export function humanizeModelSlug(engine: string, modelVal?: string): string {
   const raw = (modelVal || '').trim()
-  if (!raw || raw === 'default') return '默认模型'
+  if (!raw || raw === 'default') return t('engine.defaultModel')
   const eng = normalizeEngineKey(engine)
   const base = normalizeModelValue(eng, raw)
   const lower = base.toLowerCase()
@@ -447,13 +450,13 @@ export function useEngineStatus(options: Ref<EngineInfo[]>, deviceId?: () => str
         if (result.engines?.length) options.value = result.engines
         if (result.online === false) {
           engineStatusMessage.value = options.value.some(eng => eng.checkedAt)
-            ? '设备 Agent 离线，显示上次检测结果'
-            : '设备 Agent 离线，连接后可查询额度'
+            ? t('engine.offlineLastResult')
+            : t('engine.offlineConnectCheck')
           break
         }
         if (!refresh || !result.refreshing) break
         if (Date.now() >= deadline) {
-          engineStatusMessage.value = '检测超时，可重新刷新'
+          engineStatusMessage.value = t('engine.checkTimeout')
           break
         }
         await new Promise(resolve => setTimeout(resolve, 1200))
@@ -464,7 +467,7 @@ export function useEngineStatus(options: Ref<EngineInfo[]>, deviceId?: () => str
       if (version === requestVersion) {
         engineStatusMessage.value = error instanceof Error && 'httpStatus' in error && error.httpStatus === 409
           ? error.message
-          : '读取引擎状态失败，可重新刷新'
+          : t('engine.loadFailed')
       }
     } finally {
       if (version === requestVersion) refreshingEngine.value = null

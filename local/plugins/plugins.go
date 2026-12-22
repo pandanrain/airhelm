@@ -127,41 +127,128 @@ func NewManagerForDir(rootDir, workspaceRoot string) *Manager {
 	return &Manager{rootDir: rootDir, workspaceRoot: workspaceRoot}
 }
 
+// ManifestIssue describes a validation or runtime readiness problem discovered
+// in a local source plugin directory under <AIRHELM_DIR>/plugins/.
+type ManifestIssue struct {
+	DirName  string `json:"dirName"`
+	PluginID string `json:"pluginId,omitempty"`
+	Code     string `json:"code"`
+	Message  string `json:"message"`
+	Hint     string `json:"hint,omitempty"`
+}
+
 // DiscoverManifests loads all valid plugin manifests from <AIRHELM_DIR>/plugins/*/plugin.yaml.
 func (m *Manager) DiscoverManifests() []Manifest {
+	manifests, _ := m.DiscoverWithDiagnostics()
+	return manifests
+}
+
+// DiscoverWithDiagnostics loads all valid plugin manifests and returns structured
+// diagnostics for any broken, misconfigured, or unreadable plugin directories.
+func (m *Manager) DiscoverWithDiagnostics() ([]Manifest, []ManifestIssue) {
 	root := paths.PluginsDirForDir(m.rootDir)
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 
 	var manifests []Manifest
+	var issues []ManifestIssue
 	seen := make(map[string]bool)
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
-		pluginDir := filepath.Join(root, entry.Name())
+		dirName := entry.Name()
+		pluginDir := filepath.Join(root, dirName)
 		manifestPath := filepath.Join(pluginDir, "plugin.yaml")
 		raw, err := os.ReadFile(manifestPath)
 		if err != nil {
+			issues = append(issues, ManifestIssue{
+				DirName: dirName,
+				Code:    "missing_manifest",
+				Message: fmt.Sprintf("missing plugin.yaml in %s", dirName),
+				Hint:    "Add a valid plugin.yaml or run `airhelm plugin init <id>`",
+			})
 			continue
 		}
 		var mf Manifest
 		if err := yaml.Unmarshal(raw, &mf); err != nil {
+			issues = append(issues, ManifestIssue{
+				DirName: dirName,
+				Code:    "invalid_yaml",
+				Message: fmt.Sprintf("plugin.yaml parse error: %v", err),
+				Hint:    "Fix YAML syntax in " + manifestPath,
+			})
 			continue
 		}
 		mf.ID = strings.ToLower(strings.TrimSpace(mf.ID))
 		if mf.ID == "" {
-			mf.ID = strings.ToLower(strings.TrimSpace(entry.Name()))
+			mf.ID = strings.ToLower(strings.TrimSpace(dirName))
 		}
-		if !validPluginIDRe.MatchString(mf.ID) || seen[mf.ID] || len(mf.Command) == 0 {
+		if !validPluginIDRe.MatchString(mf.ID) {
+			issues = append(issues, ManifestIssue{
+				DirName:  dirName,
+				PluginID: mf.ID,
+				Code:     "invalid_id",
+				Message:  fmt.Sprintf("invalid plugin id %q (use lowercase letters, digits, '-' or '_')", mf.ID),
+				Hint:     "Update `id` in " + manifestPath,
+			})
+			continue
+		}
+		if seen[mf.ID] {
+			issues = append(issues, ManifestIssue{
+				DirName:  dirName,
+				PluginID: mf.ID,
+				Code:     "duplicate_id",
+				Message:  fmt.Sprintf("duplicate plugin id %q", mf.ID),
+				Hint:     "Assign a unique `id` in " + manifestPath,
+			})
+			continue
+		}
+		if len(mf.Command) == 0 || strings.TrimSpace(mf.Command[0]) == "" {
+			issues = append(issues, ManifestIssue{
+				DirName:  dirName,
+				PluginID: mf.ID,
+				Code:     "empty_command",
+				Message:  fmt.Sprintf("plugin %q has empty command", mf.ID),
+				Hint:     "Set `command: [node, ./run.mjs]` in " + manifestPath,
+			})
 			continue
 		}
 		if strings.TrimSpace(mf.Name) == "" {
 			mf.Name = mf.ID
 		}
 		mf.Dir = pluginDir
+		if exe, resolvedArgs, cmdErr := m.resolveCommand(mf); cmdErr != nil {
+			issues = append(issues, ManifestIssue{
+				DirName:  dirName,
+				PluginID: mf.ID,
+				Code:     "invalid_command",
+				Message:  cmdErr.Error(),
+				Hint:     "Ensure command paths stay inside the plugin directory",
+			})
+			continue
+		} else if missingMsg := validateResolvedCommand(exe, resolvedArgs, mf.Command[1:]); missingMsg != "" {
+			issues = append(issues, ManifestIssue{
+				DirName:  dirName,
+				PluginID: mf.ID,
+				Code:     "missing_executable",
+				Message:  missingMsg,
+				Hint:     "Verify the runtime binary is in PATH and relative scripts exist",
+			})
+		}
+		if strings.TrimSpace(mf.UI) != "" {
+			if _, uiErr := mf.resolveUIFile(); uiErr != nil {
+				issues = append(issues, ManifestIssue{
+					DirName:  dirName,
+					PluginID: mf.ID,
+					Code:     "invalid_ui",
+					Message:  uiErr.Error(),
+					Hint:     "Fix `ui` path in " + manifestPath + " (must be a regular file <= 512 KiB inside plugin dir)",
+				})
+			}
+		}
 		seen[mf.ID] = true
 		manifests = append(manifests, mf)
 	}
@@ -169,7 +256,13 @@ func (m *Manager) DiscoverManifests() []Manifest {
 	sort.Slice(manifests, func(i, j int) bool {
 		return manifests[i].ID < manifests[j].ID
 	})
-	return manifests
+	sort.Slice(issues, func(i, j int) bool {
+		if issues[i].DirName != issues[j].DirName {
+			return issues[i].DirName < issues[j].DirName
+		}
+		return issues[i].Code < issues[j].Code
+	})
+	return manifests, issues
 }
 
 // DiscoverDescriptors returns descriptors suitable for reporting to the relay and Web UI.
@@ -195,21 +288,67 @@ func (m *Manager) findManifest(pluginID string) (Manifest, error) {
 	return Manifest{}, fmt.Errorf("source plugin %q not installed in %s", id, paths.PluginsDirForDir(m.rootDir))
 }
 
+func resolvePluginPathArg(baseAbs, raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "./") && !strings.HasPrefix(trimmed, "../") {
+		return trimmed, nil
+	}
+	resolved := filepath.Clean(filepath.Join(baseAbs, trimmed))
+	targetAbs, err := filepath.EvalSymlinks(resolved)
+	if err != nil {
+		targetAbs = resolved
+	}
+	rel, err := filepath.Rel(baseAbs, targetAbs)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return "", fmt.Errorf("path %q escapes plugin directory", raw)
+	}
+	return targetAbs, nil
+}
+
+func validateResolvedCommand(exe string, resolvedArgs, rawArgs []string) string {
+	if filepath.IsAbs(exe) || strings.Contains(exe, string(filepath.Separator)) {
+		if _, err := os.Stat(exe); err != nil {
+			return fmt.Sprintf("command executable %q not found", exe)
+		}
+	} else {
+		if _, err := exec.LookPath(exe); err != nil {
+			return fmt.Sprintf("executable %q not found in PATH", exe)
+		}
+	}
+	for i, raw := range rawArgs {
+		trimmed := strings.TrimSpace(raw)
+		if (strings.HasPrefix(trimmed, "./") || strings.HasPrefix(trimmed, "../")) && i < len(resolvedArgs) {
+			if _, err := os.Stat(resolvedArgs[i]); err != nil {
+				return fmt.Sprintf("script %q not found", trimmed)
+			}
+		}
+	}
+	return ""
+}
+
 func (m *Manager) resolveCommand(mf Manifest, extraArgs ...string) (string, []string, error) {
 	if len(mf.Command) == 0 || strings.TrimSpace(mf.Command[0]) == "" {
 		return "", nil, fmt.Errorf("plugin %q has empty command", mf.ID)
 	}
-	exe := strings.TrimSpace(mf.Command[0])
-	if strings.HasPrefix(exe, "./") || strings.HasPrefix(exe, "../") {
-		resolved := filepath.Clean(filepath.Join(mf.Dir, exe))
-		rel, err := filepath.Rel(mf.Dir, resolved)
-		if err != nil || strings.HasPrefix(rel, "..") {
-			return "", nil, fmt.Errorf("plugin %q executable escapes plugin directory", mf.ID)
+	baseAbs, err := filepath.EvalSymlinks(mf.Dir)
+	if err != nil {
+		baseAbs, err = filepath.Abs(mf.Dir)
+		if err != nil {
+			return "", nil, err
 		}
-		exe = resolved
+	}
+	exe, err := resolvePluginPathArg(baseAbs, mf.Command[0])
+	if err != nil {
+		return "", nil, fmt.Errorf("plugin %q: %w", mf.ID, err)
 	}
 	args := make([]string, 0, len(mf.Command)-1+len(extraArgs))
-	args = append(args, mf.Command[1:]...)
+	for _, rawArg := range mf.Command[1:] {
+		resolvedArg, err := resolvePluginPathArg(baseAbs, rawArg)
+		if err != nil {
+			return "", nil, fmt.Errorf("plugin %q: %w", mf.ID, err)
+		}
+		args = append(args, resolvedArg)
+	}
 	args = append(args, extraArgs...)
 	return exe, args, nil
 }

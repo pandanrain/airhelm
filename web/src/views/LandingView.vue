@@ -5,10 +5,10 @@
       <div v-if="pendingRoomJoin" class="pending-room-banner">
         <div class="pending-room-info">
           <span class="pending-room-icon">🎉</span>
-          <span>你正在加入协作群聊（邀请码：<strong class="font-mono">{{ pendingRoomJoin }}</strong>），完成本机安装并配对后会自动跳转加入。</span>
+          <span>{{ t('landing.pendingJoinPrefix') }}<strong class="font-mono">{{ pendingRoomJoin }}</strong>{{ t('landing.pendingJoinSuffix') }}</span>
         </div>
         <button type="button" class="btn-return-room" @click="returnToRoomJoin">
-          返回群聊页 →
+          {{ t('landing.returnRoomBtn') }}
         </button>
       </div>
 
@@ -18,31 +18,33 @@
           <span class="pulse-dot"></span>
           <span class="badge-text font-mono">AIRHELM · REMOTE AGENT CONTROL</span>
           <span class="badge-split">|</span>
-          <span class="badge-accent">本地常驻守护 · Git Worktree 隔离 · 跨引擎协同调度</span>
+          <span class="badge-accent">{{ t('landing.badgeAccent') }}</span>
         </div>
 
         <div class="hero-title-line">
           <h1 class="hero-title">
             <span class="hero-title-icon">🤖</span>
-            <span>Airhelm · 本地编码智能体控制台</span>
+            <span>{{ t('landing.heroTitle') }}</span>
           </h1>
 
-          <div class="hero-actions">
+          <div class="hero-actions" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <AgentLocaleToggle />
+            <AgentThemeToggle />
             <button
               type="button"
               class="btn-hero-console"
-              title="立即打开 Airhelm 控制台"
+              :title="t('landing.enterConsoleTitle')"
               @click="openConsole"
             >
               <span class="btn-icon">🚀</span>
-              <span>进入控制台</span>
+              <span>{{ t('landing.enterConsole') }}</span>
               <span class="btn-arrow font-mono">→</span>
             </button>
           </div>
         </div>
 
         <p class="hero-subtitle">
-          随时随地通过 Web 与手机 PWA 遥控本机 Claude Code、Codex、Antigravity、DeepSeek 与 CodeBuddy；原生会话双向同步，独立 Git Worktree 隔离执行，多 Agent 互相协同审查。
+          {{ t('landing.heroSubtitle') }}
         </p>
 
         <!-- 凭据状态与环境统计 -->
@@ -50,48 +52,48 @@
           <!-- 节点状态 -->
           <div class="meta-pill" :class="{ 'is-verified': agentStatus.active }">
             <span class="meta-icon">{{ agentStatus.active ? '🟢' : '🔴' }}</span>
-            <span class="meta-label">守护节点状态</span>
+            <span class="meta-label">{{ t('landing.daemonStatusLabel') }}</span>
             <span class="meta-val font-mono">
-              {{ agentStatus.active ? `在线 (${agentStatus.clientCount} 个客户端在线)` : '未检测到在线节点' }}
+              {{ agentStatus.active ? t('landing.daemonOnline', { count: agentStatus.clientCount }) : t('landing.daemonOffline') }}
             </span>
           </div>
 
           <!-- 驱动引擎 -->
           <div class="meta-pill">
             <span class="meta-icon">🤖</span>
-            <span class="meta-label">驱动引擎</span>
+            <span class="meta-label">{{ t('landing.enginesLabel') }}</span>
             <span class="meta-val font-mono">Claude Code · Codex · Antigravity · DeepSeek · CodeBuddy</span>
           </div>
 
           <!-- 代码隔离 -->
           <div class="meta-pill">
             <span class="meta-icon">🛡️</span>
-            <span class="meta-label">沙箱机制</span>
-            <span class="meta-val font-mono">Git Worktree 独立分支 (零污染)</span>
+            <span class="meta-label">{{ t('landing.sandboxLabel') }}</span>
+            <span class="meta-val font-mono">{{ t('landing.sandboxVal') }}</span>
           </div>
 
           <!-- 手机端设备配对状态 -->
           <div class="meta-pill" :class="{ 'is-verified': agentAuth.authenticated }">
             <span class="meta-icon">{{ agentAuth.authenticated ? '📱' : '🔗' }}</span>
-            <span class="meta-label">设备配对</span>
+            <span class="meta-label">{{ t('landing.pairStatusLabel') }}</span>
             <span v-if="agentAuth.authenticated" class="meta-val font-mono">
-              已绑定 {{ agentAuth.devices.length }} 台设备 ({{ agentAuth.onlineDevices.length }} 在线)
+              {{ t('landing.pairBound', { total: agentAuth.devices.length, online: agentAuth.onlineDevices.length }) }}
             </span>
-            <span v-else class="meta-val">独立扫码配对</span>
+            <span v-else class="meta-val">{{ t('landing.pairScanPrompt') }}</span>
             <button
               type="button"
               class="btn-meta-auth"
               @click="openConsole"
             >
-              {{ agentAuth.authenticated ? '进入控制台' : '去扫码绑定' }}
+              {{ agentAuth.authenticated ? t('landing.enterConsole') : t('landing.pairScanBtn') }}
             </button>
           </div>
 
           <!-- 准入模式（invite 时提示） -->
           <div v-if="isInviteMode" class="meta-pill is-invite">
             <span class="meta-icon">🔐</span>
-            <span class="meta-label">准入模式</span>
-            <span class="meta-val font-mono">邀请制 (首次接入需 Enroll Token)</span>
+            <span class="meta-label">{{ t('landing.enrollModeLabel') }}</span>
+            <span class="meta-val font-mono">{{ t('landing.enrollModeVal') }}</span>
           </div>
         </div>
       </header>
@@ -105,23 +107,23 @@
               <span class="dot dot-yellow"></span>
               <span class="dot dot-green"></span>
             </div>
-            <div class="terminal-title font-mono">bash — 终端一键快速拉起常驻守护 (macOS / Linux 全平台)</div>
+            <div class="terminal-title font-mono">{{ t('landing.termTitle') }}</div>
             <div class="terminal-actions">
-              <span v-if="isInviteMode" class="term-invite-badge">🔐 邀请制准入</span>
+              <span v-if="isInviteMode" class="term-invite-badge">{{ t('rooms.inviteGateTag') }}</span>
             </div>
           </div>
 
           <div class="terminal-body font-mono">
             <div v-if="isInviteMode" class="invite-token-bar">
               <div class="invite-token-notice">
-                当前服务端已开启 <strong>邀请制准入（invite）</strong>，新设备首次接入需要管理员签发的一次性 Enroll Token：
+                {{ t('landing.inviteNoticePrefix') }}<strong>{{ t('landing.inviteNoticeStrong') }}</strong>{{ t('landing.inviteNoticeSuffix') }}
               </div>
               <div class="invite-token-input-row">
                 <input
                   v-model="enrollToken"
                   type="text"
                   class="invite-token-input font-mono"
-                  placeholder="粘贴 Enroll Token（留空则启动时在终端交互提示输入）"
+                  :placeholder="t('landing.enrollPlaceholder')"
                   autocomplete="off"
                   spellcheck="false"
                 />
@@ -131,7 +133,7 @@
                   class="btn-clear-token"
                   @click="enrollToken = ''"
                 >
-                  清空
+                  {{ t('landing.clearToken') }}
                 </button>
               </div>
             </div>
@@ -142,15 +144,15 @@
                 type="button"
                 class="btn-copy-term"
                 :class="{ copied: hasCopiedInstall }"
-                title="复制一键安装命令"
+                :title="t('landing.copyCmdTitle')"
                 @click="copyInstallCommand"
               >
                 <span class="copy-icon">{{ hasCopiedInstall ? '✓' : '📋' }}</span>
-                <span>{{ hasCopiedInstall ? '已复制' : '复制命令' }}</span>
+                <span>{{ hasCopiedInstall ? t('landing.copiedCmd') : t('landing.copyCmd') }}</span>
               </button>
             </div>
             <div class="terminal-quick-hint">
-              从当前服务下载 <code>airhelm</code> 并自动拉起常驻守护；{{ isInviteMode ? '若未提前填入 Enroll Token，脚本与 CLI 会在终端交互提示输入。' : '运行后终端会显示配对二维码与 8 位短码。' }}
+              {{ t('landing.termHintPrefix') }}<code>airhelm</code>{{ isInviteMode ? t('landing.termHintInvite') : t('landing.termHintOpen') }}
             </div>
           </div>
         </div>
@@ -159,24 +161,24 @@
           <div class="install-feat-item">
             <span class="feat-icon">📥</span>
             <div class="feat-content">
-              <div class="feat-name">免手动配置中继</div>
-              <div class="feat-desc">通过受控网关自动接入云端通信通道，免去反向代理与复杂端口映射</div>
+              <div class="feat-name">{{ t('landing.featRelayTitle') }}</div>
+              <div class="feat-desc">{{ t('landing.featRelayDesc') }}</div>
             </div>
           </div>
 
           <div class="install-feat-item">
             <span class="feat-icon">⚡</span>
             <div class="feat-content">
-              <div class="feat-name">毫秒级常驻守护</div>
-              <div class="feat-desc">单原生二进制轻量守护，支持开机自启，静默监听远程派单与任务通知</div>
+              <div class="feat-name">{{ t('landing.featDaemonTitle') }}</div>
+              <div class="feat-desc">{{ t('landing.featDaemonDesc') }}</div>
             </div>
           </div>
 
           <div class="install-feat-item">
             <span class="feat-icon">🛡️</span>
             <div class="feat-content">
-              <div class="feat-name">物理级代码安全隔离</div>
-              <div class="feat-desc">编码任务在独立 Git Worktree 分支内执行，完全隔离开发人员本地未提交改动</div>
+              <div class="feat-name">{{ t('landing.featSandboxTitle') }}</div>
+              <div class="feat-desc">{{ t('landing.featSandboxDesc') }}</div>
             </div>
           </div>
         </div>
@@ -186,8 +188,8 @@
       <section class="agent-steps-section">
         <div class="section-header-bar">
           <div class="section-title-wrap">
-            <h2 class="section-main-title">四步极速上手与配置指南</h2>
-            <p class="section-sub-title">在开发机的同一终端依次执行以下命令。</p>
+            <h2 class="section-main-title">{{ t('landing.stepsTitle') }}</h2>
+            <p class="section-sub-title">{{ t('landing.stepsSub') }}</p>
           </div>
         </div>
 
@@ -196,16 +198,16 @@
           <div class="step-card">
             <div class="step-header">
               <span class="step-num font-mono">01</span>
-              <span class="step-badge">安装执行节点</span>
+              <span class="step-badge">{{ t('landing.step1Badge') }}</span>
             </div>
-            <h3 class="step-title">安装 airhelm</h3>
+            <h3 class="step-title">{{ t('landing.step1Title') }}</h3>
             <p class="step-desc">
-              安装器会自动下载当前系统与架构对应的 <code>airhelm</code> 二进制并加入 PATH。
+              {{ t('landing.step1DescPrefix') }}<code>airhelm</code>{{ t('landing.step1DescSuffix') }}
             </p>
             <div class="step-cmd-box font-mono" @click="copyText(installBinaryCommand, 'step1')">
               <span class="cmd-text">{{ installBinaryCommand }}</span>
               <button type="button" class="btn-step-copy">
-                {{ copiedKey === 'step1' ? '已复制 ✓' : '复制' }}
+                {{ copiedKey === 'step1' ? t('common.copiedCheck') : t('common.copy') }}
               </button>
             </div>
           </div>
@@ -214,16 +216,16 @@
           <div class="step-card">
             <div class="step-header">
               <span class="step-num font-mono">02</span>
-              <span class="step-badge">扫码配对</span>
+              <span class="step-badge">{{ t('landing.step2Badge') }}</span>
             </div>
-            <h3 class="step-title">手机扫码或短码绑定设备</h3>
+            <h3 class="step-title">{{ t('landing.step2Title') }}</h3>
             <p class="step-desc">
-              在手机上扫码，或打开当前控制台首页输入终端显示的 8 位短码。
+              {{ t('landing.step2Desc') }}
             </p>
             <div class="step-cmd-box font-mono" @click="copyText(pairCommand, 'step2')">
               <span class="cmd-text">{{ pairCommand }}</span>
               <button type="button" class="btn-step-copy">
-                {{ copiedKey === 'step2' ? '已复制 ✓' : '复制' }}
+                {{ copiedKey === 'step2' ? t('common.copiedCheck') : t('common.copy') }}
               </button>
             </div>
           </div>
@@ -232,16 +234,16 @@
           <div class="step-card">
             <div class="step-header">
               <span class="step-num font-mono">03</span>
-              <span class="step-badge">启动守护进程</span>
+              <span class="step-badge">{{ t('landing.step3Badge') }}</span>
             </div>
-            <h3 class="step-title">连接当前 Agent Server</h3>
+            <h3 class="step-title">{{ t('landing.step3Title') }}</h3>
             <p class="step-desc">
-              配对完成后启动节点。已有守护进程会重启并连接刚配对的服务。
+              {{ t('landing.step3Desc') }}
             </p>
             <div class="step-cmd-box font-mono" @click="copyText(startCommand, 'step3')">
               <span class="cmd-text">{{ startCommand }}</span>
               <button type="button" class="btn-step-copy">
-                {{ copiedKey === 'step3' ? '已复制 ✓' : '复制' }}
+                {{ copiedKey === 'step3' ? t('common.copiedCheck') : t('common.copy') }}
               </button>
             </div>
           </div>
@@ -250,16 +252,16 @@
           <div class="step-card">
             <div class="step-header">
               <span class="step-num font-mono">04</span>
-              <span class="step-badge">检查状态</span>
+              <span class="step-badge">{{ t('landing.step4Badge') }}</span>
             </div>
-            <h3 class="step-title">检查节点运行状态</h3>
+            <h3 class="step-title">{{ t('landing.step4Title') }}</h3>
             <p class="step-desc">
-              确认本地守护进程正在运行，并在控制台检查设备状态。
+              {{ t('landing.step4Desc') }}
             </p>
             <div class="step-cmd-box font-mono" @click="copyText(statusCommand, 'step4')">
               <span class="cmd-text">{{ statusCommand }}</span>
               <button type="button" class="btn-step-copy">
-                {{ copiedKey === 'step4' ? '已复制 ✓' : '复制' }}
+                {{ copiedKey === 'step4' ? t('common.copiedCheck') : t('common.copy') }}
               </button>
             </div>
           </div>
@@ -270,48 +272,48 @@
       <section class="agent-features-section">
         <div class="section-header-bar">
           <div class="section-title-wrap">
-            <h2 class="section-main-title">核心工作流与安全架构</h2>
-            <p class="section-sub-title">从任务派发、高危审批门控到隔离执行，全链路安全可控</p>
+            <h2 class="section-main-title">{{ t('landing.archTitle') }}</h2>
+            <p class="section-sub-title">{{ t('landing.archSub') }}</p>
           </div>
         </div>
 
         <div class="features-grid">
           <div class="feature-card">
             <div class="feat-icon-box grad-blue">🌿</div>
-            <h3 class="feat-card-title">Git Worktree 物理工作区隔离</h3>
+            <h3 class="feat-card-title">{{ t('landing.arch1Title') }}</h3>
             <p class="feat-card-desc">
-              基于目标分支在本地工作区自动创建专属的 Git Worktree 任务沙箱，所有代码修改与测试验证均在独立分支中进行，彻底隔离开发人员本地未提交代码。
+              {{ t('landing.arch1Desc') }}
             </p>
             <div class="feat-tags font-mono">
-              <span>#Worktree隔离</span>
-              <span>#零代码污染</span>
-              <span>#现场感知</span>
+              <span>{{ t('landing.arch1Tag1') }}</span>
+              <span>{{ t('landing.arch1Tag2') }}</span>
+              <span>{{ t('landing.arch1Tag3') }}</span>
             </div>
           </div>
 
           <div class="feature-card">
             <div class="feat-icon-box grad-purple">🧩</div>
-            <h3 class="feat-card-title">本地插件与外部引擎扩展体系</h3>
+            <h3 class="feat-card-title">{{ t('landing.arch2Title') }}</h3>
             <p class="feat-card-desc">
-              通过本地数据源插件（~/.airhelm/plugins）与外部引擎插件（~/.airhelm/engines）自由接入 GitHub Issues/PRs 或自研工具，凭据全程不离开本机，插件 UI 运行在严格 CSP 隔离沙箱中。
+              {{ t('landing.arch2Desc') }}
             </p>
             <div class="feat-tags font-mono">
-              <span>#本地数据源插件</span>
-              <span>#CSP沙箱隔离</span>
-              <span>#多引擎编排</span>
+              <span>{{ t('landing.arch2Tag1') }}</span>
+              <span>{{ t('landing.arch2Tag2') }}</span>
+              <span>{{ t('landing.arch2Tag3') }}</span>
             </div>
           </div>
 
           <div class="feature-card">
             <div class="feat-icon-box grad-emerald">📱</div>
-            <h3 class="feat-card-title">多端随身遥控与高危审批门控</h3>
+            <h3 class="feat-card-title">{{ t('landing.arch3Title') }}</h3>
             <p class="feat-card-desc">
-              推理过程、执行日志与代码 Diff 通过中继实时推送至手机与 Web 端。支持 auto / ask / read-only 审批策略，在手机上随时审批写操作、追加指令或审查变更。
+              {{ t('landing.arch3Desc') }}
             </p>
             <div class="feat-tags font-mono">
-              <span>#移动端PWA</span>
-              <span>#实时SSE推流</span>
-              <span>#高危审批门控</span>
+              <span>{{ t('landing.arch3Tag1') }}</span>
+              <span>{{ t('landing.arch3Tag2') }}</span>
+              <span>{{ t('landing.arch3Tag3') }}</span>
             </div>
           </div>
         </div>
@@ -321,8 +323,8 @@
       <section class="agent-commands-section">
         <div class="section-header-bar">
           <div class="section-title-wrap">
-            <h2 class="section-main-title">airhelm CLI 常用命令速查</h2>
-            <p class="section-sub-title">可在开发机终端随时执行的 Agent 节点与环境管理命令</p>
+            <h2 class="section-main-title">{{ t('landing.cliTitle') }}</h2>
+            <p class="section-sub-title">{{ t('landing.cliSub') }}</p>
           </div>
         </div>
 
@@ -330,9 +332,9 @@
           <table class="commands-table font-mono">
             <thead>
               <tr>
-                <th style="width: 280px;">命令</th>
-                <th>功能说明</th>
-                <th style="width: 110px; text-align: right;">操作</th>
+                <th style="width: 280px;">{{ t('landing.cliColCmd') }}</th>
+                <th>{{ t('landing.cliColDesc') }}</th>
+                <th style="width: 110px; text-align: right;">{{ t('landing.cliColOp') }}</th>
               </tr>
             </thead>
             <tbody>
@@ -347,7 +349,7 @@
                     class="btn-table-copy"
                     @click="copyText(cmd.command, cmd.command)"
                   >
-                    {{ copiedKey === cmd.command ? '已复制 ✓' : '复制' }}
+                    {{ copiedKey === cmd.command ? t('common.copiedCheck') : t('common.copy') }}
                   </button>
                 </td>
               </tr>
@@ -360,9 +362,9 @@
       <section class="agent-cta-section">
         <div class="cta-inner">
           <div class="cta-content">
-            <h2 class="cta-title">准备好随时随地遥控本地编码 Agent 了吗？</h2>
+            <h2 class="cta-title">{{ t('landing.ctaTitle') }}</h2>
             <p class="cta-desc">
-              本地守护节点启动后，点击下方按钮即可进入控制台，随时发起编码会话、审批执行与审查代码变更。
+              {{ t('landing.ctaDesc') }}
             </p>
           </div>
           <div class="cta-actions">
@@ -372,7 +374,7 @@
               @click="openConsole"
             >
               <span class="btn-icon">🚀</span>
-              <span>进入 Agent 排障控制台</span>
+              <span>{{ t('landing.ctaBtn') }}</span>
               <span class="btn-arrow font-mono">→</span>
             </button>
           </div>
@@ -390,6 +392,9 @@ import { getAgentStatus, type AgentStatusResponse } from '@agent/api/agent'
 import { buildBinaryOnlyInstallCommand, buildInstallCommand, buildPairCommand } from '@agent/utils/installCommand'
 import { getPendingRoomJoin } from '@agent/utils/pendingRoomJoin'
 import { toast } from '@agent/utils/toast'
+import AgentThemeToggle from '@agent/components/common/AgentThemeToggle.vue'
+import AgentLocaleToggle from '@agent/components/common/AgentLocaleToggle.vue'
+import { t } from '@agent/i18n'
 
 const router = useRouter()
 const agentAuth = useAgentAuthStore()
@@ -419,13 +424,13 @@ const installCommand = computed(() =>
 )
 
 const quickCommands = computed(() => [
-  { command: pairCommand.value, desc: '生成配对二维码和 8 位短码' },
-  { command: 'airhelm up -d', desc: '在后台启动常驻守护节点' },
-  { command: statusCommand, desc: '查看节点运行状态和连接地址' },
-  { command: 'airhelm doctor', desc: '全面体检本地引擎、Git 与凭据状态' },
-  { command: 'airhelm update', desc: '从当前配对服务更新执行节点' },
-  { command: 'airhelm down', desc: '停止后台守护节点' },
-  { command: 'airhelm restart', desc: '重启守护节点' }
+  { command: pairCommand.value, desc: t('landing.cliPairDesc') },
+  { command: 'airhelm up -d', desc: t('landing.cliUpDesc') },
+  { command: statusCommand, desc: t('landing.cliStatusDesc') },
+  { command: 'airhelm doctor', desc: t('landing.cliDoctorDesc') },
+  { command: 'airhelm update', desc: t('landing.cliUpdateDesc') },
+  { command: 'airhelm down', desc: t('landing.cliDownDesc') },
+  { command: 'airhelm restart', desc: t('landing.cliRestartDesc') }
 ])
 
 function copyInstallCommand() {
@@ -449,7 +454,7 @@ function copyText(text: string, key: string) {
   if (navigator?.clipboard?.writeText) {
     navigator.clipboard.writeText(text).then(() => {
       copiedKey.value = key
-      toast.success('已复制到剪贴板')
+      toast.success(t('landing.copyOk'))
       setTimeout(() => {
         if (copiedKey.value === key) {
           copiedKey.value = ''
@@ -473,12 +478,12 @@ function fallbackCopy(text: string, key: string) {
   try {
     document.execCommand('copy')
     copiedKey.value = key
-    toast.success('已复制到剪贴板')
+    toast.success(t('landing.copyOk'))
     setTimeout(() => {
       if (copiedKey.value === key) copiedKey.value = ''
     }, 2000)
   } catch {
-    toast.error('复制失败，请手动选取复制')
+    toast.error(t('common.copyFailed'))
   } finally {
     document.body.removeChild(ta)
   }

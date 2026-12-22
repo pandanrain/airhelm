@@ -166,7 +166,7 @@ describe('Mobile Approval Gate flow', () => {
       const gateCard = view.find('.approval-gate-card')
       expect(gateCard.exists()).toBe(true)
       expect(gateCard.text()).toContain('APPROVAL REQUIRED')
-      expect(gateCard.text()).toContain('检测到代码变更/写入意图，等待确认放行')
+      expect(gateCard.text()).toContain('Detected write/edit intent, waiting for approval')
 
       await view.find(button).trigger('click')
       await flushPromises()

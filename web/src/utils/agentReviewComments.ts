@@ -1,4 +1,5 @@
 import type { TokenizerAndRendererExtension } from 'marked'
+import { t } from '@agent/i18n'
 
 interface ReviewComment {
   title: string
@@ -92,7 +93,7 @@ export function reviewCommentsExtension(escape: (value: string) => string): Toke
           <span class="chat-review-location" title="${escape(file + lines)}">${escape(shortPath(file) + lines)}</span>
           </summary><p class="chat-review-description">${escape(body)}</p></details>`
       }).join('\n')
-      return `<details open class="chat-review"><summary class="chat-review-summary">${comments.length} 条代码评论</summary>${rows}</details>\n`
+      return `<details open class="chat-review"><summary class="chat-review-summary">${t('chat.reviewCommentsCount', { count: comments.length })}</summary>${rows}</details>\n`
     },
   }
 }

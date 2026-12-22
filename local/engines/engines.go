@@ -111,40 +111,152 @@ func IsReservedID(id string) bool {
 	return reservedEngineIDs[strings.ToLower(strings.TrimSpace(id))]
 }
 
+// ManifestIssue describes a validation or runtime readiness problem discovered
+// in a local external engine directory under <AIRHELM_DIR>/engines/.
+type ManifestIssue struct {
+	DirName  string `json:"dirName"`
+	EngineID string `json:"engineId,omitempty"`
+	Code     string `json:"code"`
+	Message  string `json:"message"`
+	Hint     string `json:"hint,omitempty"`
+}
+
 // DiscoverManifests loads all valid external engine manifests from <AIRHELM_DIR>/engines/*/engine.yaml.
 func (m *Manager) DiscoverManifests() []Manifest {
+	manifests, _ := m.DiscoverWithDiagnostics()
+	return manifests
+}
+
+// DiscoverWithDiagnostics loads all valid external engine manifests and returns
+// structured diagnostics for broken or misconfigured engine plugin directories.
+func (m *Manager) DiscoverWithDiagnostics() ([]Manifest, []ManifestIssue) {
 	root := paths.EnginesDirForDir(m.rootDir)
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 
 	var manifests []Manifest
+	var issues []ManifestIssue
 	seen := make(map[string]bool)
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
-		dir := filepath.Join(root, entry.Name())
-		raw, err := os.ReadFile(filepath.Join(dir, "engine.yaml"))
+		dirName := entry.Name()
+		dir := filepath.Join(root, dirName)
+		manifestPath := filepath.Join(dir, "engine.yaml")
+		raw, err := os.ReadFile(manifestPath)
 		if err != nil {
+			issues = append(issues, ManifestIssue{
+				DirName: dirName,
+				Code:    "missing_manifest",
+				Message: fmt.Sprintf("missing engine.yaml in %s", dirName),
+				Hint:    "Add a valid engine.yaml or run `airhelm engine init <id>`",
+			})
 			continue
 		}
 		var mf Manifest
 		if err := yaml.Unmarshal(raw, &mf); err != nil {
+			issues = append(issues, ManifestIssue{
+				DirName: dirName,
+				Code:    "invalid_yaml",
+				Message: fmt.Sprintf("engine.yaml parse error: %v", err),
+				Hint:    "Fix YAML syntax in " + manifestPath,
+			})
 			continue
 		}
 		mf.ID = strings.ToLower(strings.TrimSpace(mf.ID))
 		if mf.ID == "" {
-			mf.ID = strings.ToLower(strings.TrimSpace(entry.Name()))
+			mf.ID = strings.ToLower(strings.TrimSpace(dirName))
 		}
-		if !validEngineIDRe.MatchString(mf.ID) || IsReservedID(mf.ID) || seen[mf.ID] || len(mf.Command) == 0 {
+		if !validEngineIDRe.MatchString(mf.ID) {
+			issues = append(issues, ManifestIssue{
+				DirName:  dirName,
+				EngineID: mf.ID,
+				Code:     "invalid_id",
+				Message:  fmt.Sprintf("invalid engine id %q (use lowercase letters, digits, '-' or '_')", mf.ID),
+				Hint:     "Update `id` in " + manifestPath,
+			})
+			continue
+		}
+		if IsReservedID(mf.ID) {
+			issues = append(issues, ManifestIssue{
+				DirName:  dirName,
+				EngineID: mf.ID,
+				Code:     "reserved_id",
+				Message:  fmt.Sprintf("engine id %q conflicts with a built-in Airhelm engine", mf.ID),
+				Hint:     "Choose a different `id` in " + manifestPath,
+			})
+			continue
+		}
+		if seen[mf.ID] {
+			issues = append(issues, ManifestIssue{
+				DirName:  dirName,
+				EngineID: mf.ID,
+				Code:     "duplicate_id",
+				Message:  fmt.Sprintf("duplicate engine id %q", mf.ID),
+				Hint:     "Assign a unique `id` in " + manifestPath,
+			})
+			continue
+		}
+		if len(mf.Command) == 0 || strings.TrimSpace(mf.Command[0]) == "" {
+			issues = append(issues, ManifestIssue{
+				DirName:  dirName,
+				EngineID: mf.ID,
+				Code:     "empty_command",
+				Message:  fmt.Sprintf("external engine %q has empty command", mf.ID),
+				Hint:     "Set `command: [python3, ./run.py]` in " + manifestPath,
+			})
 			continue
 		}
 		if strings.TrimSpace(mf.Name) == "" {
 			mf.Name = mf.ID
 		}
 		mf.Dir = dir
+		if exe, resolvedArgs, cmdErr := m.resolveCommand(mf); cmdErr != nil {
+			issues = append(issues, ManifestIssue{
+				DirName:  dirName,
+				EngineID: mf.ID,
+				Code:     "invalid_command",
+				Message:  cmdErr.Error(),
+				Hint:     "Ensure command paths stay inside the engine plugin directory",
+			})
+		} else {
+			if filepath.IsAbs(exe) || strings.Contains(exe, string(filepath.Separator)) {
+				if _, statErr := os.Stat(exe); statErr != nil {
+					issues = append(issues, ManifestIssue{
+						DirName:  dirName,
+						EngineID: mf.ID,
+						Code:     "missing_executable",
+						Message:  fmt.Sprintf("command executable %q not found", exe),
+						Hint:     "Verify the engine executable path exists",
+					})
+				}
+			} else if _, lookErr := exec.LookPath(exe); lookErr != nil {
+				issues = append(issues, ManifestIssue{
+					DirName:  dirName,
+					EngineID: mf.ID,
+					Code:     "missing_executable",
+					Message:  fmt.Sprintf("executable %q not found in PATH", exe),
+					Hint:     "Install the runtime binary or use an absolute/relative path",
+				})
+			}
+			for i, rawArg := range mf.Command[1:] {
+				trimmed := strings.TrimSpace(rawArg)
+				if (strings.HasPrefix(trimmed, "./") || strings.HasPrefix(trimmed, "../")) && i < len(resolvedArgs) {
+					if _, statErr := os.Stat(resolvedArgs[i]); statErr != nil {
+						issues = append(issues, ManifestIssue{
+							DirName:  dirName,
+							EngineID: mf.ID,
+							Code:     "missing_script",
+							Message:  fmt.Sprintf("script %q not found", trimmed),
+							Hint:     "Ensure the referenced script exists inside " + dir,
+						})
+					}
+				}
+			}
+		}
 		seen[mf.ID] = true
 		manifests = append(manifests, mf)
 	}
@@ -152,7 +264,13 @@ func (m *Manager) DiscoverManifests() []Manifest {
 	sort.Slice(manifests, func(i, j int) bool {
 		return manifests[i].ID < manifests[j].ID
 	})
-	return manifests
+	sort.Slice(issues, func(i, j int) bool {
+		if issues[i].DirName != issues[j].DirName {
+			return issues[i].DirName < issues[j].DirName
+		}
+		return issues[i].Code < issues[j].Code
+	})
+	return manifests, issues
 }
 
 // FindManifest finds a valid installed external engine plugin by ID.

@@ -1028,8 +1028,12 @@ func (c *BrokerClient) executeNativeAction(act *model.ActionCommand) error {
 			err := host.SubmitWithOptions(ctx, id, act.ID, prompt, expected, codexclient.SubmitOptions{
 				Attachments: attachments, Model: modelVal, Effort: effortVal, Env: envVal,
 			})
-			if err == nil && expected == "" {
-				c.watchCodexQueue(act.TaskID)
+			if err == nil {
+				c.trackRunningNative(act.TaskID)
+				if expected == "" {
+					c.watchCodexQueue(act.TaskID)
+				}
+				c.TriggerImmediateSync()
 			}
 			return err
 		case act.Action == "pause" || act.Action == "stop":
@@ -1081,7 +1085,12 @@ func (c *BrokerClient) executeNativeAction(act *model.ActionCommand) error {
 						if err := prepareNativeRuntime(task, prompt, envVal, modelVal, effortVal, attachments); err != nil {
 							return err
 						}
-						return api.Reply(ctx, job.ID, buildNativePrompt(prompt, attachments))
+						if err := api.Reply(ctx, job.ID, buildNativePrompt(prompt, attachments)); err != nil {
+							return err
+						}
+						c.trackRunningNative(act.TaskID)
+						c.TriggerImmediateSync()
+						return nil
 					}
 				}
 			}

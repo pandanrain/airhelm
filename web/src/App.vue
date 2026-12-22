@@ -1,9 +1,9 @@
 <template>
   <div v-if="swUpdateAvailable" class="sw-update-banner" role="status" aria-live="polite">
-    <span class="sw-update-text">New console version ready</span>
+    <span class="sw-update-text">{{ t('app.swUpdateReady') }}</span>
     <div class="sw-update-actions">
-      <button type="button" class="sw-update-btn" @click="reloadForUpdate">Refresh</button>
-      <button type="button" class="sw-update-dismiss" aria-label="Dismiss" @click="swUpdateAvailable = false">✕</button>
+      <button type="button" class="sw-update-btn" @click="reloadForUpdate">{{ t('app.swUpdateRefresh') }}</button>
+      <button type="button" class="sw-update-dismiss" :aria-label="t('app.swUpdateDismiss')" @click="swUpdateAvailable = false">✕</button>
     </div>
   </div>
   <router-view v-slot="{ Component }">
@@ -27,6 +27,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import { agentToastList, removeAgentToast } from '@agent/utils/toast'
+import { t } from '@agent/i18n'
 
 const swUpdateAvailable = ref(false)
 

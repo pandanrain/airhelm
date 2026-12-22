@@ -7,7 +7,7 @@
     <div v-if="hasDiff" class="round-compact-card">
       <div class="rc-main-row" @click="$emit('openDiff')">
         <div class="rc-left">
-          <span class="rc-stat font-mono">{{ msg.diffStats!.files }} files changed</span>
+          <span class="rc-stat font-mono">{{ t('detail.roundFilesChanged', { count: msg.diffStats!.files }) }}</span>
           <span class="rc-delta rc-add font-mono">+{{ msg.diffStats!.add }}</span>
           <span class="rc-delta rc-del font-mono">-{{ msg.diffStats!.del }}</span>
           <span class="rc-chevron">›</span>
@@ -15,7 +15,7 @@
         <button
           type="button"
           class="btn-rc-diff"
-          title="审查代码变更 Diff"
+          :title="t('detail.roundReviewTitle')"
           @click.stop="$emit('openDiff')"
         >
           <svg class="rc-review-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -24,11 +24,11 @@
             <line x1="16" y1="13" x2="8" y2="13"></line>
             <line x1="16" y1="17" x2="8" y2="17"></line>
           </svg>
-          <span class="rc-review-text">Review</span>
+          <span class="rc-review-text">{{ t('detail.roundReview') }}</span>
         </button>
       </div>
       <div v-if="hasMetrics" class="rc-metrics-row font-mono">
-        <span v-if="toolStepsCount > 0" class="rc-metric-chip">{{ toolStepsCount }} steps</span>
+        <span v-if="toolStepsCount > 0" class="rc-metric-chip">{{ t('detail.roundSteps', { count: toolStepsCount }) }}</span>
         <span v-if="formattedTokens" class="rc-metric-chip" :title="tokenTooltip">{{ formattedTokens }}</span>
         <span v-if="formattedCost" class="rc-metric-chip is-cost">{{ formattedCost }}</span>
       </div>
@@ -36,7 +36,7 @@
 
     <!-- 情况 B: 无代码改动但有 Token/步数消耗时，展示单行极简指标胶囊 -->
     <div v-else class="round-readonly-pill font-mono">
-      <span v-if="toolStepsCount > 0" class="rc-metric-chip">{{ toolStepsCount }} steps</span>
+      <span v-if="toolStepsCount > 0" class="rc-metric-chip">{{ t('detail.roundSteps', { count: toolStepsCount }) }}</span>
       <span v-if="formattedTokens" class="rc-metric-chip" :title="tokenTooltip">{{ formattedTokens }}</span>
       <span v-if="formattedCost" class="rc-metric-chip is-cost">{{ formattedCost }}</span>
     </div>
@@ -46,6 +46,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { ChatMessage } from '@agent/utils/agentChat'
+import { t } from '@agent/i18n'
 
 const props = defineProps<{
   msg: ChatMessage
@@ -76,9 +77,9 @@ const tokenTooltip = computed(() => {
   const u = props.msg.usage
   if (!u) return ''
   const parts: string[] = []
-  if (u.inputTokens) parts.push(`In: ${u.inputTokens.toLocaleString()}`)
-  if (u.outputTokens) parts.push(`Out: ${u.outputTokens.toLocaleString()}`)
-  if (u.cacheReadTokens) parts.push(`Cache: ${u.cacheReadTokens.toLocaleString()}`)
+  if (u.inputTokens) parts.push(t('detail.roundTokenIn', { val: u.inputTokens.toLocaleString() }))
+  if (u.outputTokens) parts.push(t('detail.roundTokenOut', { val: u.outputTokens.toLocaleString() }))
+  if (u.cacheReadTokens) parts.push(t('detail.roundTokenCache', { val: u.cacheReadTokens.toLocaleString() }))
   return parts.join(' · ')
 })
 

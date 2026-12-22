@@ -13,6 +13,7 @@
         :aria-label="t('config.title')"
         @click.stop
       >
+        <div class="dc-drag-handle" aria-hidden="true"></div>
         <header class="dc-header">
           <div class="dc-header-left">
             <h2 class="dc-title">{{ t('config.title') }}</h2>
@@ -20,7 +21,7 @@
               v-if="ownedDevices.length > 1"
               v-model="targetDeviceId"
               class="dc-device-select"
-              aria-label="Target device"
+              :aria-label="t('config.targetDeviceAria')"
               :disabled="loading || saving"
             >
               <option
@@ -52,8 +53,9 @@
           {{ t('config.loading') }}
         </div>
 
-        <form v-else class="dc-body" @submit.prevent="handleSave">
-          <p v-if="loadError" role="alert" class="dc-alert is-error">{{ loadError }}</p>
+        <form v-else class="dc-form" @submit.prevent="handleSave">
+          <div class="dc-body">
+            <p v-if="loadError" role="alert" class="dc-alert is-error">{{ loadError }}</p>
 
           <!-- 1. 工作区扫描目录 -->
           <div class="dc-section">
@@ -183,7 +185,7 @@
                 class="dc-select"
                 :disabled="saving"
               >
-                <option value="">Default (auto)</option>
+                <option value="">{{ t('config.approvalDefault') }}</option>
                 <option value="auto">{{ t('config.approvalAuto') }}</option>
                 <option value="ask">{{ t('config.approvalAsk') }}</option>
                 <option value="read-only">{{ t('config.approvalReadOnly') }}</option>
@@ -337,16 +339,19 @@
             </div>
           </div>
 
-          <p v-if="saveError" role="alert" class="dc-alert is-error">{{ saveError }}</p>
+          </div>
 
-          <footer class="dc-footer">
-            <button type="button" class="dc-btn-cancel" :disabled="saving" @click="close">
-              {{ t('config.cancel') }}
-            </button>
-            <button type="submit" class="dc-btn-save" :disabled="saving || !!loadError">
-              {{ saving ? t('config.saving') : t('config.save') }}
-            </button>
-          </footer>
+          <div class="dc-footer-wrap">
+            <p v-if="saveError" role="alert" class="dc-alert is-error">{{ saveError }}</p>
+            <footer class="dc-footer">
+              <button type="button" class="dc-btn-cancel" :disabled="saving" @click="close">
+                {{ t('config.cancel') }}
+              </button>
+              <button type="submit" class="dc-btn-save" :disabled="saving || !!loadError">
+                {{ saving ? t('config.saving') : t('config.save') }}
+              </button>
+            </footer>
+          </div>
         </form>
       </section>
     </div>
@@ -646,27 +651,39 @@ async function handleSave() {
 .dc-mask {
   position: fixed;
   inset: 0;
-  z-index: 125;
+  z-index: 1200;
   background: rgba(15, 23, 42, 0.45);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: center;
-  padding: 16px;
 }
 
 .dc-dialog {
-  width: min(560px, 100%);
-  max-height: calc(100dvh - 32px);
-  overflow-y: auto;
+  width: 100%;
+  max-width: 760px;
+  max-height: 86vh;
+  max-height: 86dvh;
   background: var(--agent-surface, #ffffff);
   color: var(--agent-text, #111827);
   border: 1px solid var(--agent-border, #e5e7eb);
-  border-radius: 20px;
-  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.22);
-  padding: 20px 22px 18px;
+  border-bottom: none;
+  border-radius: 18px 18px 0 0;
+  box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.18);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   box-sizing: border-box;
+}
+
+.dc-drag-handle {
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--agent-border-strong, #cbd5e1);
+  margin: 10px auto 2px;
+  flex-shrink: 0;
 }
 
 .dc-header {
@@ -674,7 +691,9 @@ async function handleSave() {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-bottom: 16px;
+  padding: 10px 20px 12px;
+  border-bottom: 1px solid var(--agent-border, #e5e7eb);
+  flex-shrink: 0;
 }
 
 .dc-header-left {
@@ -732,13 +751,26 @@ async function handleSave() {
 }
 
 .dc-loading-state {
-  padding: 40px 16px;
+  padding: 44px 20px calc(env(safe-area-inset-bottom, 0px) + 44px);
   text-align: center;
   font-size: 13.5px;
   color: var(--agent-text-muted, #6b7280);
 }
 
+.dc-form {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
 .dc-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px 20px 18px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -1068,12 +1100,21 @@ async function handleSave() {
   padding: 8px 12px;
 }
 
+.dc-footer-wrap {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 20px calc(env(safe-area-inset-bottom, 0px) + 14px);
+  border-top: 1px solid var(--agent-border, #e5e7eb);
+  background: var(--agent-surface, #ffffff);
+}
+
 .dc-footer {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 10px;
-  margin-top: 4px;
 }
 
 .dc-btn-cancel {
@@ -1116,7 +1157,12 @@ async function handleSave() {
 
 .dc-fade-enter-active,
 .dc-fade-leave-active {
-  transition: opacity 0.16s ease;
+  transition: opacity 0.2s ease;
+}
+
+.dc-fade-enter-active .dc-dialog,
+.dc-fade-leave-active .dc-dialog {
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .dc-fade-enter-from,
@@ -1124,10 +1170,24 @@ async function handleSave() {
   opacity: 0;
 }
 
+.dc-fade-enter-from .dc-dialog,
+.dc-fade-leave-to .dc-dialog {
+  transform: translateY(100%);
+}
+
 @media (max-width: 520px) {
   .dc-dialog {
-    padding: 16px;
-    border-radius: 16px;
+    max-height: 90dvh;
+    border-radius: 18px 18px 0 0;
+  }
+  .dc-header {
+    padding: 8px 16px 10px;
+  }
+  .dc-body {
+    padding: 14px 16px 16px;
+  }
+  .dc-footer-wrap {
+    padding: 10px 16px calc(env(safe-area-inset-bottom, 0px) + 12px);
   }
   .dc-grid-2 {
     grid-template-columns: 1fr;

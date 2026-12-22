@@ -6,8 +6,8 @@
         <div class="modal-title-row">
           <span class="modal-title-icon">📁</span>
           <div>
-            <span class="modal-title-text">项目管理与仓库详情</span>
-            <span class="modal-title-sub">已收录 {{ allProjectsList.length }} 个项目</span>
+            <span class="modal-title-text">{{ t('project.manageTitle') }}</span>
+            <span class="modal-title-sub">{{ t('project.collectedCount', { count: allProjectsList.length }) }}</span>
           </div>
         </div>
         <button type="button" class="btn-close-modal" @click="$emit('update:visible', false)">✕</button>
@@ -16,14 +16,14 @@
       <div class="modal-body project-mgmt-body">
         <!-- 1. 新增项目输入栏 -->
         <div class="mgmt-add-section">
-          <div class="input-label">添加新项目 / 关注仓库：</div>
+          <div class="input-label">{{ t('project.addPrompt') }}</div>
           <div class="modal-input-row">
             <input
               ref="projectInputRef"
               v-model="newProjectInput"
               type="text"
               class="project-input"
-              placeholder="例如：backend-api, web-app, cli-tools..."
+              :placeholder="t('project.addPlaceholder')"
               @keyup.enter="handleAdd"
             />
             <button
@@ -32,13 +32,13 @@
               :disabled="!newProjectInput.trim()"
               @click="handleAdd"
             >
-              + 添加
+              + {{ t('project.addBtn') }}
             </button>
           </div>
 
           <!-- 未添加的建议仓库快捷添加 -->
           <div v-if="unaddedSuggestedRepos.length > 0" class="suggestions-section">
-            <div class="suggestions-label">本地发现未关注仓库：</div>
+            <div class="suggestions-label">{{ t('project.suggestedLabel') }}</div>
             <div class="sug-chips">
               <button
                 v-for="repo in unaddedSuggestedRepos"
@@ -65,12 +65,12 @@
               <div class="proj-title-left">
                 <span class="proj-folder-icon">📁</span>
                 <span class="proj-name">{{ p.name }}</span>
-                <span v-if="p.isCustom" class="proj-fav-star" title="已关注仓库">⭐</span>
-                <span class="proj-branch-badge" title="默认目标基准分支">
+                <span v-if="p.isCustom" class="proj-fav-star" :title="t('project.starTitle')">⭐</span>
+                <span class="proj-branch-badge" :title="t('project.branchTitle')">
                   🌿 {{ p.baseBranch }}
                 </span>
                 <span v-if="p.hasRunning" class="proj-running-badge">
-                  ● 运行中
+                  {{ t('project.runningBadge') }}
                 </span>
               </div>
               <div class="proj-actions-right">
@@ -78,7 +78,7 @@
                   type="button"
                   class="btn-icon-follow"
                   :class="{ 'is-following': p.isCustom }"
-                  :title="p.isCustom ? '已关注 (点击取消关注)' : '未关注 (点击关注项目)'"
+                  :title="p.isCustom ? t('project.unfollowTitle') : t('project.followTitle')"
                   @click.stop="$emit('toggle-follow', p.name)"
                 >
                   <span v-if="p.isCustom" class="star-icon is-active">★</span>
@@ -87,7 +87,7 @@
                 <button
                   type="button"
                   class="btn-icon-setting"
-                  title="设置工作区与分支"
+                  :title="t('project.settingTitle')"
                   @click.stop="$emit('open-setting', p.name); $emit('update:visible', false)"
                 >
                   ⚙️
@@ -95,7 +95,7 @@
                 <button
                   type="button"
                   class="btn-remove-project"
-                  title="从项目列表移除"
+                  :title="t('project.removeTitle')"
                   @click.stop="$emit('remove-project', p.name)"
                 >
                   🗑️
@@ -106,15 +106,15 @@
             <!-- 本地物理路径与会话统计 -->
             <div class="proj-card-info">
               <div class="proj-info-row font-mono" :title="p.path">
-                <span class="proj-info-label">工作区:</span>
+                <span class="proj-info-label">{{ t('project.workspaceLabel') }}</span>
                 <span class="proj-path-text">{{ formatDisplayPath(p.path) }}</span>
               </div>
               <div class="proj-info-row">
-                <span class="proj-info-label">排障会话:</span>
+                <span class="proj-info-label">{{ t('project.sessionsLabel') }}</span>
                 <span class="proj-stats-text">
-                  <strong>{{ p.activeCount }}</strong> 个活跃会话
+                  <strong>{{ t('project.activeCount', { count: p.activeCount }) }}</strong>
                   <template v-if="p.archivedCount > 0">
-                    (📦 {{ p.archivedCount }} 个已归档)
+                    {{ t('project.archivedCount', { count: p.archivedCount }) }}
                   </template>
                 </span>
               </div>
@@ -128,6 +128,7 @@
 
 <script setup lang="ts">
 import { ref, watch, nextTick } from 'vue'
+import { t } from '@agent/i18n'
 
 export interface ProjectDetailItem {
   name: string

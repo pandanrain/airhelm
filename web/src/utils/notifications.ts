@@ -6,6 +6,7 @@ import {
   type WebPushSubscriptionPayload
 } from '@agent/api/agent'
 import { syncSessionPrefsPatch } from '@agent/utils/sessionPrefs'
+import { t } from '@agent/i18n'
 
 const NOTIFY_STORAGE_KEY = 'airhelm_notify_complete'
 
@@ -100,7 +101,7 @@ function arrayBuffersEqual(a?: ArrayBuffer | null, b?: Uint8Array | null): boole
 export async function ensureWebPushSubscription(): Promise<boolean> {
   if (!canUseWebPush() || Notification.permission !== 'granted') {
     webPushSubscribed.value = false
-    webPushError.value = !canUseWebPush() ? 'Web Push is unavailable in this browser context' : ''
+    webPushError.value = !canUseWebPush() ? t('notify.unavailable') : ''
     syncedPushKey = ''
     return false
   }
@@ -108,13 +109,13 @@ export async function ensureWebPushSubscription(): Promise<boolean> {
     const reg = await getReadyServiceWorkerRegistration()
     if (!reg || !reg.active || !reg.pushManager) {
       webPushSubscribed.value = false
-      webPushError.value = 'Service Worker is not active yet — try refreshing the page'
+      webPushError.value = t('notify.swNotActive')
       return false
     }
     const vapid = await getWebPushVapidPublicKey()
     if (!vapid?.enabled || !vapid.publicKey) {
       webPushSubscribed.value = false
-      webPushError.value = 'Server Web Push VAPID key is not enabled'
+      webPushError.value = t('notify.vapidDisabled')
       return false
     }
     const expectedServerKey = urlBase64ToUint8Array(vapid.publicKey)
@@ -134,7 +135,7 @@ export async function ensureWebPushSubscription(): Promise<boolean> {
     const payload = serializePushSubscription(sub)
     if (!payload) {
       webPushSubscribed.value = false
-      webPushError.value = 'Browser returned an incomplete push subscription'
+      webPushError.value = t('notify.incompleteSub')
       return false
     }
     const cacheKey = `${vapid.publicKey}::${payload.endpoint}`
@@ -147,7 +148,7 @@ export async function ensureWebPushSubscription(): Promise<boolean> {
     return true
   } catch (err: any) {
     webPushSubscribed.value = false
-    webPushError.value = err?.message || 'Push subscription failed'
+    webPushError.value = err?.message || t('notify.subFailed')
     return false
   }
 }
@@ -237,8 +238,8 @@ export function notifyTaskFinished(
   if (typeof document !== 'undefined' && !document.hidden) return
 
   const rawStatus = (task.status || '').toLowerCase()
-  const label = (task.title || task.repoName || 'Agent task').trim()
-  const prefix = rawStatus === 'failed' ? 'Task Failed' : rawStatus === 'paused' ? 'Task Paused' : 'Task Completed'
+  const label = (task.title || task.repoName || t('notify.defaultTaskLabel')).trim()
+  const prefix = rawStatus === 'failed' ? t('notify.taskFailed') : rawStatus === 'paused' ? t('notify.taskPaused') : t('notify.taskCompleted')
   const body = task.repoName ? `${task.repoName} · ${label}` : label
 
   try {

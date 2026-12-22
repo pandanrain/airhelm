@@ -1,7 +1,7 @@
 <template>
   <header class="chat-header">
     <div class="chat-header-inner">
-      <button type="button" class="btn-chat-back" title="Back to sessions" @click.stop="$emit('back')">
+      <button type="button" class="btn-chat-back" :title="t('detail.backToSessions')" @click.stop="$emit('back')">
         <svg class="back-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
           <polyline points="15 18 9 12 15 6"/>
         </svg>
@@ -10,17 +10,17 @@
       <div class="header-titles">
         <div class="chat-main-title" :title="displayHeaderTitle">
           <span class="title-text">{{ displayHeaderTitle }}</span>
-          <span v-if="isPinned" class="pinned-badge" title="Pinned session">📌</span>
-          <span v-if="task?.isArchived" class="archived-badge" title="Archived session">Archived</span>
+          <span v-if="isPinned" class="pinned-badge" :title="t('detail.pinnedSession')">📌</span>
+          <span v-if="task?.isArchived" class="archived-badge" :title="t('detail.archivedSession')">{{ t('detail.statusArchived') }}</span>
         </div>
         <div class="chat-sub-title">
-          <span class="sub-host" :class="isClientOnline ? 'is-online' : 'is-offline'" :title="`Device: ${clientHostname} (${isClientOnline ? 'Online' : 'Offline'}) · Synced: ${formatSyncTime(lastSyncTime)}`">
+          <span class="sub-host" :class="isClientOnline ? 'is-online' : 'is-offline'" :title="t('detail.deviceTooltip', { host: clientHostname, status: isClientOnline ? t('common.online') : t('common.offline'), time: formatSyncTime(lastSyncTime) })">
             <span class="host-dot"></span>
             <span>{{ displayClientHost }}</span>
           </span>
           <span class="sub-sep">·</span>
-          <span class="sub-repo is-clickable" :title="task?.repoName ? `Repo: ${task.repoName} (tap to switch)` : 'No repository (tap to attach)'" @click.stop="$emit('selectRepo')">
-            {{ task?.repoName || 'No Repo ▾' }}
+          <span class="sub-repo is-clickable" :title="task?.repoName ? t('detail.repoTooltipSwitch', { repo: task.repoName }) : t('detail.repoTooltipAttach')" @click.stop="$emit('selectRepo')">
+            {{ task?.repoName || t('detail.noRepo') }}
           </span>
           <template v-if="task?.status">
             <span class="sub-sep">·</span>
@@ -29,12 +29,12 @@
               :class="hasRunningChild && effectiveStatusClass !== 'running' ? 'status-running' : ('status-' + effectiveStatusClass)"
             >
               <span class="sub-status-dot"></span>
-              <span>{{ hasRunningChild && effectiveStatusClass !== 'running' ? 'Collaborating' : effectiveStatusLabel }}</span>
+              <span>{{ hasRunningChild && effectiveStatusClass !== 'running' ? t('detail.collaborating') : effectiveStatusLabel }}</span>
             </span>
-            <span v-if="isRepoQueued" class="sub-queued-pill" title="同一仓库存在活跃写入任务，当前排队等待中">
-              排队中
+            <span v-if="isRepoQueued" class="sub-queued-pill" :title="t('detail.queuedPillTitle')">
+              {{ t('detail.queuedPill') }}
             </span>
-            <span v-else-if="liveMetricsLabel" class="sub-metrics-pill font-mono" title="本轮实时耗时与工具执行步数">
+            <span v-else-if="liveMetricsLabel" class="sub-metrics-pill font-mono" :title="t('detail.metricsTitle')">
               {{ liveMetricsLabel }}
             </span>
           </template>
@@ -46,7 +46,7 @@
         <button
           type="button"
           class="btn-header-edit"
-          title="New session"
+          :title="t('detail.newSession')"
           @click.stop="$emit('newChat')"
         >
           <svg class="edit-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -58,7 +58,7 @@
         <button
           type="button"
           class="btn-header-more"
-          title="More actions"
+          :title="t('detail.moreActions')"
           @click.stop="toggleHeaderMenu"
         >
           <svg class="more-svg" viewBox="0 0 24 24" fill="currentColor">
@@ -73,7 +73,7 @@
           <div class="menu-items-group">
             <!-- Pin -->
             <button type="button" class="codex-menu-row" @click.stop="triggerAction('togglePin')">
-              <span class="row-label">{{ isPinned ? 'Unpin' : 'Pin' }}</span>
+              <span class="row-label">{{ isPinned ? t('detail.unpin') : t('detail.pin') }}</span>
               <svg class="row-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <line x1="12" y1="17" x2="12" y2="22"/>
                 <path d="M5 17h14v-2l-3-3V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v7l-3 3v2z"/>
@@ -82,7 +82,7 @@
 
             <!-- Rename -->
             <button type="button" class="codex-menu-row" @click.stop="triggerAction('rename')">
-              <span class="row-label">Rename</span>
+              <span class="row-label">{{ t('detail.rename') }}</span>
               <svg class="row-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M12 20h9"/>
                 <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>
@@ -91,10 +91,20 @@
 
             <!-- Copy thread ID -->
             <button type="button" class="codex-menu-row" @click.stop="triggerAction('copyThreadId')">
-              <span class="row-label">Copy thread ID</span>
+              <span class="row-label">{{ t('detail.copyThreadId') }}</span>
               <svg class="row-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
                 <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+              </svg>
+            </button>
+
+            <!-- Language -->
+            <button type="button" class="codex-menu-row" @click.stop="handleToggleLocaleFromMenu">
+              <span class="row-label">{{ t('settings.language') }} · {{ t('settings.langValue') }}</span>
+              <svg class="row-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"/>
+                <line x1="2" y1="12" x2="22" y2="12"/>
+                <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
               </svg>
             </button>
 
@@ -102,7 +112,7 @@
 
             <!-- Changes (Diff) -->
             <button type="button" class="codex-menu-row" @click.stop="triggerAction('openChanges')">
-              <span class="row-label">Changes</span>
+              <span class="row-label">{{ t('detail.changes') }}</span>
               <svg class="row-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="18" cy="18" r="3"/>
                 <circle cx="6" cy="6" r="3"/>
@@ -113,7 +123,7 @@
 
             <!-- Files -->
             <button type="button" class="codex-menu-row" @click.stop="triggerAction('openFiles')">
-              <span class="row-label">Files</span>
+              <span class="row-label">{{ t('detail.files') }}</span>
               <svg class="row-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
               </svg>
@@ -123,7 +133,7 @@
 
             <!-- Archive -->
             <button type="button" class="codex-menu-row" @click.stop="triggerAction('toggleArchive')">
-              <span class="row-label">{{ task?.isArchived ? 'Unarchive' : 'Archive' }}</span>
+              <span class="row-label">{{ task?.isArchived ? t('detail.unarchive') : t('detail.archive') }}</span>
               <svg class="row-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <polyline points="21 8 21 21 3 21 3 8"/>
                 <rect x="1" y="3" width="22" height="5"/>
@@ -133,7 +143,7 @@
 
             <!-- Delete -->
             <button v-if="canDelete !== false" type="button" class="codex-menu-row is-danger" @click.stop="triggerAction('promptDelete')">
-              <span class="row-label danger-text">{{ task?.isExternalMirror ? 'Remove from Console' : 'Delete' }}</span>
+              <span class="row-label danger-text">{{ task?.isExternalMirror ? t('detail.removeFromConsole') : t('detail.delete') }}</span>
               <svg class="row-svg danger-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <polyline points="3 6 5 6 21 6"/>
                 <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
@@ -151,6 +161,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import AgentThemeToggle from '@agent/components/common/AgentThemeToggle.vue'
+import { toggleLocale, t } from '@agent/i18n'
 import type { AgentTask } from '@agent/api/agent'
 
 const props = defineProps<{
@@ -194,27 +205,27 @@ function toggleHeaderMenu() {
 const displayHeaderTitle = computed(() => {
   if (props.task?.title) return props.task.title
   const tid = props.task?.id || ''
-  if (tid.startsWith('codex:')) return 'Codex Session'
-  if (tid.startsWith('claude:')) return 'Claude Code Session'
-  if (tid.startsWith('agy:')) return 'Antigravity Session'
-  if (tid.startsWith('cb:')) return 'CodeBuddy Session'
-  return 'Session Detail'
+  if (tid.startsWith('codex:')) return t('detail.codexSession')
+  if (tid.startsWith('claude:')) return t('detail.claudeSession')
+  if (tid.startsWith('agy:')) return t('detail.agySession')
+  if (tid.startsWith('cb:')) return t('detail.cbSession')
+  return t('detail.sessionDetail')
 })
 
 const clientHostname = computed(() => {
-  return props.task?.clientHostname || (props.task as any)?.assignedHost || 'Local Device'
+  return props.task?.clientHostname || (props.task as any)?.assignedHost || t('common.localDevice')
 })
 
 const displayClientHost = computed(() => {
   const host = clientHostname.value
-  if (!host || host === 'Local Device') return 'Local'
+  if (!host || host === t('common.localDevice')) return t('common.local')
   if (host.includes('-Air')) return host.replace('-Air', '')
   if (host.length > 14) return host.slice(0, 12) + '..'
   return host
 })
 
 function formatSyncTime(d: Date): string {
-  if (!d) return 'just now'
+  if (!d) return t('common.justNow')
   const pad = (n: number) => (n < 10 ? '0' + n : String(n))
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
@@ -230,18 +241,18 @@ function normalizeStatusClass(s?: string): string {
 }
 
 function formatTaskStatus(s?: string): string {
-  if (!s) return 'Ready'
+  if (!s) return t('detail.statusReady')
   const map: Record<string, string> = {
-    running: 'Running',
-    queued: 'Queued',
-    paused: 'Paused',
-    interrupted: 'Paused',
-    testing: 'Completed',
-    mr_created: 'MR Created',
-    completed: 'Completed',
-    finished: 'Completed',
-    resolved: 'Resolved',
-    failed: 'Failed'
+    running: t('detail.statusRunning'),
+    queued: t('detail.statusQueued'),
+    paused: t('detail.statusPaused'),
+    interrupted: t('detail.statusPaused'),
+    testing: t('detail.statusCompleted'),
+    mr_created: t('detail.statusMrCreated'),
+    completed: t('detail.statusCompleted'),
+    finished: t('detail.statusCompleted'),
+    resolved: t('detail.statusResolved'),
+    failed: t('detail.statusFailed')
   }
   return map[s.toLowerCase()] || s
 }
@@ -255,7 +266,7 @@ const effectiveStatusClass = computed(() => {
 const effectiveStatusLabel = computed(() => {
   const cls = normalizeStatusClass(props.task?.status)
   if (props.isBusy && cls !== 'waiting_approval' && cls !== 'running') {
-    return 'Running'
+    return t('detail.statusRunning')
   }
   return formatTaskStatus(props.task?.status)
 })
@@ -271,10 +282,19 @@ const liveMetricsLabel = computed(() => {
   }
   const steps = props.currentRoundToolSteps || 0
   if (steps > 0) {
-    parts.push(`${steps}步`)
+    parts.push(t('detail.stepSuffix', { count: steps }))
   }
   return parts.join(' · ')
 })
+
+function handleToggleLocaleFromMenu() {
+  toggleLocale()
+  if (props.showActionMenu !== undefined && props.showActionMenu) {
+    emit('toggleMenu')
+  } else {
+    internalShowMenu.value = false
+  }
+}
 
 function triggerAction(actionName: 'togglePin' | 'rename' | 'copyThreadId' | 'openChanges' | 'openFiles' | 'toggleArchive' | 'promptDelete') {
   if (props.showActionMenu !== undefined && props.showActionMenu) {

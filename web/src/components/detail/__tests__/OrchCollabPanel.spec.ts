@@ -39,8 +39,8 @@ describe('OrchCollabPanel', () => {
 
     const btn = wrapper.find('.orch-parent-btn')
     expect(btn.exists()).toBe(true)
-    expect(btn.text()).toContain('返回主控会话')
-    expect(btn.text()).toContain('第 2/6 轮')
+    expect(btn.text()).toContain('Back to Parent Session')
+    expect(btn.text()).toContain('Round 2/6')
     await btn.trigger('click')
     expect(wrapper.emitted('open-task')?.[0]).toEqual(['parent-99'])
   })
@@ -81,8 +81,8 @@ describe('OrchCollabPanel', () => {
     })
 
     expect(wrapper.find('.orch-child-list').exists()).toBe(true)
-    expect(wrapper.find('.orch-summary-text').text()).toContain('1 运行中')
-    expect(wrapper.find('.orch-summary-text').text()).toContain('1 待审批')
+    expect(wrapper.find('.orch-summary-text').text()).toContain('1 running')
+    expect(wrapper.find('.orch-summary-text').text()).toContain('1 waiting approval')
     const items = wrapper.findAll('.orch-child-item')
     expect(items[0].text()).toContain('Running unit tests')
     expect(items[1].text()).toContain('Needs approval to push branch')

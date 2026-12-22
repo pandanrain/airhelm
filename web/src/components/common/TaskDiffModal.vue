@@ -14,10 +14,10 @@
             class="btn-rollback-all"
             :class="{ 'is-armed': rollbackArmed }"
             :disabled="actionSubmitting || rollingBack"
-            :title="rollbackArmed ? '再次点击确认回滚全部改动至基线' : '回滚本轮全部代码改动至基线'"
+            :title="rollbackArmed ? t('diff.rollbackAllArmedTitle') : t('diff.rollbackAllTitle')"
             @click.stop="handleRollbackAllClick"
           >
-            {{ rollingBack ? '回滚中…' : (rollbackArmed ? '确认回滚全部?' : '回滚全部') }}
+            {{ rollingBack ? t('diff.rollingBack') : (rollbackArmed ? t('diff.confirmRollbackAll') : t('diff.rollbackAll')) }}
           </button>
         </div>
         <div class="head-repo-stats">
@@ -26,7 +26,7 @@
             <span class="head-repo-chevron">▾</span>
           </div>
           <div class="head-unstaged-stats">
-            <span class="unstaged-label">{{ diffBlocks.length }} files</span>
+            <span class="unstaged-label">{{ t('diff.filesCount', { count: diffBlocks.length }) }}</span>
             <span class="stat-green font-mono">+{{ diffStats.add }}</span>
             <span class="stat-red font-mono">-{{ diffStats.del }}</span>
           </div>
@@ -37,7 +37,7 @@
             v-if="diffBlocks.length > 0"
             type="button"
             class="btn-diff-head-action"
-            :title="areAllFilesExpanded ? '折叠全部明细' : '展开全部明细'"
+            :title="areAllFilesExpanded ? t('diff.collapseAll') : t('diff.expandAll')"
             @click="toggleTopExpandCollapse"
           >
             <svg v-if="areAllFilesExpanded" class="head-action-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -50,7 +50,7 @@
           <button
             type="button"
             class="btn-diff-head-action btn-close-x"
-            title="关闭审查"
+            :title="t('diff.closeReview')"
             @click="$emit('update:modelValue', false)"
           >
             <svg class="head-action-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -70,7 +70,7 @@
             :class="{ 'is-active': diffTab === 'modified' }"
             @click="diffTab = 'modified'"
           >
-            Modified
+            {{ t('diff.tabModified') }}
           </button>
           <button
             type="button"
@@ -78,16 +78,28 @@
             :class="{ 'is-active': diffTab === 'all' }"
             @click="diffTab = 'all'"
           >
-            All Files ({{ diffBlocks.length }})
+            {{ t('diff.tabAllFiles', { count: diffBlocks.length }) }}
           </button>
         </div>
+
+        <button
+          v-if="diffTab === 'modified' && diffBlocks.length > 0"
+          type="button"
+          class="btn-wrap-toggle"
+          :class="{ 'is-active': wrapLines }"
+          :aria-pressed="wrapLines"
+          :title="wrapLines ? t('diff.unwrapLines') : t('diff.wrapLines')"
+          @click="wrapLines = !wrapLines"
+        >
+          {{ t('diff.wrapBtn') }}
+        </button>
 
         <div v-if="diffTab === 'modified' && diffBlocks.length > 1" class="file-nav-bar">
           <button
             type="button"
             class="btn-file-nav"
             :disabled="activeFileIndex <= 0"
-            title="上一个文件"
+            :title="t('diff.prevFile')"
             @click="jumpRelativeFile(-1)"
           >
             ‹
@@ -97,7 +109,7 @@
             type="button"
             class="btn-file-nav"
             :disabled="activeFileIndex >= diffBlocks.length - 1"
-            title="下一个文件"
+            :title="t('diff.nextFile')"
             @click="jumpRelativeFile(1)"
           >
             ›
@@ -110,7 +122,7 @@
         <!-- 分支 A: Modified (代码变动明细与差异比对) -->
         <div v-if="diffTab === 'modified'" class="codex-files-list">
           <div v-if="diffBlocks.length === 0" class="codex-empty-diff">
-            <span>暂无代码修改 (工作区干净)</span>
+            <span>{{ t('diff.emptyDiff') }}</span>
           </div>
 
           <!-- 文件卡片项：灰底圆角卡片，支持原地手风琴展开 diff hunks 与单文件回滚 -->
@@ -139,22 +151,21 @@
                   class="btn-file-revert"
                   :class="{ 'is-armed': armedRevertFile === block.filename }"
                   :disabled="actionSubmitting || revertingFile === block.filename"
-                  :title="armedRevertFile === block.filename ? '再次点击确认还原此文件' : `还原 ${block.basename}`"
+                  :title="armedRevertFile === block.filename ? t('diff.revertArmedTitle') : t('diff.revertTitle', { file: block.basename })"
                   @click.stop="handleRevertFileClick(block.filename)"
                 >
-                  {{ revertingFile === block.filename ? '还原中…' : (armedRevertFile === block.filename ? '确认还原?' : '还原') }}
+                  {{ revertingFile === block.filename ? t('diff.reverting') : (armedRevertFile === block.filename ? t('diff.confirmRevert') : t('diff.revert')) }}
                 </button>
-                <!-- 路径提示按钮 -->
+                <!-- 一键复制文件路径按钮 -->
                 <button
                   type="button"
                   class="btn-file-external"
-                  title="文件完整路径"
-                  @click.stop="toast.info(`路径: ${block.filename}`)"
+                  :title="t('diff.filePathTitle')"
+                  @click.stop="copyFilePath(block.filename)"
                 >
                   <svg class="ext-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
-                    <polyline points="15 3 21 3 21 9"/>
-                    <line x1="10" y1="14" x2="21" y2="3"/>
+                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
                   </svg>
                 </button>
               </div>
@@ -183,9 +194,31 @@
                   </div>
                 </div>
 
-                <!-- Hunk 代码行双栏展示 (含大 Hunk > 120 行性能截断保护) -->
+                <!-- Hunk 代码行展示：默认双栏横滚，开启折行时采用行号与代码同行的软折行布局避免行号错位 -->
                 <template v-if="!isHunkCollapsed(`${block.filename}-${hIdx}`)">
-                  <div class="hunk-diff-viewer">
+                  <div v-if="wrapLines" class="hunk-diff-viewer is-wrapped font-mono">
+                    <div
+                      v-for="(line, lIdx) in getVisibleHunkLines(hunk.lines, `${block.filename}-${hIdx}`)"
+                      :key="lIdx"
+                      class="diff-wrapped-row"
+                      :class="['line-' + line.type]"
+                    >
+                      <div class="diff-wrapped-gutter">
+                        <span class="num-col old-col">{{ line.oldLineNo ?? '' }}</span>
+                        <span class="num-col new-col">{{ line.newLineNo ?? '' }}</span>
+                        <span class="sign-col">
+                          <span v-if="line.type === 'add'">+</span>
+                          <span v-else-if="line.type === 'del'">-</span>
+                          <span v-else>&nbsp;</span>
+                        </span>
+                      </div>
+                      <div class="diff-code-row is-wrapped" :class="['line-' + line.type]">
+                        <span v-if="line.html" v-html="line.html"></span>
+                        <span v-else>{{ line.content || ' ' }}</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div v-else class="hunk-diff-viewer">
                     <!-- 左侧固定行号栏 -->
                     <div class="diff-gutter-col font-mono">
                       <div
@@ -228,7 +261,7 @@
                       class="btn-expand-hunk-lines"
                       @click.stop="expandFullHunk(`${block.filename}-${hIdx}`)"
                     >
-                      展开剩余 {{ hunk.lines.length - MAX_VISIBLE_HUNK_LINES }} 行 (共 {{ hunk.lines.length }} 行)
+                      {{ t('diff.expandLines', { remaining: hunk.lines.length - MAX_VISIBLE_HUNK_LINES, total: hunk.lines.length }) }}
                     </button>
                   </div>
                 </template>
@@ -240,12 +273,12 @@
         <!-- 分支 B: All Files (工作区改动文件清单列表与总览) -->
         <div v-else class="codex-all-files-view">
           <div v-if="diffBlocks.length === 0" class="codex-empty-diff">
-            <span>暂无变动文件</span>
+            <span>{{ t('diff.emptyFiles') }}</span>
           </div>
           <div v-else class="all-files-container">
             <div class="all-files-header-meta">
-              <span class="af-count">共 {{ diffBlocks.length }} 个修改文件</span>
-              <span class="af-tip">点击条目快速跳转至代码 Diff</span>
+              <span class="af-count">{{ t('diff.modifiedCount', { count: diffBlocks.length }) }}</span>
+              <span class="af-tip">{{ t('diff.clickToJump') }}</span>
             </div>
             <div class="all-files-list">
               <div
@@ -280,6 +313,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onUnmounted } from 'vue'
 import { toast } from '@agent/utils/toast'
+import { t } from '@agent/i18n'
 import { parseDiffStats, parseDiffBlocks, type DiffFileBlock, type DiffLine } from '@agent/utils/agentChat'
 
 const MAX_VISIBLE_HUNK_LINES = 120
@@ -317,6 +351,7 @@ watch(
 )
 
 const isDiffFullscreen = ref(false)
+const wrapLines = ref(false)
 const expandedDiffFiles = ref<Record<string, boolean>>({})
 const collapsedHunks = ref<Record<string, boolean>>({})
 const expandedLargeHunks = ref<Record<string, boolean>>({})
@@ -469,6 +504,39 @@ function getVisibleHunkLines(lines: DiffLine[], key: string): DiffLine[] {
 
 function expandFullHunk(key: string) {
   expandedLargeHunks.value[key] = true
+}
+
+async function copyFilePath(filename: string) {
+  if (!filename) return
+  let copied = false
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(filename)
+      copied = true
+    }
+  } catch {
+    // Fallback below
+  }
+  if (!copied && typeof document !== 'undefined') {
+    try {
+      const ta = document.createElement('textarea')
+      ta.value = filename
+      ta.setAttribute('readonly', '')
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      copied = document.execCommand('copy')
+      document.body.removeChild(ta)
+    } catch {
+      copied = false
+    }
+  }
+  if (copied) {
+    toast.success(t('diff.pathCopied', { path: filename }))
+  } else {
+    toast.info(t('diff.pathToast', { path: filename }))
+  }
 }
 </script>
 
@@ -691,6 +759,27 @@ function expandFullHunk(key: string) {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
 }
 
+.btn-wrap-toggle {
+  height: 31px;
+  padding: 0 9px;
+  border-radius: 9px;
+  border: 1px solid var(--agent-border, #e4e4e7);
+  background: var(--agent-soft, #f4f4f5);
+  color: var(--agent-text-secondary, #52525b);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  touch-action: manipulation;
+  transition: all 0.15s ease;
+}
+
+.btn-wrap-toggle.is-active {
+  background: var(--agent-blue-surface, #eff6ff);
+  border-color: var(--agent-blue-border, #93c5fd);
+  color: var(--agent-blue-text, #2563eb);
+}
+
 .file-nav-bar {
   display: inline-flex;
   align-items: center;
@@ -757,7 +846,7 @@ function expandFullHunk(key: string) {
   background: var(--agent-soft, #f4f4f5);
   border: 1px solid var(--agent-border, #e4e4e7);
   border-radius: 12px;
-  overflow: hidden;
+  overflow: clip;
   transition: all 0.15s ease;
 }
 
@@ -771,11 +860,14 @@ function expandFullHunk(key: string) {
 }
 
 .file-card-header {
+  position: sticky;
+  top: 0;
+  z-index: 4;
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 12px 14px;
-  background: transparent;
+  background: var(--agent-soft, #f4f4f5);
   cursor: pointer;
   touch-action: manipulation;
   user-select: none;
@@ -948,6 +1040,65 @@ function expandFullHunk(key: string) {
   background: var(--agent-surface, #ffffff);
   overflow: hidden;
   position: relative;
+}
+
+.hunk-diff-viewer.is-wrapped {
+  flex-direction: column;
+}
+
+.diff-wrapped-row {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  background: var(--agent-surface, #ffffff);
+}
+
+.diff-wrapped-row.line-add {
+  background: var(--agent-green-surface, #e6ffec);
+}
+
+.diff-wrapped-row.line-del {
+  background: var(--agent-red-surface, #ffebe9);
+}
+
+.diff-wrapped-gutter {
+  width: 72px;
+  min-width: 72px;
+  max-width: 72px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-start;
+  padding: 2px 4px;
+  box-sizing: border-box;
+  font-size: 10.5px;
+  line-height: 18px;
+  background: var(--agent-canvas, #f8fafc);
+  border-right: 1px solid var(--agent-border, #e5e7eb);
+  border-left: 3px solid transparent;
+  user-select: none;
+}
+
+.diff-wrapped-row.line-add .diff-wrapped-gutter {
+  background: var(--agent-green-surface, #dafbe1);
+  border-left-color: #22c55e;
+}
+
+.diff-wrapped-row.line-del .diff-wrapped-gutter {
+  background: var(--agent-red-surface, #ffd7d5);
+  border-left-color: #ef4444;
+}
+
+.diff-code-row.is-wrapped {
+  height: auto;
+  min-height: 22px;
+  width: auto;
+  min-width: 0;
+  flex: 1;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  padding: 1px 8px;
+  line-height: 20px;
 }
 
 .hunk-expand-more-bar {

@@ -43,7 +43,7 @@
             <span v-if="sourceTotalCount > 0" class="nav-badge is-source">{{ sourceTotalCount }}</span>
           </button>
           <button
-            v-if="agentAuth.authenticated && showAlertBell"
+            v-if="agentAuth.authenticated"
             type="button"
             class="btn-nav-action btn-nav-alerts"
             :class="{ 'is-active': alertsBellActive }"
@@ -143,7 +143,7 @@
     </header>
 
     <div v-if="agentAuth.authenticated" class="codex-subbar">
-      <div class="device-toolbar" role="group" aria-label="会话与设备">
+      <div class="device-toolbar" role="group" :aria-label="t('tasks.deviceToolbarAria')">
         <button
           type="button"
           class="subbar-pill subbar-filter-pill"
@@ -167,7 +167,7 @@
             v-if="agentAuth.isDeviceOwner(device.deviceId)"
             type="button"
             class="btn-device-status-icon"
-            :aria-label="`${deviceDisplayName(device)}：${device.online ? '在线' : '离线'}，查看体检`"
+            :aria-label="t('tasks.deviceStatusHealthAria', { name: deviceDisplayName(device), status: device.online ? t('common.online') : t('common.offline') })"
             @click="openDoctorDrawer(device)"
           >
             <span class="device-dot"></span>
@@ -175,7 +175,7 @@
           <span
             v-else
             class="btn-device-status-icon"
-            :aria-label="`${deviceDisplayName(device)}：${device.online ? '在线' : '离线'}`"
+            :aria-label="t('tasks.deviceStatusAria', { name: deviceDisplayName(device), status: device.online ? t('common.online') : t('common.offline') })"
           >
             <span class="device-dot"></span>
           </span>
@@ -183,11 +183,11 @@
             type="button"
             class="btn-device-switch-body"
             :aria-pressed="device.deviceId === selectedDeviceId"
-            :title="device.grant?.role === 'share' ? `${deviceDisplayName(device)} (受限分享: ${device.grant.approvalCeiling || 'read-only'})` : deviceDisplayName(device)"
+            :title="device.grant?.role === 'share' ? t('tasks.shareTitle', { name: deviceDisplayName(device), ceiling: device.grant.approvalCeiling || 'read-only' }) : deviceDisplayName(device)"
             @click="selectDevice(device.deviceId)"
           >
             <span class="device-name">{{ deviceDisplayName(device) }}</span>
-            <span v-if="device.grant?.role === 'share'" class="device-share-pill font-mono">Share</span>
+            <span v-if="device.grant?.role === 'share'" class="device-share-pill font-mono">{{ t('tasks.shareBadge') }}</span>
           </button>
         </div>
         <button
@@ -197,7 +197,7 @@
           :aria-expanded="showDevicesSheet"
           @click="showDevicesSheet = true"
         >
-          <span>Devices</span>
+          <span>{{ t('tasks.devicesBtn') }}</span>
           <span v-if="agentAuth.devices.some(d => d.updateAvailable)" class="devices-update-dot" aria-hidden="true"></span>
         </button>
       </div>
@@ -206,7 +206,7 @@
     <!-- 3. 会话初始化占位 / 未配对设备引导页 -->
     <div v-if="!agentAuth.initialized" class="codex-body-scroll">
       <div class="codex-body-inner" style="display:flex;justify-content:center;padding-top:80px;color:var(--agent-text-quiet, #9ca3af);font-size:13px;">
-        Checking session...
+        {{ t('common.checkingSession') }}
       </div>
     </div>
 
@@ -223,7 +223,7 @@
           <button type="button" class="active-filter-summary" @click="showFilterSheet = true">
             <span>{{ activeFilterSummaryText }}</span>
           </button>
-          <button type="button" class="active-filter-reset" @click="clearTaskFilters">Reset</button>
+          <button type="button" class="active-filter-reset" @click="clearTaskFilters">{{ t('common.reset') }}</button>
         </div>
         <!-- A. Pinned 置顶区域 (仅在存在置顶会话时展示，无置顶时彻底隐藏不占位) -->
         <div v-if="pinnedTasks.length > 0" class="codex-section pinned-section">
@@ -256,8 +256,8 @@
             >
               <span class="row-title">{{ formatTaskTitle(task) }}</span>
               <!-- 任务状态提示：进行中旋转弧线，完成有未读蓝色小圆点 (对齐图 1 & 图 2) -->
-              <div v-if="isTaskRunning(task)" class="session-status-spinner" title="Running..."></div>
-              <div v-else-if="isTaskUnread(task)" class="session-status-dot" title="Unread update"></div>
+              <div v-if="isTaskRunning(task)" class="session-status-spinner" :title="t('section.runningTitle')"></div>
+              <div v-else-if="isTaskUnread(task)" class="session-status-dot" :title="t('section.unreadTitle')"></div>
             </div>
           </div>
         </div>
@@ -298,15 +298,15 @@
                   <svg class="folder-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
                   </svg>
-                  <span class="folder-name">{{ proj.repoName }}</span>
-                  <span v-if="proj.runningCount > 0" class="folder-running-dot" title="有任务运行中"></span>
+                  <span class="folder-name">{{ proj.isUnassigned ? t('section.unassignedProject') : proj.repoName }}</span>
+                  <span v-if="proj.runningCount > 0" class="folder-running-dot" :title="t('section.runningTasksTip')"></span>
                 </div>
 
                 <div v-if="viewMode === 'active'" class="folder-row-right">
                   <button
                     type="button"
                     class="btn-folder-compose"
-                    :title="`在 ${proj.repoName} 发起排障`"
+                    :title="t('section.composeOnRepo', { repo: proj.isUnassigned ? t('section.unassignedProject') : proj.repoName })"
                     @click.stop="startChatOnProject(proj.repoName)"
                   >
                     <svg class="compose-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -337,14 +337,14 @@
                         type="button"
                         class="orch-children-pill"
                         :class="{ 'is-running': hasRunningChild(task.id) }"
-                        :title="hasRunningChild(task.id) ? `协作中：${getChildTasks(task.id).length} 个子会话运行中` : `${getChildTasks(task.id).length} 个协作子会话`"
+                        :title="hasRunningChild(task.id) ? t('section.collabRunningCount', { count: getChildTasks(task.id).length }) : t('section.collabCount', { count: getChildTasks(task.id).length })"
                         @click.stop="toggleOrchChildren(task.id)"
                       >
-                        <span>🤝 {{ hasRunningChild(task.id) ? '协作中 · ' : '' }}{{ getChildTasks(task.id).length }}</span>
+                        <span>🤝 {{ hasRunningChild(task.id) ? t('section.collabRunning') : '' }}{{ getChildTasks(task.id).length }}</span>
                       </button>
                       <!-- 任务状态提示：进行中旋转弧线，完成有未读蓝色小圆点 (对齐图 1 & 图 2) -->
-                      <div v-if="isTaskRunning(task) || hasRunningChild(task.id)" class="session-status-spinner" title="Running..."></div>
-                      <div v-else-if="isTaskUnread(task)" class="session-status-dot" title="Unread update"></div>
+                      <div v-if="isTaskRunning(task) || hasRunningChild(task.id)" class="session-status-spinner" :title="t('section.runningTitle')"></div>
+                      <div v-else-if="isTaskUnread(task)" class="session-status-dot" :title="t('section.unreadTitle')"></div>
                     </div>
                     <div v-if="expandedOrchParents[task.id] && getChildTasks(task.id).length > 0" class="orch-children-sublist">
                       <div
@@ -356,7 +356,7 @@
                         <span class="orch-child-badge">{{ child.orchLabel || child.engine }}</span>
                         <span class="orch-child-title">{{ formatTaskTitle(child) }}</span>
                         <span v-if="child.orchRound" class="orch-child-round">{{ child.orchRound }}/{{ child.orchMaxRounds || 6 }}</span>
-                        <div v-if="isTaskRunning(child)" class="session-status-spinner is-sm" title="Running..."></div>
+                        <div v-if="isTaskRunning(child)" class="session-status-spinner is-sm" :title="t('section.runningTitle')"></div>
                       </div>
                     </div>
                   </template>
@@ -376,7 +376,7 @@
             </div>
 
             <div v-if="activeProjectGroups.length === 0" class="section-empty-hint">
-              <span>{{ hasActiveTaskFilters ? 'No matching sessions' : (viewMode === 'archived' ? 'No archived sessions' : 'No project sessions') }}</span>
+              <span>{{ hasActiveTaskFilters ? t('section.noMatchingSessions') : (viewMode === 'archived' ? t('section.noArchivedSessions') : t('section.noProjectSessions')) }}</span>
             </div>
 
             <!-- 2. 无会话的项目极简折叠展开 (点击『More (N)』展开/收起) -->
@@ -405,14 +405,14 @@
                       <svg class="folder-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
                       </svg>
-                      <span class="folder-name">{{ proj.repoName }}</span>
+                      <span class="folder-name">{{ proj.isUnassigned ? t('section.unassignedProject') : proj.repoName }}</span>
                     </div>
 
                     <div class="folder-row-right">
                       <button
                         type="button"
                         class="btn-folder-compose"
-                        :title="`在 ${proj.repoName} 发起排障`"
+                        :title="t('section.composeOnRepo', { repo: proj.isUnassigned ? t('section.unassignedProject') : proj.repoName })"
                         @click.stop="startChatOnProject(proj.repoName)"
                       >
                         <svg class="compose-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -454,7 +454,7 @@
               <button
                 type="button"
                 class="btn-folder-compose"
-                title="发起全新会话"
+                :title="t('section.newSession')"
                 @click.stop="startChatGlobal"
               >
                 <svg class="compose-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -483,14 +483,14 @@
                   type="button"
                   class="orch-children-pill"
                   :class="{ 'is-running': hasRunningChild(task.id) }"
-                  :title="hasRunningChild(task.id) ? `协作中：${getChildTasks(task.id).length} 个子会话运行中` : `${getChildTasks(task.id).length} 个协作子会话`"
+                  :title="hasRunningChild(task.id) ? t('section.collabRunningCount', { count: getChildTasks(task.id).length }) : t('section.collabCount', { count: getChildTasks(task.id).length })"
                   @click.stop="toggleOrchChildren(task.id)"
                 >
-                  <span>🤝 {{ hasRunningChild(task.id) ? '协作中 · ' : '' }}{{ getChildTasks(task.id).length }}</span>
+                  <span>🤝 {{ hasRunningChild(task.id) ? t('section.collabRunning') : '' }}{{ getChildTasks(task.id).length }}</span>
                 </button>
                 <!-- 任务状态提示：进行中旋转弧线，完成有未读蓝色小圆点 (对齐图 1 & 图 2) -->
-                <div v-if="isTaskRunning(task) || hasRunningChild(task.id)" class="session-status-spinner" title="Running..."></div>
-                <div v-else-if="isTaskUnread(task)" class="session-status-dot" title="Unread update"></div>
+                <div v-if="isTaskRunning(task) || hasRunningChild(task.id)" class="session-status-spinner" :title="t('section.runningTitle')"></div>
+                <div v-else-if="isTaskUnread(task)" class="session-status-dot" :title="t('section.unreadTitle')"></div>
               </div>
               <div v-if="expandedOrchParents[task.id] && getChildTasks(task.id).length > 0" class="orch-children-sublist">
                 <div
@@ -502,12 +502,12 @@
                   <span class="orch-child-badge">{{ child.orchLabel || child.engine }}</span>
                   <span class="orch-child-title">{{ formatTaskTitle(child) }}</span>
                   <span v-if="child.orchRound" class="orch-child-round">{{ child.orchRound }}/{{ child.orchMaxRounds || 6 }}</span>
-                  <div v-if="isTaskRunning(child)" class="session-status-spinner is-sm" title="Running..."></div>
+                  <div v-if="isTaskRunning(child)" class="session-status-spinner is-sm" :title="t('section.runningTitle')"></div>
                 </div>
               </div>
             </template>
             <div v-if="recentTasks.length === 0" class="section-empty-hint">
-              <span>{{ hasActiveTaskFilters ? 'No matching sessions' : 'No recent sessions' }}</span>
+              <span>{{ hasActiveTaskFilters ? t('section.noMatchingSessions') : t('section.noRecentSessions') }}</span>
             </div>
           </div>
         </div>
@@ -608,7 +608,7 @@
             type="button"
             class="compose-safety-badge"
             :class="`is-${selectedApprovalMode}`"
-            :title="composerApprovalCeiling === 'read-only' ? 'Shared Read-only access (locked)' : `Safety mode: ${selectedApprovalMode} (click to cycle)`"
+            :title="composerApprovalCeiling === 'read-only' ? t('composer.safetyLocked') : t('composer.safetyCycle', { mode: selectedApprovalMode })"
             @click="cycleApprovalMode"
           >
             <span class="safety-dot" aria-hidden="true"></span>
@@ -630,7 +630,7 @@
         <div class="platform-sheet-content" @click.stop>
           <div class="sheet-indicator-bar"></div>
           <div class="sheet-header">
-            <span class="sheet-title">Select Platform</span>
+            <span class="sheet-title">{{ t('tasks.selectPlatform') }}</span>
           </div>
           <div class="sheet-options-list">
             <button
@@ -716,28 +716,28 @@
         <div class="platform-sheet-content" @click.stop>
           <div class="sheet-indicator-bar"></div>
           <div class="sheet-header filter-sheet-header">
-            <span class="sheet-title">Sessions &amp; Search</span>
+            <span class="sheet-title">{{ t('tasks.sessionsAndSearch') }}</span>
             <button
               v-if="hasNonDefaultSessionScope"
               type="button"
               class="btn-sheet-reset"
               @click="clearTaskFilters"
-            >Reset</button>
+            >{{ t('common.reset') }}</button>
           </div>
           <div class="filter-sheet-search-box">
             <input
               v-model="searchQuery"
               type="search"
               class="filter-sheet-search-input"
-              placeholder="Search sessions or projects..."
-              aria-label="Search sessions"
+              :placeholder="t('tasks.searchPlaceholder')"
+              :aria-label="t('tasks.searchAria')"
               @keydown.enter="showFilterSheet = false"
             />
             <button
               v-if="searchQuery"
               type="button"
               class="filter-sheet-search-clear"
-              aria-label="Clear search"
+              :aria-label="t('tasks.clearSearch')"
               @click="searchQuery = ''"
             >✕</button>
           </div>
@@ -782,16 +782,16 @@
           </div>
           <div class="sheet-options-list">
             <button type="button" class="sheet-option-item" @click="handleSheetPin">
-              <span class="opt-label">{{ actionSheetTask.isPinned ? 'Unpin Session' : 'Pin Session' }}</span>
-              <span class="action-sheet-icon">{{ actionSheetTask.isPinned ? 'Unpin' : 'Pin' }}</span>
+              <span class="opt-label">{{ actionSheetTask.isPinned ? t('tasks.unpinSession') : t('tasks.pinSession') }}</span>
+              <span class="action-sheet-icon">{{ actionSheetTask.isPinned ? t('detail.unpin') : t('detail.pin') }}</span>
             </button>
             <button type="button" class="sheet-option-item" @click="handleSheetRename">
-              <span class="opt-label">Rename Session</span>
-              <span class="action-sheet-icon">Edit</span>
+              <span class="opt-label">{{ t('tasks.renameSession') }}</span>
+              <span class="action-sheet-icon">{{ t('common.edit') }}</span>
             </button>
             <button type="button" class="sheet-option-item" @click="handleSheetArchive">
-              <span class="opt-label">{{ actionSheetTask.isArchived ? 'Restore to Active' : 'Move to Archived' }}</span>
-              <span class="action-sheet-icon">{{ actionSheetTask.isArchived ? 'Restore' : 'Archive' }}</span>
+              <span class="opt-label">{{ actionSheetTask.isArchived ? t('tasks.restoreToActive') : t('tasks.moveToArchived') }}</span>
+              <span class="action-sheet-icon">{{ actionSheetTask.isArchived ? t('common.restore') : t('common.archive') }}</span>
             </button>
             <button
               v-if="agentAuth.isDeviceOwner(actionSheetTask.deviceId)"
@@ -799,8 +799,8 @@
               class="sheet-option-item"
               @click="handleSheetDelete"
             >
-              <span class="opt-label action-sheet-danger">{{ actionSheetTask.isExternalMirror ? 'Remove from Console' : 'Delete Session' }}</span>
-              <span class="action-sheet-icon action-sheet-danger">Delete</span>
+              <span class="opt-label action-sheet-danger">{{ actionSheetTask.isExternalMirror ? t('tasks.removeFromConsole') : t('tasks.deleteSession') }}</span>
+              <span class="action-sheet-icon action-sheet-danger">{{ t('common.delete') }}</span>
             </button>
           </div>
         </div>
@@ -836,6 +836,15 @@
       @saved="onDeviceConfigSaved"
     />
 
+    <!-- 通知中心抽屉 -->
+    <NotificationCenterDrawer
+      v-model="showNotificationDrawer"
+      :tasks="tasks"
+      :is-task-unread="isTaskUnread"
+      :format-task-title="formatTaskTitle"
+      @open-task="openTask"
+    />
+
     <!-- 扫码/短码配对新设备弹窗 -->
     <transition name="sheet-fade">
       <div v-if="showPairModal" class="platform-sheet-mask" style="align-items:center;justify-content:center;padding:16px;" @click="closePairModal">
@@ -869,6 +878,7 @@ import SourceInboxDrawer from '@agent/components/tasks/SourceInboxDrawer.vue'
 import DeviceDoctorDrawer from '@agent/components/tasks/DeviceDoctorDrawer.vue'
 import DeviceManagerSheet from '@agent/components/tasks/DeviceManagerSheet.vue'
 import DeviceConfigModal from '@agent/components/tasks/DeviceConfigModal.vue'
+import NotificationCenterDrawer from '@agent/components/tasks/NotificationCenterDrawer.vue'
 import { deviceDisplayName } from '@agent/stores/agentAuth'
 import EngineSelectorSheet from '@agent/components/common/EngineSelectorSheet.vue'
 import RepoSelectorSheet from '@agent/components/common/RepoSelectorSheet.vue'
@@ -881,12 +891,9 @@ import ChatInputBar, { type AttachedFile } from '@agent/components/detail/ChatIn
 import type { AgentTask } from '@agent/api/agent'
 import {
   canUseBrowserNotifications,
-  ensureWebPushSubscription,
   getNotificationPermission,
   isIOSHomeScreenRequired,
-  setTaskAlertsEnabled,
   taskAlertsEnabled,
-  webPushError,
   webPushSubscribed
 } from '@agent/utils/notifications'
 
@@ -936,6 +943,7 @@ onActivated(() => {
 const showFilterSheet = ref(false)
 const showSettingsMenu = ref(false)
 const showDeviceConfigModal = ref(false)
+const showNotificationDrawer = ref(false)
 const settingsMenuRef = ref<HTMLElement | null>(null)
 const showEnvMenu = ref(false)
 const envMenuRef = ref<HTMLElement | null>(null)
@@ -1013,11 +1021,10 @@ const sourceTotalCount = computed(() =>
 )
 const sourcesButtonTitle = computed(() => {
   if (sourcePlugins.value.length === 1) {
-    return sourcePlugins.value[0].description || sourcePlugins.value[0].name || '数据源收件箱'
+    return sourcePlugins.value[0].description || sourcePlugins.value[0].name || t('tasks.sourcesInbox')
   }
-  return `数据源收件箱 (${sourcePlugins.value.length})`
+  return t('tasks.sourcesInboxCount', { count: sourcePlugins.value.length })
 })
-const showAlertBell = canUseBrowserNotifications() || isIOSHomeScreenRequired()
 const alertsBellActive = computed(() => canUseBrowserNotifications() && taskAlertsEnabled.value && getNotificationPermission() === 'granted' && webPushSubscribed.value)
 const alertsBellDotClass = computed(() => {
   if (alertsBellActive.value) return 'is-ok'
@@ -1025,39 +1032,17 @@ const alertsBellDotClass = computed(() => {
   return ''
 })
 const alertsBellTitle = computed(() => {
-  if (isIOSHomeScreenRequired()) return 'Add to Home Screen in Safari to enable Web Push alerts'
-  if (getNotificationPermission() === 'denied') return 'Notifications blocked in browser settings'
-  if (alertsBellActive.value) return 'Web Push alerts active (click to manage or test)'
-  if (taskAlertsEnabled.value && getNotificationPermission() === 'granted') return 'Web Push not subscribed yet (click to retry)'
-  return 'Enable Web Push task & approval alerts'
+  if (isIOSHomeScreenRequired()) return t('tasks.pushIosTip')
+  if (!canUseBrowserNotifications()) return t('notifyDrawer.title')
+  if (getNotificationPermission() === 'denied') return t('tasks.pushBlockedTip')
+  if (alertsBellActive.value) return t('tasks.pushActiveTip')
+  if (taskAlertsEnabled.value && getNotificationPermission() === 'granted') return t('tasks.pushNotSubscribedTip')
+  return t('tasks.pushEnableTip')
 })
-async function handleAlertBellClick() {
-  if (isIOSHomeScreenRequired() || getNotificationPermission() === 'denied' || alertsBellActive.value) {
-    showDevicesSheet.value = true
-    return
-  }
-  if (taskAlertsEnabled.value && getNotificationPermission() === 'granted' && !webPushSubscribed.value) {
-    const ok = await ensureWebPushSubscription()
-    if (ok) {
-      toast.success('Web Push alerts connected')
-    } else {
-      toast.warning(webPushError.value || 'Web Push failed to subscribe')
-      showDevicesSheet.value = true
-    }
-    return
-  }
-  const res = await setTaskAlertsEnabled(true)
-  if (res.ok && res.webPush) {
-    toast.success('Web Push alerts enabled')
-  } else if (res.ok) {
-    toast.warning(webPushError.value || 'Browser alerts enabled, Web Push inactive')
-    showDevicesSheet.value = true
-  } else if (res.permission === 'denied') {
-    toast.warning('Notifications blocked in browser settings')
-    showDevicesSheet.value = true
-  } else {
-    showDevicesSheet.value = true
-  }
+function handleAlertBellClick() {
+  showSettingsMenu.value = false
+  showEnvMenu.value = false
+  showNotificationDrawer.value = true
 }
 const actionSheetTask = ref<AgentTask | null>(null)
 const modalTargetTask = ref<AgentTask | null>(null)
@@ -1169,36 +1154,36 @@ async function handleConfirmHomeDelete() {
     await deleteTaskSession(target)
     showHomeDeleteModal.value = false
   } catch (err: any) {
-    toast.error(err?.message || 'Failed to delete session')
+    toast.error(err?.message || t('tasks.deleteFailed'))
   } finally {
     homeModalDeleting.value = false
   }
 }
 
 const sessionViewOptions = computed(() => [
-  { value: 'all' as const, label: 'All Active', desc: 'All active sessions', count: activeTasksCount.value },
-  { value: 'running' as const, label: 'Running', desc: 'Sessions currently running', count: runningTasksCount.value },
-  { value: 'unread' as const, label: 'Unread', desc: 'Sessions with unread updates', count: unreadTasksCount.value },
-  { value: 'archived' as const, label: 'Archived', desc: 'Archived sessions (last 90 days)', count: archivedTasksCount.value }
+  { value: 'all' as const, label: t('tasks.allActive'), desc: t('tasks.allActiveDesc'), count: activeTasksCount.value },
+  { value: 'running' as const, label: t('tasks.runningFilter'), desc: t('tasks.runningDesc'), count: runningTasksCount.value },
+  { value: 'unread' as const, label: t('tasks.unreadFilter'), desc: t('tasks.unreadDesc'), count: unreadTasksCount.value },
+  { value: 'archived' as const, label: t('tasks.archivedFilter'), desc: t('tasks.archivedDesc'), count: archivedTasksCount.value }
 ])
 
 const sessionFilterPillLabel = computed(() => {
-  if (sessionView.value === 'archived') return 'Archived'
-  if (sessionView.value === 'running') return 'Running'
-  if (sessionView.value === 'unread') return 'Unread'
-  if (searchQuery.value.trim()) return 'Filtered'
-  return 'All'
+  if (sessionView.value === 'archived') return t('tasks.archivedFilter')
+  if (sessionView.value === 'running') return t('tasks.runningFilter')
+  if (sessionView.value === 'unread') return t('tasks.unreadFilter')
+  if (searchQuery.value.trim()) return t('tasks.filteredLabel')
+  return t('tasks.allFilter')
 })
 
 const activeFilterSummaryText = computed(() => {
   const parts: string[] = []
-  if (sessionView.value === 'archived') parts.push('Archived')
-  else if (sessionView.value === 'running') parts.push('Running')
-  else if (sessionView.value === 'unread') parts.push('Unread')
-  else parts.push('All Active')
+  if (sessionView.value === 'archived') parts.push(t('tasks.archivedFilter'))
+  else if (sessionView.value === 'running') parts.push(t('tasks.runningFilter'))
+  else if (sessionView.value === 'unread') parts.push(t('tasks.unreadFilter'))
+  else parts.push(t('tasks.allActive'))
   const q = searchQuery.value.trim()
   if (q) parts.push(`"${q}"`)
-  return `Showing: ${parts.join(' · ')}`
+  return t('tasks.showingPrefix', { summary: parts.join(' · ') })
 })
 
 function onSelectSessionView(view: 'all' | 'running' | 'unread' | 'archived') {

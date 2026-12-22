@@ -1,4 +1,6 @@
+import { watch } from 'vue'
 import { createRouter, createWebHistory } from 'vue-router'
+import { locale, t } from '@agent/i18n'
 
 export const agentPageBase = import.meta.env.BASE_URL
 
@@ -20,27 +22,35 @@ export function createAgentRouter() {
         path: '/rooms',
         name: 'agent-rooms',
         component: () => import('@agent/views/RoomsView.vue'),
-        meta: { title: 'Agent 群聊 · Airhelm' },
+        meta: { titleKey: 'route.rooms' },
       },
       {
         path: '/rooms/:id',
         name: 'agent-room-chat',
         component: () => import('@agent/views/RoomChatView.vue'),
-        meta: { title: '群聊 · Airhelm' },
+        meta: { titleKey: 'route.roomChat' },
       },
       {
         path: '/about',
         name: 'agent-landing',
         component: () => import('@agent/views/LandingView.vue'),
-        meta: { title: 'Airhelm · Remote Agent Control Plane' },
+        meta: { titleKey: 'route.landing' },
       },
     ],
   })
 
+  const applyRouteTitle = (titleKey?: unknown) => {
+    document.title = typeof titleKey === 'string' ? t(titleKey) : t('route.home')
+  }
+
   router.afterEach((to, _from, failure) => {
     if (!failure) {
-      document.title = typeof to.meta.title === 'string' ? to.meta.title : 'Airhelm'
+      applyRouteTitle(to.meta.titleKey)
     }
+  })
+
+  watch(locale, () => {
+    applyRouteTitle(router.currentRoute.value?.meta?.titleKey)
   })
 
   return router

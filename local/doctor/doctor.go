@@ -168,7 +168,7 @@ func RunDoctor(appVersion string) *DoctorReport {
 		needsCodesign   bool
 		resolvedBin     string
 	)
-	installedPlugins := plugins.NewManager("").DiscoverManifests()
+	installedPlugins, pluginIssues := plugins.NewManager("").DiscoverWithDiagnostics()
 
 	relayURL := strings.TrimRight(strings.TrimSpace(cfg.RemoteControl.ServerURL), "/")
 	if relayURL != "" {
@@ -231,7 +231,8 @@ func RunDoctor(appVersion string) *DoctorReport {
 	}()
 
 	extMgr := engines.NewManager(cfg.WorkspaceRoot)
-	if extManifests := extMgr.DiscoverManifests(); len(extManifests) > 0 {
+	extManifests, engineIssues := extMgr.DiscoverWithDiagnostics()
+	if len(extManifests) > 0 {
 		hasExtManifests = true
 		probeWG.Add(1)
 		go func() {
@@ -412,7 +413,7 @@ func RunDoctor(appVersion string) *DoctorReport {
 			Message: fmt.Sprintf("已加载 %d 个插件: %s", len(installedPlugins), strings.Join(names, ", ")),
 		})
 		fmt.Fprintf(&rawBuf, "  - 本地数据源插件: ✓ 已加载 %d 个 (%s)\n", len(installedPlugins), strings.Join(names, ", "))
-	} else {
+	} else if len(pluginIssues) == 0 {
 		cat2.Items = append(cat2.Items, CheckItem{
 			Key:     "source_plugins",
 			Title:   "本地数据源插件",
@@ -420,6 +421,34 @@ func RunDoctor(appVersion string) *DoctorReport {
 			Message: "未安装可选插件 (可在 ~/.airhelm/plugins/ 添加)",
 		})
 		fmt.Fprintf(&rawBuf, "  - 本地数据源插件: ℹ️ 未安装可选插件 (~/.airhelm/plugins/)\n")
+	}
+	for _, iss := range pluginIssues {
+		cat2.Items = append(cat2.Items, CheckItem{
+			Key:     "source_plugin_issue_" + iss.DirName + "_" + iss.Code,
+			Title:   fmt.Sprintf("数据源插件异常 (%s)", iss.DirName),
+			Status:  StatusWarn,
+			Message: iss.Message,
+			Action:  "airhelm plugin check",
+		})
+		if cat2.Status == StatusOk {
+			cat2.Status = StatusWarn
+		}
+		hasWarn = true
+		fmt.Fprintf(&rawBuf, "  - 数据源插件异常 (%s): ⚠️ %s (运行 `airhelm plugin check` 查看详情)\n", iss.DirName, iss.Message)
+	}
+	for _, iss := range engineIssues {
+		cat2.Items = append(cat2.Items, CheckItem{
+			Key:     "engine_plugin_issue_" + iss.DirName + "_" + iss.Code,
+			Title:   fmt.Sprintf("外部引擎插件异常 (%s)", iss.DirName),
+			Status:  StatusWarn,
+			Message: iss.Message,
+			Action:  "airhelm engine check",
+		})
+		if cat2.Status == StatusOk {
+			cat2.Status = StatusWarn
+		}
+		hasWarn = true
+		fmt.Fprintf(&rawBuf, "  - 外部引擎插件异常 (%s): ⚠️ %s (运行 `airhelm engine check` 查看详情)\n", iss.DirName, iss.Message)
 	}
 
 	// 动态检测本机已安装的 IDE 并检查其 MCP 注入状态

@@ -9,16 +9,16 @@
           <div class="doctor-icon-box">🩺</div>
           <div class="doctor-titles">
             <div class="doctor-title-row">
-              <span class="doctor-title">设备环境与健康体检</span>
+              <span class="doctor-title">{{ t('doctor.title') }}</span>
               <span class="doctor-badge-cmd">airhelm doctor</span>
             </div>
             <div class="doctor-sub-row">
-              <span class="host-pill" :class="isOnline ? 'is-online' : 'is-offline'" :title="currentHostname || '本地 Mac 设备'">
+              <span class="host-pill" :class="isOnline ? 'is-online' : 'is-offline'" :title="currentHostname || t('doctor.localMac')">
                 <span class="dot"></span>
-                <span class="host-name-text">{{ currentHostname || '本地 Mac 设备' }}</span>
+                <span class="host-name-text">{{ currentHostname || t('doctor.localMac') }}</span>
               </span>
               <span v-if="reportVersion" class="ver-pill">v{{ reportVersion }}</span>
-              <span v-if="formattedTime" class="time-pill">体检于 {{ formattedTime }}</span>
+              <span v-if="formattedTime" class="time-pill">{{ t('doctor.checkedAt', { time: formattedTime }) }}</span>
             </div>
           </div>
         </div>
@@ -29,13 +29,13 @@
             class="btn-doctor-refresh"
             :class="{ 'is-spinning': refreshing || loading }"
             :disabled="refreshing || loading || !isOnline"
-            title="重新执行体检"
+            :title="t('doctor.refreshTitle')"
             @click="handleRefresh"
           >
             <span class="refresh-icon">🔄</span>
-            <span class="btn-text">刷新</span>
+            <span class="btn-text">{{ t('common.refresh') }}</span>
           </button>
-          <button type="button" class="btn-doctor-close" title="关闭" @click="close">✕</button>
+          <button type="button" class="btn-doctor-close" :title="t('common.close')" @click="close">✕</button>
         </div>
       </div>
 
@@ -47,7 +47,7 @@
           :class="{ 'is-active': activeView === 'cards' }"
           @click="activeView = 'cards'"
         >
-          <span>📋 结构化报告 ({{ report.categories?.length || 5 }}项)</span>
+          <span>{{ t('doctor.tabCards', { count: report.categories?.length || 5 }) }}</span>
         </button>
         <button
           type="button"
@@ -55,7 +55,7 @@
           :class="{ 'is-active': activeView === 'terminal' }"
           @click="activeView = 'terminal'"
         >
-          <span>🖥️ 终端原始输出 (CLI)</span>
+          <span>{{ t('doctor.tabTerminal') }}</span>
         </button>
       </div>
 
@@ -64,20 +64,20 @@
         <!-- 1. 加载中骨架 -->
         <div v-if="loading" class="doctor-loading-state">
           <div class="spinner-circle"></div>
-          <div class="loading-label">正在收集当前设备环境与健康诊断数据...</div>
+          <div class="loading-label">{{ t('doctor.loading') }}</div>
         </div>
 
         <!-- 2. 设备离线提示 -->
         <div v-else-if="!isOnline" class="doctor-offline-state">
           <div class="offline-hero-card">
             <div class="offline-icon">⚠️</div>
-            <div class="offline-title">未检测到活跃的 Airhelm 守护节点</div>
+            <div class="offline-title">{{ t('doctor.offlineTitle') }}</div>
             <div class="offline-desc">
-              当前终端尚未安装/启动独立执行节点 <code>airhelm</code> 或心跳中断，控制台无法与本地工作区建立实时控制管道。
+              {{ t('doctor.offlineDescPrefix') }} <code>airhelm</code> {{ t('doctor.offlineDescSuffix') }}
             </div>
 
             <div class="offline-action-box">
-              <div class="box-label">在本地终端中运行以下命令即可按需安装并拉起常驻守护：</div>
+              <div class="box-label">{{ t('doctor.offlineInstallHint') }}</div>
               <div class="cli-cmd-row">
                 <code class="cmd-text">{{ daemonInstallCommand }}</code>
                 <button
@@ -85,11 +85,11 @@
                   class="btn-copy-cmd"
                   @click="copyText(daemonInstallCommand, 'daemon-cmd')"
                 >
-                  {{ copiedKey === 'daemon-cmd' ? '已复制 ✓' : '复制命令' }}
+                  {{ copiedKey === 'daemon-cmd' ? t('common.copiedCheck') : t('doctor.copyCmd') }}
                 </button>
               </div>
               <div class="cmd-hint" style="font-size: 11px; opacity: 0.8; margin-top: 4px; margin-bottom: 8px;">
-                💡 若本地已安装 <code>airhelm</code>，可直接执行: <code>airhelm up -d</code>
+                {{ t('doctor.offlineUpPrefix') }} <code>airhelm</code>{{ t('doctor.offlineUpSuffix') }} <code>airhelm up -d</code>
               </div>
               <div class="cli-cmd-row mt-2">
                 <code class="cmd-text">airhelm doctor</code>
@@ -98,7 +98,7 @@
                   class="btn-copy-cmd"
                   @click="copyText('airhelm doctor', 'doctor-cmd')"
                 >
-                  {{ copiedKey === 'doctor-cmd' ? '已复制 ✓' : '复制命令' }}
+                  {{ copiedKey === 'doctor-cmd' ? t('common.copiedCheck') : t('doctor.copyCmd') }}
                 </button>
               </div>
             </div>
@@ -114,7 +114,7 @@
           >
             <div class="banner-left">
               <span class="banner-badge">
-                {{ report.overallStatus === 'ok' ? '🟢 全部通过' : report.overallStatus === 'warn' ? '🟡 存在提示' : '🔴 异常阻断' }}
+                {{ report.overallStatus === 'ok' ? t('doctor.statusOk') : report.overallStatus === 'warn' ? t('doctor.statusWarn') : t('doctor.statusError') }}
               </span>
               <span class="banner-summary-text">{{ report.summary }}</span>
             </div>
@@ -134,7 +134,7 @@
                   <span class="cat-title">{{ cat.title }}</span>
                 </div>
                 <span class="cat-status-tag" :class="`tag-${cat.status}`">
-                  {{ cat.status === 'ok' ? '✓ 就绪' : cat.status === 'warn' ? '⚠️ 待完善' : cat.status === 'error' ? '❌ 异常' : 'ℹ️ 可选' }}
+                  {{ cat.status === 'ok' ? t('doctor.catOk') : cat.status === 'warn' ? t('doctor.catWarn') : cat.status === 'error' ? t('doctor.catError') : t('doctor.catInfo') }}
                 </span>
               </div>
 
@@ -159,12 +159,12 @@
                     <button
                       type="button"
                       class="btn-item-action"
-                      :title="`复制修复命令: ${item.action}`"
+                      :title="t('doctor.copyFixCmd', { cmd: item.action })"
                       @click="copyText(item.action, item.key)"
                     >
                       <span class="action-cmd">{{ item.action }}</span>
                       <span class="action-btn-text">
-                        {{ copiedKey === item.key ? '已复制 ✓' : '复制' }}
+                        {{ copiedKey === item.key ? t('common.copiedCheck') : t('common.copy') }}
                       </span>
                     </button>
                   </div>
@@ -181,38 +181,38 @@
                 <span class="t-dot t-yellow"></span>
                 <span class="t-dot t-green"></span>
               </span>
-              <span class="terminal-title">终端原始控制台日志</span>
+              <span class="terminal-title">{{ t('doctor.rawLogsTitle') }}</span>
               <button
                 type="button"
                 class="btn-copy-raw"
                 @click="copyText(report.rawOutput || '', 'raw-output')"
               >
-                {{ copiedKey === 'raw-output' ? '已复制 ✓' : '📋 复制全部日志' }}
+                {{ copiedKey === 'raw-output' ? t('common.copiedCheck') : t('doctor.copyAllLogs') }}
               </button>
             </div>
             <pre class="doctor-terminal-box"><code>{{ report.rawOutput }}</code></pre>
           </div>
         </div>
         <div v-else class="doctor-loading-state">
-          <div>暂无体检结果，可点击刷新重试。</div>
-          <button v-if="isOnline" type="button" class="btn-footer-refresh" @click="handleRefresh">立即体检</button>
+          <div>{{ t('doctor.emptyState') }}</div>
+          <button v-if="isOnline" type="button" class="btn-footer-refresh" @click="handleRefresh">{{ t('doctor.retryNow') }}</button>
         </div>
       </div>
 
       <!-- 底部控制栏 -->
       <div class="doctor-footer">
         <div class="footer-left-tip">
-          <span>提示：体检结果来源于开发机实时环境探针与已收敛凭据。</span>
+          <span>{{ t('doctor.footerTip') }}</span>
         </div>
         <div class="footer-actions">
-          <button type="button" class="btn-footer-close" @click="close">关闭</button>
+          <button type="button" class="btn-footer-close" @click="close">{{ t('common.close') }}</button>
           <button
             type="button"
             class="btn-footer-refresh"
             :disabled="refreshing || loading || !isOnline"
             @click="handleRefresh"
           >
-            {{ refreshing ? '正在体检中...' : '重新体检' }}
+            {{ refreshing ? t('doctor.rechecking') : t('doctor.recheck') }}
           </button>
         </div>
       </div>
@@ -233,6 +233,7 @@ import {
 } from '@agent/api/agent'
 import { deviceDisplayName, useAgentAuthStore } from '@agent/stores/agentAuth'
 import { buildInstallCommand } from '@agent/utils/installCommand'
+import { t } from '@agent/i18n'
 
 const props = defineProps<{
   visible: boolean

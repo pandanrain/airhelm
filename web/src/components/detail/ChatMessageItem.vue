@@ -1,26 +1,26 @@
 <template>
-  <div class="message-turn-row" :class="msg.role === 'user' ? 'msg-user' : 'msg-assistant'">
+  <div class="message-turn-row" :class="[msg.role === 'user' ? 'msg-user' : 'msg-assistant', { 'is-latest': isLatest }]">
     <!-- 1. 用户气泡 / 协作回报气泡 -->
-    <div v-if="msg.role === 'user' && (userText || getUserImages(msg).length > 0)" class="user-bubble-row" :class="{ 'is-orch-message': msg.messageKind === 'orch_report' || msg.messageKind === 'orch_directive' }">
+    <div v-if="msg.role === 'user' && (userText || userImages.length > 0)" class="user-bubble-row" :class="{ 'is-orch-message': msg.messageKind === 'orch_report' || msg.messageKind === 'orch_directive' }">
       <div class="user-bubble-container">
         <div class="user-bubble" :class="{ 'is-orch-report': msg.messageKind === 'orch_report', 'is-orch-directive': msg.messageKind === 'orch_directive' }">
           <div v-if="msg.messageKind === 'orch_report'" class="orch-msg-header">
-            <span>🤝 来自 {{ msg.senderLabel || msg.senderEngine || '子 Agent' }} 的协作回报</span>
+            <span>{{ t('chat.orchReportFrom', { sender: msg.senderLabel || msg.senderEngine || t('chat.orchReportFallbackSender') }) }}</span>
           </div>
           <div v-else-if="msg.messageKind === 'orch_directive'" class="orch-msg-header">
-            <span>📋 来自主控 Agent 委派</span>
+            <span>{{ t('chat.orchDirectiveFrom') }}</span>
           </div>
           <!-- 图片附件横滑缩略图 (压缩尺寸、只占一行、横向溢出滑动) -->
-          <div v-if="getUserImages(msg).length > 0" class="user-images-grid">
+          <div v-if="userImages.length > 0" class="user-images-grid">
             <div
-              v-for="(img, imgIdx) in getUserImages(msg)"
+              v-for="(img, imgIdx) in userImages"
               :key="imgIdx"
               class="user-img-card"
               @click="emit('open-image', img.url, img.name)"
             >
               <img
                 :src="img.url"
-                :alt="img.name || '附件截图'"
+                :alt="img.name || t('chat.attachmentAlt')"
                 class="user-bubble-img"
                 loading="lazy"
                 referrerpolicy="no-referrer"
@@ -41,7 +41,7 @@
             type="button"
             class="btn-user-quick-copy"
             :class="{ 'is-copied': copiedUserMsgId === (msg.id || ('user-msg-' + msg.timestamp)) }"
-            title="复制消息文本"
+            :title="t('chat.copyMsgTitle')"
             @click.stop="copyUserContent(userText, msg.id || ('user-msg-' + msg.timestamp))"
           >
             <svg v-if="copiedUserMsgId !== (msg.id || ('user-msg-' + msg.timestamp))" class="user-copy-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -51,7 +51,7 @@
             <svg v-else class="user-copy-icon icon-success" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="20 6 9 17 4 12"/>
             </svg>
-            <span>{{ copiedUserMsgId === (msg.id || ('user-msg-' + msg.timestamp)) ? '已复制' : '复制' }}</span>
+            <span>{{ copiedUserMsgId === (msg.id || ('user-msg-' + msg.timestamp)) ? t('chat.copiedBtn') : t('chat.copyBtn') }}</span>
           </button>
         </div>
       </div>
@@ -65,13 +65,13 @@
           <!-- A. Text 分析 / 阶段结论 (Markdown 渲染) -->
           <div v-if="group.type === 'text' && group.part && group.part.text" class="chronological-part-wrapper part-kind-text">
             <div class="assistant-content agent-markdown-body part-text-block" @click="handleMarkdownClick">
-              <div v-html="renderMarkdown(group.part.text)"></div>
+              <div v-html="renderMarkdown(group.part.text, { streaming: Boolean(msg.isWorking) })"></div>
             </div>
           </div>
 
           <!-- B. 任务步骤检查清单卡片 (对齐 Antigravity 原生 update_steps UI) -->
           <div v-else-if="group.type === 'steps' && group.steps && group.steps.length > 0" class="chronological-part-wrapper part-kind-steps">
-            <div class="agent-steps-card" role="list" aria-label="Execution steps">
+            <div class="agent-steps-card" role="list" :aria-label="t('chat.stepsAria')">
               <div
                 v-for="(step, sIdx) in group.steps"
                 :key="'step-' + sIdx + '-' + step.title"
@@ -165,21 +165,21 @@
                     <div v-if="isToolExpanded(part.id || ('tool-' + group.id + '-' + tIdx), part.status)" class="tool-detail-drawer">
                       <div v-if="part.input" class="tool-section">
                         <div class="tool-sec-header">
-                          <span class="tool-sec-label font-mono">Input</span>
+                          <span class="tool-sec-label font-mono">{{ t('chat.inputLabel') }}</span>
                         </div>
                         <pre class="tool-code-block font-mono">{{ formatToolInputPre(part.input) }}</pre>
                       </div>
                       <div v-if="part.output" class="tool-section">
                         <div class="tool-sec-header">
-                          <span class="tool-sec-label font-mono">Output</span>
+                          <span class="tool-sec-label font-mono">{{ t('chat.outputLabel') }}</span>
                           <button
                             type="button"
                             class="btn-copy-tool-output"
-                            title="复制执行输出"
+                            :title="t('chat.copyOutputTitle')"
                             @click.stop="copyToolText(cleanToolOutput(part.output), part.id || ('tool-' + group.id + '-' + tIdx))"
                           >
-                            <span v-if="copiedToolId === (part.id || ('tool-' + group.id + '-' + tIdx))" class="copy-success-text">已复制 ✓</span>
-                            <span v-else>复制</span>
+                            <span v-if="copiedToolId === (part.id || ('tool-' + group.id + '-' + tIdx))" class="copy-success-text">{{ t('common.copiedCheck') }}</span>
+                            <span v-else>{{ t('chat.copyBtn') }}</span>
                           </button>
                         </div>
                         <pre class="tool-code-block font-mono">{{ cleanToolOutput(part.output) }}</pre>
@@ -207,7 +207,7 @@
 
         <!-- 兜底文本 -->
         <div v-if="msg.content && !hasTextPart(msg)" class="assistant-content agent-markdown-body" @click="handleMarkdownClick">
-          <div v-html="renderMarkdown(msg.content)"></div>
+          <div v-html="renderMarkdown(msg.content, { streaming: Boolean(msg.isWorking) })"></div>
         </div>
       </template>
 
@@ -216,8 +216,8 @@
         <div v-if="msg.progressLogs && msg.progressLogs.length > 0" class="worked-logs-summary" @click="toggleLogs(msg.id)">
           <div class="worked-left">
             <span class="worked-check">✓</span>
-            <span class="worked-label">Worked for {{ formatLogTime(msg.progressLogs) }}</span>
-            <span class="log-count-pill">{{ msg.progressLogs.length }} 步</span>
+            <span class="worked-label">{{ t('chat.workedFor', { time: formatLogTime(msg.progressLogs) }) }}</span>
+            <span class="log-count-pill">{{ t('chat.stepsUnit', { count: msg.progressLogs.length }) }}</span>
           </div>
           <span class="worked-arrow" :class="{ 'is-open': expandedLogs[msg.id] }">›</span>
         </div>
@@ -229,7 +229,7 @@
         </div>
 
         <div v-if="msg.content" class="assistant-content agent-markdown-body" @click="handleMarkdownClick">
-          <div v-html="renderMarkdown(msg.content)"></div>
+          <div v-html="renderMarkdown(msg.content, { streaming: Boolean(msg.isWorking) })"></div>
         </div>
       </template>
 
@@ -250,7 +250,7 @@
       <!-- Message footer: copy & timestamp -->
       <div v-if="(msg.content || (msg.parts && msg.parts.length > 0)) && !msg.isWorking" class="assistant-reaction-bar">
         <div class="reaction-icons">
-          <button type="button" class="btn-react" title="Copy response" @click="copyAssistantContent(msg.content)">
+          <button type="button" class="btn-react" :title="t('chat.responseCopyTitle')" @click="copyAssistantContent(msg.content)">
             <svg class="react-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
               <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
               <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
@@ -277,6 +277,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onUnmounted } from 'vue'
 import { toast } from '@agent/utils/toast'
+import { locale, t } from '@agent/i18n'
 import {
   renderMarkdown,
   resolveAssetUrl,
@@ -296,11 +297,14 @@ import RoundExecutionCard from '@agent/components/detail/RoundExecutionCard.vue'
 const props = defineProps<{
   msg: ChatMessage
   isLatest?: boolean
+  engine?: string
   task?: AgentTask
   actionSubmitting?: boolean
 }>()
 
+const effectiveEngine = computed(() => props.engine || props.task?.engine)
 const userText = computed(() => cleanUserText(props.msg.content))
+const userImages = computed(() => getUserImages(props.msg))
 
 const failureDisplay = computed(() => describeExecutionFailure(
   props.msg.errorMessage,
@@ -356,7 +360,7 @@ async function copyUserContent(content?: string, id?: string) {
   if (!content) return
   const copied = await copyTextToClipboard(content)
   if (!copied) {
-    toast.info('复制失败，请长按文本复制')
+    toast.info(t('chat.copyMsgFailed'))
     return
   }
   if (id) {
@@ -366,7 +370,7 @@ async function copyUserContent(content?: string, id?: string) {
       copiedUserMsgId.value = ''
     }, 1500)
   }
-  toast.success('已复制消息文本 📋')
+  toast.success(t('chat.copyMsgSuccess'))
 }
 
 async function copyToolText(text?: string, id?: string) {
@@ -392,7 +396,7 @@ function getUserImages(msg: ChatMessage): Array<{ name: string; url: string }> {
       const url = resolveAssetUrl(att)
       if (url && (att.type?.startsWith('image/') || isImageFilename(att.name) || (att as any).key)) {
         images.push({
-          name: att.name || '截图',
+          name: att.name || t('chat.screenshotAlt'),
           url
         })
       }
@@ -404,7 +408,7 @@ function getUserImages(msg: ChatMessage): Array<{ name: string; url: string }> {
     let match: RegExpExecArray | null
     while ((match = mdImgRegex.exec(msg.content)) !== null) {
       images.push({
-        name: match[1] || '截图',
+        name: match[1] || t('chat.screenshotAlt'),
         url: match[2]
       })
     }
@@ -443,7 +447,7 @@ function cleanUserText(text: string): string {
   cleaned = cleaned.replace(/!\[.*?\]\([^\s)]+\)/g, '')
   cleaned = cleaned.trim()
   if (cleaned === '排查处理附件中的问题:' || cleaned === '请参考附件中的错误信息继续排查:') {
-    return '请查看并分析附件图片内容'
+    return t('composer.analyzeImagesDetail')
   }
   return cleaned
 }
@@ -461,18 +465,18 @@ async function handleMarkdownClick(e: MouseEvent) {
     if (!codeText) return
     const copied = await copyTextToClipboard(codeText)
     if (!copied) {
-      toast.info('复制失败，请长按代码文本复制')
+      toast.info(t('chat.copyCodeFailed'))
       return
     }
     if (!copyBtn.dataset.origText) {
-      copyBtn.dataset.origText = copyBtn.textContent?.trim() || 'Copy'
+      copyBtn.dataset.origText = copyBtn.textContent?.trim() || t('chat.copyBtn')
     }
     const existingTimer = Number(copyBtn.dataset.copyTimer || 0)
     if (existingTimer) clearTimeout(existingTimer)
-    copyBtn.textContent = 'Copied!'
+    copyBtn.textContent = t('chat.copiedBtn')
     copyBtn.classList.add('is-copied')
     const timer = window.setTimeout(() => {
-      copyBtn.textContent = copyBtn.dataset.origText || 'Copy'
+      copyBtn.textContent = copyBtn.dataset.origText || t('chat.copyBtn')
       copyBtn.classList.remove('is-copied')
       delete copyBtn.dataset.copyTimer
     }, 1500)
@@ -482,7 +486,7 @@ async function handleMarkdownClick(e: MouseEvent) {
 
   if (target.tagName === 'IMG') {
     const img = target as HTMLImageElement
-    emit('open-image', img.currentSrc || img.src, img.alt || '图片')
+    emit('open-image', img.currentSrc || img.src, img.alt || t('chat.imageAlt'))
   }
 }
 const timelineState = computed(() =>
@@ -558,29 +562,7 @@ function unwrapShellCommand(cmd: string): string {
   return clean
 }
 
-function formatToolName(name?: string): string {
-  if (!name) return '工具调用'
-  const mapping: Record<string, string> = {
-    'command_execution': '执行终端命令 (Bash)',
-    'commandExecution': '执行终端命令 (Bash)',
-    'run_command': '执行终端命令 (Bash)',
-    'file_change': '修改本地文件 (FileEdit)',
-    'fileChange': '修改本地文件 (FileEdit)',
-    'read_file': '读取文件 (Read)',
-    'write_file': '写入文件 (Write)',
-    'edit_file': '编辑文件 (Edit)',
-    'web_search': '代码与网络搜索 (Search)',
-    'search_web': '代码与网络搜索 (Search)',
-    'call_mcp_tool': 'MCP 工具调用',
-    'mcp_tool_call': 'MCP 治理工具调用',
-    'mcpToolCall': 'MCP 治理工具调用',
-    'dynamicToolCall': '动态工具调用',
-    'manage_task': '任务管理 (Task)',
-    'list_resources': '资源列表 (Resource)',
-    'read_resource': '读取资源 (Resource)'
-  }
-  return mapping[name] || name
-}
+
 function formatToolBrief(input?: string): string {
   if (!input) return ''
   let clean = input.trim()
@@ -630,28 +612,28 @@ function parseInputJson(input?: string): any {
 }
 
 function getToolPrefix(part: ChatPart): string {
-  if (part.status === 'running') return 'Running'
-  if (part.status === 'failed') return 'Failed'
-  return 'Ran'
+  if (part.status === 'running') return t('chat.runningPrefix')
+  if (part.status === 'failed') return t('chat.failedPrefix')
+  return t('chat.ranPrefix')
 }
 
 function getToolAction(part: ChatPart): string {
   const name = part.name || ''
-  if (name === 'read_file') return 'read'
-  if (isEditToolName(name)) return 'edit'
-  if (isWriteToolName(name)) return 'write'
-  if (name === 'web_search' || name === 'search_web') return 'search'
-  if (name === 'mcpToolCall' || name === 'mcp_tool_call' || name === 'call_mcp_tool' || name === 'dynamicToolCall') return 'tool'
+  if (name === 'read_file') return t('chat.toolActionRead')
+  if (isEditToolName(name)) return t('chat.toolActionEdit')
+  if (isWriteToolName(name)) return t('chat.toolActionWrite')
+  if (name === 'web_search' || name === 'search_web') return t('chat.toolActionSearch')
+  if (name === 'mcpToolCall' || name === 'mcp_tool_call' || name === 'call_mcp_tool' || name === 'dynamicToolCall') return t('chat.toolActionTool')
   if (isCommandToolName(name)) {
     const parsed = parseInputJson(part.input)
     if (parsed?.toolSummary) {
       return ''
     }
     const cmd = unwrapShellCommand(String(parsed?.CommandLine || parsed?.command || part.input || ''))
-    if (cmd.startsWith('grep ') || cmd.includes('grep ')) return 'search'
-    if (cmd.startsWith('git diff')) return 'diff'
+    if (cmd.startsWith('grep ') || cmd.includes('grep ')) return t('chat.toolActionSearch')
+    if (cmd.startsWith('git diff')) return t('chat.toolActionDiff')
     if (cmd.startsWith('git status')) return 'git status'
-    return 'command'
+    return t('chat.toolActionCommand')
   }
   return name.replace(/_/g, ' ')
 }
@@ -726,19 +708,20 @@ function cleanToolOutput(output?: string): string {
   return text
 }
 
-function formatToolStepLabel(prefix: string, part: ChatPart): string {
+function formatToolStepLabel(isRunning: boolean, part: ChatPart): string {
+  const prefix = isRunning ? t('chat.runningPrefix') : t('chat.ranPrefix')
   const action = getToolAction(part)
   const target = getToolTarget(part)
-  if (action === 'edit') {
-    const editVerb = prefix === 'Running' ? 'Editing' : 'Edited'
-    return target ? `${editVerb} ${target}` : `${editVerb} files`
+  if (isEditToolName(part.name)) {
+    const editVerb = isRunning ? t('chat.toolEditing') : t('chat.toolEdited')
+    return target ? `${editVerb} ${target}` : `${editVerb} ${t('chat.toolFiles')}`
   }
   const detail = [action, target].filter(Boolean).join(' ')
   return detail ? `${prefix} ${detail}` : prefix
 }
 
 function getGroupHeaderTitle(group: PartGroupItem): string {
-  if (!group.tools || group.tools.length === 0) return 'Ran 0 steps'
+  if (!group.tools || group.tools.length === 0) return t('chat.ranZeroSteps')
 
   const actualTools = group.tools.filter(t => t.kind === 'tool')
   const stepTools = actualTools.length > 0 ? actualTools : group.tools
@@ -746,20 +729,20 @@ function getGroupHeaderTitle(group: PartGroupItem): string {
   // 1. 若当前工具有正在运行中
   const runningTool = actualTools.find(t => t.status === 'running')
   if (runningTool) {
-    return formatToolStepLabel('Running', runningTool)
+    return formatToolStepLabel(true, runningTool)
   }
 
   if (props.msg.isWorking) {
     const lastTool = stepTools[stepTools.length - 1]
     if (lastTool.kind === 'tool') {
-      return formatToolStepLabel('Ran', lastTool)
+      return formatToolStepLabel(false, lastTool)
     }
-    return `Running ${stepTools.length} step${stepTools.length > 1 ? 's' : ''}`
+    return t('chat.runningSteps', { count: stepTools.length })
   }
 
   // 2. 展开态：统一清晰展示总步数 (对齐 Antigravity 原生: Ran 30 steps)
   if (expandedToolGroups.value[group.id]) {
-    return `Ran ${stepTools.length} step${stepTools.length > 1 ? 's' : ''}`
+    return t('chat.ranSteps', { count: stepTools.length })
   }
 
   // 3. 折叠态：按工具性质自然汇总 (Codex / Antigravity 风格)
@@ -775,16 +758,16 @@ function getGroupHeaderTitle(group: PartGroupItem): string {
   }
 
   if (readCount > 0 && cmdCount > 0) {
-    return `Read files, ran ${cmdCount} command${cmdCount > 1 ? 's' : ''}`
+    return t('chat.readFilesRanCmds', { count: cmdCount })
   }
   if (cmdCount > 0 && readCount === 0 && editCount === 0) {
-    return `Ran ${cmdCount} command${cmdCount > 1 ? 's' : ''}`
+    return t('chat.ranCmds', { count: cmdCount })
   }
   if ((readCount > 0 || editCount > 0) && cmdCount === 0) {
-    return `Read & edited ${readCount + editCount} file${(readCount + editCount) > 1 ? 's' : ''}`
+    return t('chat.readEditedFiles', { count: readCount + editCount })
   }
 
-  return `Ran ${stepTools.length} step${stepTools.length > 1 ? 's' : ''}`
+  return t('chat.ranSteps', { count: stepTools.length })
 }
 
 function getGroupDuration(group?: PartGroupItem, msg?: ChatMessage): string {
@@ -852,7 +835,7 @@ onUnmounted(() => {
 })
 
 function getThinkingStageText(stage?: string): string {
-  const defaultLabel = props.task?.engine === 'codex' ? 'Working' : 'Thinking'
+  const defaultLabel = effectiveEngine.value === 'codex' ? t('chat.working') : t('chat.thinking')
   if (!stage) return defaultLabel
   let clean = stage.replace(/^[🤔⚡🚀🟢🔍🛠️\s]+/u, '').trim()
   if (
@@ -862,7 +845,9 @@ function getThinkingStageText(stage?: string): string {
     clean.includes('正在分析') ||
     clean.includes('分析代码') ||
     clean.includes('正在准备执行上下文') ||
-    clean.includes('正在推进处理中')
+    clean.includes('正在推进处理中') ||
+    clean === 'Thinking' ||
+    clean === 'Working'
   ) {
     return defaultLabel
   }
@@ -901,140 +886,6 @@ const liveStageElapsed = computed(() => {
   return getMsgElapsed(props.msg)
 })
 
-function getGroupSummaryMeta(tools?: ChatPart[]): { icon: string; text: string } {
-  if (!tools || tools.length === 0) {
-    return { icon: '🛠️', text: '执行步骤清单' }
-  }
-  let readCount = 0
-  let cmdCount = 0
-  let editCount = 0
-  let dataCount = 0
-
-  for (const t of tools) {
-    const name = t.name || ''
-    if (name === 'read_file') readCount++
-    else if (isCommandToolName(name)) cmdCount++
-    else if (isEditToolName(name) || isWriteToolName(name)) editCount++
-    else if (name === 'execute_data_commands' || name === 'query_service_logs' || name === 'search_es_logs') dataCount++
-  }
-
-  // 1. 同时包含文件读取与命令/编辑 (如 Codex 图 2: Read files, ran commands)
-  if (readCount > 0 && cmdCount > 0) {
-    return {
-      icon: '📖',
-      text: `Read files, ran ${cmdCount} command${cmdCount > 1 ? 's' : ''}`
-    }
-  }
-  // 2. 纯命令执行 (如 Codex 图 2: Ran commands)
-  if (cmdCount > 0 && readCount === 0 && editCount === 0) {
-    return {
-      icon: '⚙️',
-      text: `Ran ${cmdCount} command${cmdCount > 1 ? 's' : ''}`
-    }
-  }
-  // 3. 纯文件读取与编辑
-  if ((readCount > 0 || editCount > 0) && cmdCount === 0) {
-    return {
-      icon: '📖',
-      text: `Read & edited ${readCount + editCount} file${(readCount + editCount) > 1 ? 's' : ''}`
-    }
-  }
-  // 4. 数据查询
-  if (dataCount > 0 && cmdCount === 0 && readCount === 0) {
-    return {
-      icon: '🗄️',
-      text: `Queried ${dataCount} data / log record${dataCount > 1 ? 's' : ''}`
-    }
-  }
-
-  // 通用优雅汇总
-  return {
-    icon: '🛠️',
-    text: `已折叠 ${tools.length} 个执行步骤`
-  }
-}
-
-function getToolRowMeta(part: ChatPart): { icon: string; action: string; target: string } {
-  const name = part.name || ''
-  let inputClean = (part.input || '').trim()
-  if (inputClean.startsWith('"') && inputClean.endsWith('"') && inputClean.length > 1) {
-    inputClean = inputClean.slice(1, -1)
-  }
-
-  let parsedObj: any = null
-  try {
-    parsedObj = JSON.parse(inputClean)
-  } catch {}
-
-  // 1. 读取文件 (Codex 风格: 📖 Read template_v2.json)
-  if (name === 'read_file') {
-    let filePath = parsedObj?.Path || parsedObj?.path || parsedObj?.file || inputClean
-    if (filePath.includes('/')) {
-      const segs = filePath.split('/')
-      filePath = segs.length > 2 ? segs.slice(-2).join('/') : filePath
-    }
-    return {
-      icon: '📖',
-      action: 'Read',
-      target: filePath || 'file'
-    }
-  }
-
-  // 2. 编辑/写入文件 (Codex 风格: ✏️ Edit sessions_test.go)
-  if (isEditToolName(name)) {
-    let filePath = parsedObj?.Path || parsedObj?.path || parsedObj?.file || inputClean
-    if (filePath.includes('/')) {
-      const segs = filePath.split('/')
-      filePath = segs.length > 2 ? segs.slice(-2).join('/') : filePath
-    }
-    return {
-      icon: '✏️',
-      action: 'Edit',
-      target: filePath || 'file'
-    }
-  }
-  if (name === 'write_file') {
-    let filePath = parsedObj?.Path || parsedObj?.path || parsedObj?.file || inputClean
-    if (filePath.includes('/')) {
-      const segs = filePath.split('/')
-      filePath = segs.length > 2 ? segs.slice(-2).join('/') : filePath
-    }
-    return {
-      icon: '📝',
-      action: 'Write',
-      target: filePath || 'file'
-    }
-  }
-
-  // 3. 终端命令行执行 (Codex 风格: ⚙️ go run ./scripts/...)
-  if (isCommandToolName(name)) {
-    let cmd = parsedObj?.CommandLine || parsedObj?.command || parsedObj?.cmd || parsedObj?.toolSummary || inputClean
-    cmd = unwrapShellCommand(String(cmd))
-    return {
-      icon: '⚙️',
-      action: '',
-      target: cmd.slice(0, 85)
-    }
-  }
-
-  // 4. 搜索
-  if (name === 'web_search' || name === 'search_web') {
-    const q = parsedObj?.query || inputClean
-    return {
-      icon: '🔍',
-      action: 'Search',
-      target: String(q).slice(0, 70)
-    }
-  }
-
-  // 兜底
-  return {
-    icon: '⚙️',
-    action: formatToolName(name),
-    target: formatToolBrief(part.input)
-  }
-}
-
 function formatToolInputPre(input?: string): string {
   if (!input) return ''
   let trimmed = input.trim()
@@ -1053,15 +904,6 @@ function formatToolInputPre(input?: string): string {
     }
   } catch {}
   return trimmed
-}
-function formatToolStatus(status?: string): string {
-  switch (status) {
-    case 'running': return '执行中...'
-    case 'completed': return '已完成'
-    case 'failed': return '执行失败'
-    case 'interrupted': return '已中断'
-    default: return ''
-  }
 }
 function hasTextPart(msg: ChatMessage): boolean {
   return (msg.parts || []).some(p => p.kind === 'text' && !!p.text)
@@ -1087,7 +929,7 @@ function formatLogHtml(text?: string): string {
   if (!text) return ''
   const trimmed = text.trim()
   if (trimmed === 'error: interrupted' || trimmed === 'interrupted' || trimmed.startsWith('error: interrupted')) {
-    return '<span style="color: var(--agent-text-quiet, #64748b); font-style: normal;">⏸️ 任务执行已平滑暂停，工作区现场已完整落盘</span>'
+    return `<span style="color: var(--agent-text-quiet, #64748b); font-style: normal;">${t('chat.pausedWorkspaceSaved')}</span>`
   }
   // 先对原始文本切分 URL，再分别转义，保留含 & 查询参数的登录链接且不吞入 HTML 实体
   const parts = trimmed.split(/(https?:\/\/[^\s<>"']+)/g)
@@ -1115,11 +957,14 @@ async function copyAssistantContent(content?: string) {
   if (!content) return
   const copied = await copyTextToClipboard(content)
   if (copied) {
-    toast.success('已复制回答内容 📋')
+    toast.success(t('chat.copiedReplySuccess'))
   } else {
-    toast.info('复制失败，请长按文本复制')
+    toast.info(t('chat.copyMsgFailed'))
   }
 }
+const weekdayFmtZh = new Intl.DateTimeFormat('zh-CN', { weekday: 'short' })
+const weekdayFmtEn = new Intl.DateTimeFormat('en-US', { weekday: 'short' })
+
 function formatMsgTime(ts?: string | Date): string {
   if (!ts) return ''
   const d = new Date(ts)
@@ -1131,8 +976,8 @@ function formatMsgTime(ts?: string | Date): string {
   if (isToday) {
     return `${hours}:${minutes}`
   }
-  const days = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
-  return `${days[d.getDay()]} ${hours}:${minutes}`
+  const weekday = (locale.value === 'zh' ? weekdayFmtZh : weekdayFmtEn).format(d)
+  return `${weekday} ${hours}:${minutes}`
 }
 
 </script>
@@ -1142,6 +987,11 @@ function formatMsgTime(ts?: string | Date): string {
   width: 100%;
   max-width: 100%;
   box-sizing: border-box;
+}
+
+.message-turn-row:not(.is-latest) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
 }
 
 .user-bubble-row {

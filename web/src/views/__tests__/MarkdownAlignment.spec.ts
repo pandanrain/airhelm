@@ -159,7 +159,7 @@ describe('Console & Room Markdown rendering alignment', () => {
     await msgCopyBtn.trigger('click')
     await flushPromises()
     expect(writeTextMock).toHaveBeenLastCalledWith(SAMPLE_MD)
-    expect(msgCopyBtn.text()).toContain('已复制')
+    expect(msgCopyBtn.text()).toContain('Copied!')
 
     const timeNodes = wrapper.findAll('.rc-time')
     expect(timeNodes.length).toBeGreaterThan(0)

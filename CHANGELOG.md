@@ -4,6 +4,19 @@ All notable changes to **Airhelm** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.2] - 2026-12-21
+
+### Added
+- **Incremental SSE Conversation Streaming (`?skipInit=1&delta=1`)**: Added `event: ready` and `event: task_delta` incremental frames in `server/handlers.go` (`buildTaskDelta`) with automatic full-frame fallback on prefix/part/diff/log/attachment divergence, paired with frontend `applyTaskDelta`, history prefix reference reuse across all 5 built-in engines, LRU-cached `parseDiffStats`/`renderMarkdown` (skipping `highlightAuto` during active streaming), `requestIdleCallback` detail cache writes, rAF-throttled scroll handling, and `IntersectionObserver` earlier-history auto-loading (`web/src/composables/useAgentDetail.ts`, `web/src/utils/agentChat.ts`, `web/src/components/detail/ChatMessageItem.vue`).
+- **Full Bilingual i18n (`zh` / `en`) & Mobile Diff Ergonomics**: Expanded complete `zh`/`en` dictionaries (`web/src/i18n/locales/`), added a navbar `AgentLocaleToggle`, `NotificationCenterDrawer`, voice recognition language switching, and enhanced `TaskDiffModal.vue` with a soft line-wrap toggle (unified gutter/code rows that prevent line-number desync on mobile), sticky file headers, and one-tap file path copy.
+- **Unified Plugin Diagnostics & `airhelm plugin check`**: Added `DiscoverWithDiagnostics()` (`ManifestIssue`) to both `local/plugins` and `local/engines` (unifying relative command argument path-escape checks), surfaced broken source/engine plugin diagnostics in `airhelm doctor`, and added the `airhelm plugin check` CLI subcommand.
+
+### Changed
+- **CI & Auto-Release Pipeline Hardening**: Added `concurrency` cancel-in-progress and least-privilege `permissions` to `.github/workflows/ci.yml`; added `gofmt` / `go vet` / `go test -race` release gates, `needs: release` ordering on Docker builds, and normalized Docker `VERSION` metadata in `.github/workflows/release.yml`; aligned `Makefile` `build`/`test` targets with CI ldflags and race testing.
+
+### Fixed
+- **Delta Clearing Semantics & Stability**: Prevented stale `approvalRules` and `nativeHistoryCursor` state when cleared during `task_delta` frames; hardened Web Push retry/lifecycle handling, native session discovery, and executor tool approval checks.
+
 ## [1.4.1] - 2026-12-21
 
 ### Added

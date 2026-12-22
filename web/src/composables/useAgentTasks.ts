@@ -2,6 +2,7 @@ import { ref, computed, onUnmounted } from 'vue'
 import type { AgentTask } from '@agent/api/agent'
 import { getAgentTasks, postAgentTaskAction, postAgentProject } from '@agent/api/agent'
 import { toast } from '@agent/utils/toast'
+import { t } from '@agent/i18n'
 
 export const CUSTOM_PROJECTS_KEY = 'agent_custom_projects'
 export const REPO_DETAILS_KEY = 'agent_repo_details'
@@ -152,10 +153,10 @@ export function useAgentTasks() {
     try {
       targetTask.isArchived = true
       await postAgentTaskAction(targetTask.id, 'archive')
-      toast.success(`会话已归档`)
+      toast.success(t('tasks.sessionArchived'))
     } catch (err: any) {
       targetTask.isArchived = false
-      toast.error('归档失败: ' + (err.message || '网络错误'))
+      toast.error(t('tasks.archiveFailed', { err: err.message || t('common.networkError') }))
     }
   }
 
@@ -163,10 +164,10 @@ export function useAgentTasks() {
     try {
       targetTask.isArchived = false
       await postAgentTaskAction(targetTask.id, 'unarchive')
-      toast.success(`会话已恢复至活跃列表`)
+      toast.success(t('tasks.sessionRestored'))
     } catch (err: any) {
       targetTask.isArchived = true
-      toast.error('恢复失败: ' + (err.message || '网络错误'))
+      toast.error(t('tasks.restoreFailed', { err: err.message || t('common.networkError') }))
     }
   }
 
@@ -175,10 +176,10 @@ export function useAgentTasks() {
     targetTask.isPinned = next
     try {
       await postAgentTaskAction(targetTask.id, next ? 'pin' : 'unpin')
-      toast.success(next ? '已置顶会话' : '已取消置顶')
+      toast.success(next ? t('tasks.sessionPinned') : t('tasks.sessionUnpinned'))
     } catch (err: any) {
       targetTask.isPinned = !next
-      toast.error('操作失败: ' + (err.message || '网络错误'))
+      toast.error(t('tasks.actionFailed', { err: err.message || t('common.networkError') }))
     }
   }
 

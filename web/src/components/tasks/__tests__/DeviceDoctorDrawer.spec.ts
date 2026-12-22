@@ -65,7 +65,7 @@ describe('DeviceDoctorDrawer', () => {
     })
 
     expect(wrapper.find('.doctor-loading-state').exists()).toBe(false)
-    expect(wrapper.text()).toContain('结构化报告 (5项)')
+    expect(wrapper.text()).toContain('Structured Report (5)')
     await flushPromises()
     expect(mocks.getAgentDoctor).toHaveBeenCalledWith('dev-1')
   })

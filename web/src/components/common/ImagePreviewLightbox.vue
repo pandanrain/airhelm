@@ -9,14 +9,14 @@
         <!-- 顶部工具栏 -->
         <div class="lightbox-head" @click.stop>
           <div class="lightbox-title text-truncate">
-            {{ title || '图片预览' }}
+            {{ title || t('lightbox.previewTitle') }}
           </div>
           <div class="lightbox-actions">
             <!-- 缩小按钮 -->
             <button
               type="button"
               class="btn-lightbox-action"
-              title="缩小 (或双击复位)"
+              :title="t('lightbox.zoomOutTitle')"
               :disabled="zoomLevel <= 0.6"
               @click="zoomOut"
             >
@@ -31,7 +31,7 @@
             <button
               type="button"
               class="btn-lightbox-action btn-zoom-ratio font-mono"
-              :title="`当前 ${Math.round(zoomLevel * 100)}%，点击复位`"
+              :title="t('lightbox.zoomRatioTitle', { pct: Math.round(zoomLevel * 100) })"
               @click="resetZoom"
             >
               {{ Math.round(zoomLevel * 100) }}%
@@ -41,7 +41,7 @@
             <button
               type="button"
               class="btn-lightbox-action"
-              title="放大"
+              :title="t('lightbox.zoomInTitle')"
               :disabled="zoomLevel >= 3.5"
               @click="zoomIn"
             >
@@ -59,7 +59,7 @@
               :download="title || 'image.png'"
               target="_blank"
               class="btn-lightbox-action"
-              title="在新窗口查看/下载"
+              :title="t('lightbox.downloadTitle')"
             >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lightbox-svg">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
@@ -72,7 +72,7 @@
             <button
               type="button"
               class="btn-lightbox-close"
-              title="关闭预览 (Esc)"
+              :title="t('lightbox.closeTitle')"
               @click="$emit('close')"
             >
               ✕
@@ -85,10 +85,10 @@
           <div class="lightbox-stage" :class="{ 'is-zoomed': zoomLevel > 1 }">
             <img
               :src="imageUrl"
-              :alt="title || '预览图片'"
+              :alt="title || t('lightbox.previewAlt')"
               class="lightbox-img"
               :style="{ transform: `scale(${zoomLevel})` }"
-              :title="zoomLevel === 1 ? '轻触/双击放大图片' : '轻触/双击复位比例'"
+              :title="zoomLevel === 1 ? t('lightbox.zoomInClick') : t('lightbox.zoomResetClick')"
               @click.stop="toggleZoom"
             />
           </div>
@@ -100,6 +100,7 @@
 
 <script setup lang="ts">
 import { ref, watch, onMounted, onUnmounted } from 'vue'
+import { t } from '@agent/i18n'
 
 const props = defineProps<{
   imageUrl: string

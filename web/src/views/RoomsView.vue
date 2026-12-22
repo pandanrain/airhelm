@@ -2,53 +2,56 @@
   <div class="rooms-page">
     <header class="rooms-header">
       <div class="rooms-header-inner">
-        <button type="button" class="btn-back-home" title="返回控制台" aria-label="返回控制台" @click="router.push('/')">
+        <button type="button" class="btn-back-home" :title="t('nav.backToConsole')" :aria-label="t('nav.backToConsole')" @click="router.push('/')">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="4" width="18" height="16" rx="3"></rect>
             <polyline points="8 9 11 12 8 15"></polyline>
             <line x1="13" y1="15" x2="16" y2="15"></line>
           </svg>
         </button>
-        <h1 class="rooms-title">Agent 群聊</h1>
-        <AgentThemeToggle />
+        <h1 class="rooms-title">{{ t('rooms.title') }}</h1>
+        <div class="rooms-header-tools">
+          <AgentLocaleToggle />
+          <AgentThemeToggle />
+        </div>
       </div>
     </header>
 
     <main class="rooms-body">
-      <div v-if="!agentAuth.initialized" class="rooms-empty">Checking session...</div>
+      <div v-if="!agentAuth.initialized" class="rooms-empty">{{ t('common.checkingSession') }}</div>
 
       <div v-else-if="!agentAuth.authenticated" class="rooms-pair-wrap">
         <div v-if="joinCode.trim()" class="rooms-invite-banner">
           <div class="invite-banner-head">
             <span class="invite-banner-icon">🎉</span>
-            <span class="invite-banner-title">收到群聊邀请</span>
+            <span class="invite-banner-title">{{ t('rooms.inviteReceived') }}</span>
             <code class="invite-banner-code">{{ joinCode.trim() }}</code>
           </div>
           <p class="invite-banner-desc">
-            先将此浏览器与你本机的 Airhelm 配对，配对完成后将自动为你打开该群聊的加入确认。
+            {{ t('rooms.inviteDesc') }}
           </p>
         </div>
-        <p v-else class="rooms-pair-tip">请先配对你的本地 Airhelm 设备，再创建或加入多 Agent 群聊。</p>
+        <p v-else class="rooms-pair-tip">{{ t('rooms.pairTip') }}</p>
 
         <AgentPairCard @paired="onPaired" />
 
         <section class="rooms-install-card">
           <div class="install-card-head">
-            <span class="install-card-title">💻 还没在电脑上安装 Airhelm？</span>
-            <span v-if="isInviteMode" class="install-invite-tag">🔐 邀请制准入</span>
+            <span class="install-card-title">{{ t('rooms.installTitle') }}</span>
+            <span v-if="isInviteMode" class="install-invite-tag">{{ t('rooms.inviteGateTag') }}</span>
           </div>
           <ol class="install-steps-list">
-            <li>在开发机终端运行下方命令安装并拉起本地守护（终端会展示配对二维码与 8 位短码）。</li>
-            <li>手机扫码或在上方输入 8 位短码完成绑定，系统会自动回到此处加入群聊。</li>
+            <li>{{ t('rooms.installStep1') }}</li>
+            <li>{{ t('rooms.installStep2') }}</li>
           </ol>
 
           <div v-if="isInviteMode" class="install-token-box">
-            <label class="install-token-label">Enroll Token（可选，首次接入邀请制服务需提供）</label>
+            <label class="install-token-label">{{ t('rooms.enrollTokenLabel') }}</label>
             <input
               v-model="enrollToken"
               type="text"
               class="install-token-input"
-              placeholder="粘贴管理员提供的 Enroll Token（留空则终端交互提示）"
+              :placeholder="t('rooms.enrollTokenPlaceholder')"
               autocomplete="off"
               spellcheck="false"
             />
@@ -57,12 +60,12 @@
           <div class="install-cmd-box">
             <code class="install-cmd-text">{{ quickInstallCommand }}</code>
             <button type="button" class="btn-copy-install" @click="copyInstallCmd">
-              {{ copiedInstall ? '已复制 ✓' : '复制命令' }}
+              {{ copiedInstall ? t('rooms.copiedCmd') : t('rooms.copyCmd') }}
             </button>
           </div>
           <div class="install-card-footer">
             <button type="button" class="btn-link-guide" @click="router.push('/about')">
-              查看完整安装与配置指引 →
+              {{ t('rooms.fullGuideLink') }}
             </button>
           </div>
         </section>
@@ -72,31 +75,31 @@
         <section class="rooms-list-section">
           <div class="list-header">
             <div class="list-title-group">
-              <span class="list-title">我的群聊 ({{ rooms.length }})</span>
+              <span class="list-title">{{ t('rooms.myRoomsCount', { count: rooms.length }) }}</span>
               <button type="button" class="btn-refresh" @click="loadRooms" :disabled="loading">
-                {{ loading ? '刷新中...' : '刷新' }}
+                {{ loading ? t('common.refreshing') : t('common.refresh') }}
               </button>
             </div>
             <div class="list-actions">
               <button type="button" class="btn-action-secondary" @click="openActionModal('join')">
-                加入群聊
+                {{ t('rooms.joinRoom') }}
               </button>
               <button type="button" class="btn-action-primary" @click="openActionModal('create')">
-                + 创建群聊
+                {{ t('rooms.createRoom') }}
               </button>
             </div>
           </div>
 
-          <div v-if="loading && rooms.length === 0" class="rooms-empty">加载中...</div>
+          <div v-if="loading && rooms.length === 0" class="rooms-empty">{{ t('common.loading') }}</div>
           <div v-else-if="rooms.length === 0" class="rooms-empty-card">
-            <div class="empty-title">还没有加入任何协作群聊</div>
-            <p class="empty-desc">拉研发、测试、产品各自电脑上的 Agent 进群，直接 @ 对方提问；或输入队友分享的邀请码加入。</p>
+            <div class="empty-title">{{ t('rooms.emptyTitle') }}</div>
+            <p class="empty-desc">{{ t('rooms.emptyDesc') }}</p>
             <div class="empty-actions">
               <button type="button" class="btn-primary" @click="openActionModal('create')">
-                + 创建协作群聊
+                {{ t('rooms.emptyCreateBtn') }}
               </button>
               <button type="button" class="btn-secondary" @click="openActionModal('join')">
-                输入邀请码加入
+                {{ t('rooms.emptyJoinBtn') }}
               </button>
             </div>
           </div>
@@ -114,16 +117,16 @@
                 <span class="room-invite-badge">{{ item.room.inviteCode }}</span>
               </div>
               <div class="room-card-meta">
-                <span>{{ item.memberCount }} 位成员</span>
+                <span>{{ t('rooms.membersCount', { count: item.memberCount }) }}</span>
                 <span>·</span>
-                <span>{{ item.onlineAgentCount }}/{{ item.agentCount }} Agent 在线</span>
+                <span>{{ t('rooms.agentsOnline', { online: item.onlineAgentCount, total: item.agentCount }) }}</span>
                 <span v-if="item.runningCount > 0" class="room-running-pill">
-                  {{ item.runningCount }} 处理中
+                  {{ t('rooms.runningCount', { count: item.runningCount }) }}
                 </span>
               </div>
               <div v-if="item.lastMessage" class="room-last-msg">
                 <strong>{{ item.lastMessage.senderName }}：</strong>
-                <span>{{ item.lastMessage.content || item.lastMessage.error || '正在处理...' }}</span>
+                <span>{{ item.lastMessage.content || item.lastMessage.error || t('rooms.processingFallback') }}</span>
               </div>
             </button>
           </div>
@@ -138,7 +141,7 @@
         class="rooms-sheet-backdrop"
         @click.self="closeActionModal"
       >
-        <section class="rooms-sheet-panel" role="dialog" aria-modal="true" :aria-label="actionModalMode === 'create' ? '创建协作群聊' : '加入已有群聊'">
+        <section class="rooms-sheet-panel" role="dialog" aria-modal="true" :aria-label="actionModalMode === 'create' ? t('rooms.createModalAria') : t('rooms.joinModalAria')">
           <div class="rooms-sheet-grabber"></div>
           <div class="rooms-sheet-head">
             <div class="rooms-sheet-tabs" role="tablist">
@@ -150,7 +153,7 @@
                 :aria-selected="actionModalMode === 'create'"
                 @click="actionModalMode = 'create'"
               >
-                创建群聊
+                {{ t('rooms.createTab') }}
               </button>
               <button
                 type="button"
@@ -160,70 +163,70 @@
                 :aria-selected="actionModalMode === 'join'"
                 @click="actionModalMode = 'join'"
               >
-                加入群聊
+                {{ t('rooms.joinTab') }}
               </button>
             </div>
-            <button type="button" class="rooms-sheet-close" aria-label="关闭" @click="closeActionModal">×</button>
+            <button type="button" class="rooms-sheet-close" :aria-label="t('common.close')" @click="closeActionModal">×</button>
           </div>
 
           <form v-if="actionModalMode === 'create'" class="rooms-sheet-form" @submit.prevent="handleCreate">
-            <p class="card-desc">拉研发、测试、产品各自电脑上的 Agent 进群，直接 @ 对方提问。</p>
+            <p class="card-desc">{{ t('rooms.createDesc') }}</p>
             <label class="form-field">
-              <span class="field-label">群聊名称</span>
+              <span class="field-label">{{ t('rooms.nameLabel') }}</span>
               <input
                 ref="createInputRef"
                 v-model="createName"
                 type="text"
                 class="room-input"
-                placeholder="例如：订单重构联调群"
+                :placeholder="t('rooms.namePlaceholder')"
                 maxlength="60"
               />
             </label>
             <label class="form-field">
-              <span class="field-label">你的群内昵称（可选）</span>
+              <span class="field-label">{{ t('rooms.nicknameLabel') }}</span>
               <input
                 v-model="createDisplayName"
                 type="text"
                 class="room-input"
-                placeholder="例如：研发A（留空使用设备默认名称）"
+                :placeholder="t('rooms.createNicknamePlaceholder')"
                 maxlength="32"
               />
             </label>
             <div class="sheet-actions">
-              <button type="button" class="btn-cancel" @click="closeActionModal">取消</button>
+              <button type="button" class="btn-cancel" @click="closeActionModal">{{ t('common.cancel') }}</button>
               <button type="submit" class="btn-primary" :disabled="submitting || !createName.trim()">
-                {{ submitting ? '创建中...' : '创建群聊' }}
+                {{ submitting ? t('rooms.creating') : t('rooms.createTab') }}
               </button>
             </div>
           </form>
 
           <form v-else class="rooms-sheet-form" @submit.prevent="handleJoin">
-            <p class="card-desc">输入队友分享的邀请码，加入后即可挂载自己本机的 Agent。</p>
+            <p class="card-desc">{{ t('rooms.joinDesc') }}</p>
             <label class="form-field">
-              <span class="field-label">邀请码</span>
+              <span class="field-label">{{ t('rooms.inviteCodeLabel') }}</span>
               <input
                 ref="joinInputRef"
                 v-model="joinCode"
                 type="text"
                 class="room-input"
-                placeholder="例如：ABCD-2345"
+                :placeholder="t('rooms.inviteCodePlaceholder')"
                 maxlength="32"
               />
             </label>
             <label class="form-field">
-              <span class="field-label">你的群内昵称（可选）</span>
+              <span class="field-label">{{ t('rooms.nicknameLabel') }}</span>
               <input
                 v-model="joinDisplayName"
                 type="text"
                 class="room-input"
-                placeholder="例如：测试B（留空使用设备默认名称）"
+                :placeholder="t('rooms.joinNicknamePlaceholder')"
                 maxlength="32"
               />
             </label>
             <div class="sheet-actions">
-              <button type="button" class="btn-cancel" @click="closeActionModal">取消</button>
+              <button type="button" class="btn-cancel" @click="closeActionModal">{{ t('common.cancel') }}</button>
               <button type="submit" class="btn-primary" :disabled="submitting || !joinCode.trim()">
-                {{ submitting ? '加入中...' : '加入群聊' }}
+                {{ submitting ? t('rooms.joining') : t('rooms.joinTab') }}
               </button>
             </div>
           </form>
@@ -242,7 +245,9 @@ import { buildInstallCommand } from '@agent/utils/installCommand'
 import { clearPendingRoomJoin, getPendingRoomJoin, normalizeRoomJoinCode, savePendingRoomJoin } from '@agent/utils/pendingRoomJoin'
 import { toast } from '@agent/utils/toast'
 import AgentThemeToggle from '@agent/components/common/AgentThemeToggle.vue'
+import AgentLocaleToggle from '@agent/components/common/AgentLocaleToggle.vue'
 import AgentPairCard from '@agent/components/common/AgentPairCard.vue'
+import { t } from '@agent/i18n'
 
 type ActionModalMode = 'create' | 'join' | null
 
@@ -303,10 +308,10 @@ async function copyInstallCmd() {
       document.body.removeChild(ta)
     }
     copiedInstall.value = true
-    toast.success('已复制安装命令')
+    toast.success(t('rooms.copyInstallOk'))
     setTimeout(() => { copiedInstall.value = false }, 2000)
   } catch {
-    toast.error('复制失败，请手动选中复制')
+    toast.error(t('common.copyFailed'))
   }
 }
 
@@ -334,7 +339,7 @@ async function loadRooms() {
     const res = await getRooms()
     rooms.value = res.rooms || []
   } catch (e: any) {
-    toast.error(e?.message || '加载群聊列表失败')
+    toast.error(e?.message || t('rooms.loadFail'))
   } finally {
     loading.value = false
   }
@@ -346,10 +351,10 @@ async function handleCreate() {
   try {
     const snap = await createRoom(createName.value.trim(), createDisplayName.value.trim() || undefined)
     actionModalMode.value = null
-    toast.success('群聊已创建')
+    toast.success(t('rooms.createdToast'))
     router.push(`/rooms/${snap.room.id}`)
   } catch (e: any) {
-    toast.error(e?.message || '创建群聊失败')
+    toast.error(e?.message || t('rooms.createFail'))
   } finally {
     submitting.value = false
   }
@@ -362,10 +367,10 @@ async function handleJoin() {
     const snap = await joinRoom(joinCode.value.trim(), joinDisplayName.value.trim() || undefined)
     clearPendingRoomJoin()
     actionModalMode.value = null
-    toast.success(`已加入「${snap.room.name}」`)
+    toast.success(t('rooms.joinedToast', { name: snap.room.name }))
     router.push(`/rooms/${snap.room.id}`)
   } catch (e: any) {
-    toast.error(e?.message || '加入群聊失败')
+    toast.error(e?.message || t('rooms.joinFail'))
   } finally {
     submitting.value = false
   }
@@ -451,6 +456,12 @@ onUnmounted(() => {
   margin: 0;
   font-size: 16px;
   font-weight: 600;
+}
+
+.rooms-header-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .rooms-body {

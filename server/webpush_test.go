@@ -229,3 +229,117 @@ func TestWebPush_MigratesLocalhostVAPIDSubject(t *testing.T) {
 		t.Fatalf("expected @localhost VAPID subject to be migrated, got %q", mgr2.subject)
 	}
 }
+
+func TestWebPush_ConcurrentDispatchNotBlockedBySlowSubscription(t *testing.T) {
+	dataDir := t.TempDir()
+	const devID = "push-concurrent-dev"
+	const secret = "secret-push-concurrent-0123456789"
+
+	srv := New(Config{
+		DataDir:        dataDir,
+		BinDir:         t.TempDir(),
+		AdminDeviceIDs: []string{devID},
+	})
+	defer srv.Close()
+
+	mux := http.NewServeMux()
+	srv.RegisterRoutes(mux)
+
+	token := pairTestDeviceAndSession(t, mux, devID, "Mac", secret, "测试端")
+	sessID, _, _ := strings.Cut(token, ".")
+
+	uaPriv, _ := ecdh.P256().GenerateKey(rand.Reader)
+	authSecret := make([]byte, 16)
+	_, _ = rand.Read(authSecret)
+	p256dh := base64.RawURLEncoding.EncodeToString(uaPriv.PublicKey().Bytes())
+	auth := base64.RawURLEncoding.EncodeToString(authSecret)
+
+	slowRelease := make(chan struct{})
+	slowSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-slowRelease:
+		case <-r.Context().Done():
+		}
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer slowSrv.Close()
+	defer close(slowRelease)
+
+	fastDelivered := make(chan struct{}, 1)
+	fastSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case fastDelivered <- struct{}{}:
+		default:
+		}
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer fastSrv.Close()
+
+	srv.webpush.httpClient = fastSrv.Client()
+	// Allow both test servers to share TLS trust by reusing slowSrv/fastSrv? Each httptest TLS server has its own cert,
+	// so wrap Transport TLSClientConfig InsecureSkipVerify only for this test.
+	if tr, ok := srv.webpush.httpClient.Transport.(*http.Transport); ok {
+		cloned := tr.Clone()
+		cloned.TLSClientConfig.InsecureSkipVerify = true
+		srv.webpush.httpClient.Transport = cloned
+	}
+
+	if err := srv.webpush.UpsertSubscription(webPushSubscription{
+		Endpoint:  slowSrv.URL + "/push/slow",
+		SessionID: sessID,
+		P256dh:    p256dh,
+		Auth:      auth,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.webpush.UpsertSubscription(webPushSubscription{
+		Endpoint:  fastSrv.URL + "/push/fast",
+		SessionID: sessID,
+		P256dh:    p256dh,
+		Auth:      auth,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Add an orphaned subscription whose session does not exist; should be cleaned up.
+	if err := srv.webpush.UpsertSubscription(webPushSubscription{
+		Endpoint:  fastSrv.URL + "/push/orphan",
+		SessionID: "missing-session",
+		P256dh:    p256dh,
+		Auth:      auth,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	srv.dispatchWebPushEvents([]webPushEvent{{
+		DeviceID: devID,
+		RepoName: "airhelm",
+		Urgency:  "high",
+		Payload: webPushPayload{
+			Title:  "Task Completed",
+			Body:   "airhelm · Fast push",
+			TaskID: "task-fast-1",
+			Kind:   "completed",
+		},
+	}})
+
+	select {
+	case <-fastDelivered:
+		if elapsed := time.Since(start); elapsed >= 2*time.Second {
+			t.Fatalf("fast subscription delivery was delayed too long (%v)", elapsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("fast subscription was blocked by slow subscription")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if subs := srv.webpush.ListSubscriptions("missing-session"); len(subs) == 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if subs := srv.webpush.ListSubscriptions("missing-session"); len(subs) != 0 {
+		t.Fatalf("expected orphaned subscription to be deleted, still have %+v", subs)
+	}
+}

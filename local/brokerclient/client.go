@@ -121,10 +121,18 @@ func (c *BrokerClient) getCachedNativeSessions(activeSubscribed map[string]bool)
 	}
 	for _, task := range snapshots {
 		subscribed := activeSubscribed[task.ID]
+		trackedRunning := c.isTrackedRunningNative(task.ID) || task.Status == model.StatusRunning
 		if subscribed {
 			if history, status, stage, err := discovery.InspectNativeSession(task.Engine, task.NativeSessionID); err == nil {
 				task.ChatHistory, task.Status, task.CurrentStage = history, status, stage
 				task.NativeHistoryReady = true
+			}
+		} else if trackedRunning {
+			if _, status, stage, err := discovery.InspectNativeSession(task.Engine, task.NativeSessionID); err == nil {
+				task.Status, task.CurrentStage = status, stage
+				if c != nil && status != model.StatusRunning {
+					c.updateCachedNativeStatus(task.ID, status, stage)
+				}
 			}
 		}
 		c.refreshNativeProjection(task, subscribed || c.isCodexQueueWatched(task.ID))
@@ -230,6 +238,7 @@ type BrokerClient struct {
 	// 当前由 Web/移动端在控制台打开并活跃订阅的任务 (按需定向流式)
 	activeSubscribedTasks   map[string]bool
 	activeSubscribedTasksMu sync.RWMutex
+	trackedRunningNative    map[string]bool
 	hasRunningNativeTask    bool
 	hasRunningManagedTask   bool
 
@@ -288,6 +297,75 @@ func (c *BrokerClient) SetActiveSubscribedTasks(taskIDs []string) bool {
 	}
 	c.activeSubscribedTasks = newMap
 	return hasNew
+}
+
+func (c *BrokerClient) isTrackedRunningNative(taskID string) bool {
+	if c == nil || taskID == "" {
+		return false
+	}
+	c.activeSubscribedTasksMu.RLock()
+	defer c.activeSubscribedTasksMu.RUnlock()
+	return c.trackedRunningNative[taskID]
+}
+
+func (c *BrokerClient) trackRunningNative(taskID string) {
+	if c == nil || taskID == "" || !model.IsNativeTaskID(taskID) {
+		return
+	}
+	c.activeSubscribedTasksMu.Lock()
+	if c.trackedRunningNative == nil {
+		c.trackedRunningNative = make(map[string]bool)
+	}
+	c.trackedRunningNative[taskID] = true
+	c.activeSubscribedTasksMu.Unlock()
+}
+
+func (c *BrokerClient) GetTrackedRunningNativeIDs() []string {
+	if c == nil {
+		return nil
+	}
+	c.activeSubscribedTasksMu.RLock()
+	defer c.activeSubscribedTasksMu.RUnlock()
+	if len(c.trackedRunningNative) == 0 {
+		return nil
+	}
+	res := make([]string, 0, len(c.trackedRunningNative))
+	for id, active := range c.trackedRunningNative {
+		if active {
+			res = append(res, id)
+		}
+	}
+	return res
+}
+
+func (c *BrokerClient) syncTrackedRunningNative(tasks []*model.Task) {
+	if c == nil {
+		return
+	}
+	next := make(map[string]bool)
+	for _, t := range tasks {
+		if t != nil && t.ID != "" && (t.IsExternalMirror || model.IsNativeTaskID(t.ID)) && t.Status == model.StatusRunning {
+			next[t.ID] = true
+		}
+	}
+	c.activeSubscribedTasksMu.Lock()
+	c.trackedRunningNative = next
+	c.activeSubscribedTasksMu.Unlock()
+}
+
+func (c *BrokerClient) updateCachedNativeStatus(taskID string, status model.TaskStatus, stage string) {
+	if c == nil || taskID == "" {
+		return
+	}
+	c.nativeScanMu.Lock()
+	defer c.nativeScanMu.Unlock()
+	for _, ns := range c.cachedNativeSessions {
+		if ns != nil && ns.ID == taskID {
+			ns.Status = status
+			ns.CurrentStage = stage
+			break
+		}
+	}
 }
 
 func (c *BrokerClient) GetOrRefreshDoctor(force bool) *doctor.DoctorReport {
@@ -663,10 +741,14 @@ func NewBrokerClient(cfg *config.AgentConfig) *BrokerClient {
 		queueStartAt:          make(map[string]time.Time),
 		codexQueueWatch:       make(map[string]bool),
 		activeSubscribedTasks: make(map[string]bool),
+		trackedRunningNative:  make(map[string]bool),
 	}
 
 	// 挂载执行器流式输出发布钩子，实现模型打字输出时毫秒级快速同步
 	executor.SetOnStreamPublished(client.TriggerFastSync)
+
+	// 挂载执行器关键状态跃迁无节流即时同步钩子 (完成/失败/待审批立即上报触发推送)
+	executor.SetOnUrgentSync(client.TriggerImmediateSync)
 
 	// 挂载执行器单轮结束钩子，实现任务【队列优先】的自动平滑流转
 	executor.SetOnExecutionFinished(client.handleExecutionFinished)
@@ -938,6 +1020,7 @@ func (c *BrokerClient) SendHeartbeatOnce() ([]*model.ActionCommand, error) {
 		}
 	}
 	c.hasRunningNativeTask = hasRunningNative
+	c.syncTrackedRunningNative(sanitizedTasks)
 	c.checkAndDispatchNotifications(sanitizedTasks, hostname)
 	c.syncRoomTaskStatuses(tasks)
 
@@ -1201,6 +1284,7 @@ func (c *BrokerClient) cancelOrchChildren(parentTaskID string) {
 
 // handleExecutionFinished 处理单轮执行完毕后的自动出队流转 (队列优先) 及多 Agent 协作自动回传唤醒
 func (c *BrokerClient) handleExecutionFinished(taskID string, stopped bool) {
+	c.TriggerImmediateSync()
 	if finishedTask, gErr := store.GetStore().GetTask(taskID); gErr == nil && finishedTask != nil {
 		c.notifyRoomTaskFinished(finishedTask, stopped)
 	}
@@ -2377,7 +2461,15 @@ func (c *BrokerClient) startNativeAppWatcher(stopCh <-chan struct{}) {
 				return
 			case <-ticker.C:
 				activeIDs := c.GetActiveSubscribedTaskIDs()
-				if len(activeIDs) == 0 {
+				trackedIDs := c.GetTrackedRunningNativeIDs()
+				watchMap := make(map[string]bool, len(activeIDs)+len(trackedIDs))
+				for _, id := range activeIDs {
+					watchMap[id] = true
+				}
+				for _, id := range trackedIDs {
+					watchMap[id] = true
+				}
+				if len(watchMap) == 0 {
 					if len(lastSnapshots) > 0 || len(lastHubStates) > 0 {
 						lastSnapshots = make(map[string]fileSnapshot)
 						clear(deepseekLocks)
@@ -2394,7 +2486,7 @@ func (c *BrokerClient) startNativeAppWatcher(stopCh <-chan struct{}) {
 				var hubSummaries map[string]hubclient.TrajectorySummary
 				hubQueried := false
 
-				for _, id := range activeIDs {
+				for id := range watchMap {
 					parts := strings.SplitN(id, ":", 2)
 					if len(parts) != 2 {
 						continue
@@ -2480,7 +2572,7 @@ func (c *BrokerClient) startNativeAppWatcher(stopCh <-chan struct{}) {
 					c.TriggerFastSync()
 				}
 				nextInterval := idleWatchInterval
-				if hasChange || c.hasRunningNativeTask || (!lastChangeAt.IsZero() && time.Since(lastChangeAt) < 15*time.Second) {
+				if len(activeIDs) > 0 && (hasChange || c.hasRunningNativeTask || (!lastChangeAt.IsZero() && time.Since(lastChangeAt) < 15*time.Second)) {
 					nextInterval = activeWatchInterval
 				}
 				if nextInterval != currentInterval {

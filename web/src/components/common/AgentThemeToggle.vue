@@ -2,9 +2,9 @@
   <button
     type="button"
     class="agent-theme-toggle"
-    aria-label="深色模式"
+    :aria-label="t('settings.themeDarkModeAria')"
     :aria-pressed="agentTheme === 'dark'"
-    :title="agentTheme === 'dark' ? '切换到浅色模式' : '切换到深色模式'"
+    :title="agentTheme === 'dark' ? t('settings.switchToLight') : t('settings.switchToDark')"
     @click="toggleAgentTheme"
   >
     <svg v-if="agentTheme === 'dark'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
@@ -19,6 +19,7 @@
 
 <script setup lang="ts">
 import { agentTheme, toggleAgentTheme } from '@agent/theme'
+import { t } from '@agent/i18n'
 </script>
 
 <style scoped>

@@ -4,6 +4,7 @@ import { agentPageBase, createAgentRouter } from '@agent/router'
 import '@agent/style.css'
 import '@agent/styles/agent-markdown.css'
 import { initializeAgentTheme } from '@agent/theme'
+import { ensureLocaleLoaded, locale } from '@agent/i18n'
 import App from '@agent/App.vue'
 
 initializeAgentTheme()
@@ -22,7 +23,7 @@ if (legacyTarget && (legacyTarget.pathname !== window.location.pathname || legac
   app.use(createPinia())
   app.use(router)
 
-  void router.isReady().then(() => {
+  void Promise.all([router.isReady(), ensureLocaleLoaded(locale.value)]).then(() => {
     app.mount('#app')
   })
 

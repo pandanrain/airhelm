@@ -44,3 +44,8 @@ if (typeof window.matchMedia !== 'function') {
     }),
   })
 }
+
+const { ensureLocaleLoaded } = await import('@agent/i18n')
+await Promise.all([ensureLocaleLoaded('zh'), ensureLocaleLoaded('en')])
+
+export {}

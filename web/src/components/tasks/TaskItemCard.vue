@@ -16,9 +16,9 @@
         </span>
       </div>
       <div class="card-header-badges">
-        <span v-if="task.isPinned && viewMode === 'active'" class="item-pinned-tag" title="已置顶会话">📌</span>
+        <span v-if="task.isPinned && viewMode === 'active'" class="item-pinned-tag" :title="t('card.pinnedTitle')">📌</span>
         <span v-if="task.mrUrl" class="mr-pill font-mono" :class="{ 'is-merged': isMRMerged }">
-          {{ isMRMerged ? '已合并' : 'MR' }}
+          {{ isMRMerged ? t('card.merged') : t('card.mr') }}
         </span>
         <span class="card-time">{{ formattedTime }}</span>
       </div>
@@ -28,7 +28,7 @@
     <div class="card-meta-row">
       <div class="meta-tags-left">
         <!-- 项目 Badge (若已绑定仓库则展示，未绑定保持清爽无标签) -->
-        <span v-if="task.repoName" class="card-repo-tag" :title="`所属仓库: ${task.repoName}`">
+        <span v-if="task.repoName" class="card-repo-tag" :title="t('card.repoTitle', { repo: task.repoName })">
           <svg class="repo-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
           </svg>
@@ -43,24 +43,24 @@
         <!-- 最新阶段/执行产出摘要 -->
         <span v-if="(task.status || '').toLowerCase() === 'waiting_approval'" class="card-stage-pill is-approval">
           <span class="approval-dot"></span>
-          <span>等待确认放行</span>
+          <span>{{ t('card.waitingApproval') }}</span>
         </span>
         <span v-else-if="(task.status || '').toLowerCase() === 'running'" class="card-stage-pill is-running">
           <span class="pulse-dot"></span>
           <span>{{ runningStageText }}</span>
         </span>
         <span v-else-if="task.mrUrl && !isMRMerged" class="card-stage-pill is-mr">
-          <span>已提测 MR {{ mrLabel }}</span>
+          <span>{{ t('card.mrCreated', { label: mrLabel }) }}</span>
         </span>
         <span v-else-if="!task.mrUrl && (task.status || '').toLowerCase() === 'resolved'" class="card-stage-pill is-resolved">
-          <span>排障分析完毕</span>
+          <span>{{ t('card.resolved') }}</span>
         </span>
       </div>
 
       <!-- 归档视图下的快捷恢复按钮 -->
       <div v-if="viewMode === 'archived'" class="meta-tags-right">
-        <button type="button" class="btn-card-unarchive" title="恢复至活跃列表" @click.stop="$emit('unarchive', task)">
-          恢复
+        <button type="button" class="btn-card-unarchive" :title="t('card.unarchiveTitle')" @click.stop="$emit('unarchive', task)">
+          {{ t('common.restore') }}
         </button>
       </div>
     </div>
@@ -70,6 +70,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { AgentTask } from '@agent/api/agent'
+import { t, formatRelativeTime } from '@agent/i18n'
 
 const props = defineProps<{
   task: AgentTask
@@ -142,19 +143,11 @@ const formattedTitle = computed(() => {
     }
   }
 
-  return title || '排障会话'
+  return title || t('tasks.defaultSessionTitle')
 })
 
 const formattedTime = computed(() => {
-  const iso = props.task.updatedAt || props.task.createdAt
-  if (!iso) return ''
-  const d = new Date(iso)
-  const now = new Date()
-  const diffSec = Math.floor((now.getTime() - d.getTime()) / 1000)
-  if (diffSec < 60) return '刚刚'
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}分钟前`
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}小时前`
-  return `${d.getMonth() + 1}/${d.getDate()}`
+  return formatRelativeTime(props.task.updatedAt || props.task.createdAt)
 })
 
 const derivedEngineKey = computed(() => {
@@ -187,7 +180,7 @@ const runningStageText = computed(() => {
     if (s.length > 25) s = s.slice(0, 25) + '...'
     return s
   }
-  return '正在排障推进中...'
+  return t('card.runningFallback')
 })
 
 const mrLabel = computed(() => {

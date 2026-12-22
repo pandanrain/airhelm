@@ -1,4 +1,56 @@
 import { onUnmounted, ref } from 'vue'
+import { locale, t } from '@agent/i18n'
+
+export type VoiceRecognitionLang = 'zh-CN' | 'en-US'
+
+const VOICE_LANG_STORAGE_KEY = 'airhelm_voice_lang'
+const ZH_TIMEZONES = new Set([
+  'Asia/Shanghai',
+  'Asia/Chongqing',
+  'Asia/Harbin',
+  'Asia/Urumqi',
+  'Asia/Hong_Kong',
+  'Asia/Macau',
+  'Asia/Taipei',
+])
+
+export function normalizeVoiceLang(raw?: string | null): VoiceRecognitionLang | null {
+  if (!raw) return null
+  const lower = raw.trim().toLowerCase()
+  if (lower.startsWith('zh')) return 'zh-CN'
+  if (lower.startsWith('en')) return 'en-US'
+  return null
+}
+
+/**
+ * Resolve initial speech recognition language, keeping Chinese support available
+ * even when the UI or browser locale is English (e.g. zh-CN users on en-US macOS/Chrome).
+ */
+export function detectDefaultVoiceLang(): VoiceRecognitionLang {
+  try {
+    const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(VOICE_LANG_STORAGE_KEY) : null
+    const parsed = normalizeVoiceLang(saved)
+    if (parsed) return parsed
+  } catch {}
+  if (locale.value === 'zh') return 'zh-CN'
+  try {
+    if (typeof navigator !== 'undefined') {
+      const langs = Array.isArray(navigator.languages) && navigator.languages.length > 0
+        ? navigator.languages
+        : (navigator.language ? [navigator.language] : [])
+      if (langs.some((item) => String(item).toLowerCase().startsWith('zh'))) {
+        return 'zh-CN'
+      }
+    }
+  } catch {}
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
+    if (tz && ZH_TIMEZONES.has(tz)) {
+      return 'zh-CN'
+    }
+  } catch {}
+  return 'en-US'
+}
 
 export interface VoiceInputOptions {
   lang?: string
@@ -69,17 +121,17 @@ function mapSpeechErrorMessage(code?: string): string {
   switch ((code || '').toLowerCase()) {
     case 'not-allowed':
     case 'service-not-allowed':
-      return '麦克风权限未开启，请在浏览器设置中允许语音输入'
+      return t('voice.permDenied')
     case 'no-speech':
-      return '未检测到语音输入，请重试'
+      return t('voice.noSpeech')
     case 'audio-capture':
-      return '未找到可用麦克风设备'
+      return t('voice.noMic')
     case 'network':
-      return '语音识别网络异常，请检查连接'
+      return t('voice.networkErr')
     case 'aborted':
       return ''
     default:
-      return code ? `语音识别失败 (${code})` : '语音识别失败'
+      return code ? t('voice.failedWithCode', { code }) : t('voice.failed')
   }
 }
 
@@ -88,9 +140,28 @@ export function useVoiceInput(options: VoiceInputOptions = {}) {
   const isListening = ref(false)
   const interimTranscript = ref('')
   const errorMessage = ref('')
+  const explicitLangOverride = normalizeVoiceLang(options.lang) ? null : options.lang
+  const voiceLang = ref<VoiceRecognitionLang>(
+    normalizeVoiceLang(options.lang) || detectDefaultVoiceLang()
+  )
 
   let recognition: SpeechRecognitionLike | null = null
   let manualStop = false
+
+  const abortCurrentRecognition = () => {
+    const current = recognition
+    recognition = null
+    if (current) {
+      manualStop = true
+      try {
+        current.abort()
+      } catch {
+        try {
+          current.stop()
+        } catch {}
+      }
+    }
+  }
 
   const stop = () => {
     manualStop = true
@@ -142,7 +213,7 @@ export function useVoiceInput(options: VoiceInputOptions = {}) {
         })
       } catch (err: any) {
         isListening.value = false
-        const msg = err?.message || '语音输入启动失败'
+        const msg = err?.message || t('voice.startFailed')
         errorMessage.value = msg
         options.onError?.(msg)
       }
@@ -152,7 +223,7 @@ export function useVoiceInput(options: VoiceInputOptions = {}) {
     const Ctor = getSpeechRecognitionCtor()
     if (!Ctor) {
       isSupported.value = false
-      const msg = '当前浏览器暂不支持 Web Speech 语音输入'
+      const msg = t('voice.unsupported')
       errorMessage.value = msg
       options.onError?.(msg)
       return
@@ -160,17 +231,19 @@ export function useVoiceInput(options: VoiceInputOptions = {}) {
 
     manualStop = false
     const rec = new Ctor()
-    rec.lang = options.lang || (typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'zh-CN')
+    rec.lang = explicitLangOverride || voiceLang.value
     rec.continuous = false
     rec.interimResults = true
     rec.maxAlternatives = 1
 
     rec.onstart = () => {
+      if (recognition !== rec) return
       isListening.value = true
       interimTranscript.value = ''
     }
 
     rec.onresult = (event) => {
+      if (recognition !== rec) return
       let interim = ''
       let finalChunk = ''
       for (let i = event.resultIndex; i < event.results.length; i++) {
@@ -190,6 +263,7 @@ export function useVoiceInput(options: VoiceInputOptions = {}) {
     }
 
     rec.onerror = (event) => {
+      if (recognition !== rec) return
       const msg = mapSpeechErrorMessage(event?.error)
       if (msg && !manualStop) {
         errorMessage.value = msg
@@ -200,23 +274,41 @@ export function useVoiceInput(options: VoiceInputOptions = {}) {
     }
 
     rec.onend = () => {
+      if (recognition !== rec) return
       isListening.value = false
       interimTranscript.value = ''
-      if (recognition === rec) {
-        recognition = null
-      }
+      recognition = null
     }
 
     recognition = rec
     try {
       rec.start()
     } catch (err: any) {
-      recognition = null
+      if (recognition === rec) recognition = null
       isListening.value = false
-      const msg = err?.message || '无法启动语音识别'
+      const msg = err?.message || t('voice.cannotStart')
       errorMessage.value = msg
       options.onError?.(msg)
     }
+  }
+
+  const setVoiceLang = (next: VoiceRecognitionLang) => {
+    voiceLang.value = next
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(VOICE_LANG_STORAGE_KEY, next)
+      }
+    } catch {}
+    if (isListening.value && !options.customTranscriber) {
+      abortCurrentRecognition()
+      isListening.value = false
+      interimTranscript.value = ''
+      void start()
+    }
+  }
+
+  const toggleVoiceLang = () => {
+    setVoiceLang(voiceLang.value === 'zh-CN' ? 'en-US' : 'zh-CN')
   }
 
   const toggle = () => {
@@ -246,6 +338,9 @@ export function useVoiceInput(options: VoiceInputOptions = {}) {
     isListening,
     interimTranscript,
     errorMessage,
+    voiceLang,
+    setVoiceLang,
+    toggleVoiceLang,
     start,
     stop,
     toggle,

@@ -22,7 +22,7 @@
               'is-error': file.status === 'error',
               'is-done': file.status === 'done' || !file.status
             }"
-            :title="file.status === 'error' ? (file.errorMessage || '上传失败，点击重试') : `${file.name} (点击放大预览)`"
+            :title="file.status === 'error' ? (file.errorMessage || t('composer.uploadFailedTitle')) : t('composer.previewTileTitle', { name: file.name })"
             @click="handleTileClick(file)"
           >
             <!-- 图片预览 -->
@@ -39,21 +39,21 @@
             </div>
 
             <!-- 上传中遮罩与微型 Spinner -->
-            <div v-if="file.status === 'uploading'" class="tile-status-overlay uploading" title="后台静默上传中...">
+            <div v-if="file.status === 'uploading'" class="tile-status-overlay uploading" :title="t('composer.uploadingMask')">
               <span class="mini-spinner"></span>
             </div>
 
             <!-- 上传失败遮罩与重试提示 -->
             <div v-else-if="file.status === 'error'" class="tile-status-overlay error">
               <span class="error-icon">!</span>
-              <span class="error-text">Retry</span>
+              <span class="error-text">{{ t('common.retry') }}</span>
             </div>
 
             <!-- 右上角圆形删除按钮 -->
             <button
               type="button"
               class="btn-remove-tile"
-              title="Remove attachment"
+              :title="t('composer.removeAttachment')"
               @click.stop="handleRemoveFile(idx)"
             >
               <svg viewBox="0 0 16 16" width="10" height="10" fill="currentColor">
@@ -69,7 +69,7 @@
             ref="textareaRef"
             :value="modelValue"
             rows="2"
-            :placeholder="placeholder || (repoName ? `Work on ${repoName}...` : 'Work on codebase...')"
+            :placeholder="placeholder || (repoName ? t('composer.workOn', { repo: repoName }) : t('composer.workOnCodebase'))"
             class="chat-compose-textarea"
             @focus="isFocused = true"
             @blur="isFocused = false"
@@ -84,7 +84,7 @@
             type="button"
             class="btn-expand-textarea"
             :class="{ 'is-active': isExpandedMode }"
-            :title="isExpandedMode ? '还原紧凑视图' : '放大编辑区域'"
+            :title="isExpandedMode ? t('composer.collapseEditor') : t('composer.expandEditor')"
             @click="toggleExpandMode"
           >
             <svg v-if="!isExpandedMode" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -106,9 +106,9 @@
         <div v-if="voice.isListening.value" class="voice-live-strip" role="status" aria-live="polite">
           <span class="voice-live-dot"></span>
           <span class="voice-live-text">
-            {{ voice.interimTranscript.value || '正在聆听语音，说完自动填入输入框…' }}
+            {{ voice.interimTranscript.value || t('composer.voiceListening') }}
           </span>
-          <button type="button" class="voice-live-stop" @click="voice.stop()">完成</button>
+          <button type="button" class="voice-live-stop" @click="voice.stop()">{{ t('composer.voiceDone') }}</button>
         </div>
 
         <!-- 3. 底部操作工具栏 (左侧：加号、模型选择，右侧：Steer、语音、发送/停止按钮) -->
@@ -117,7 +117,7 @@
             <button
               type="button"
               class="btn-compose-attach"
-              title="Attach files or images"
+              :title="t('composer.attachFiles')"
               @click="triggerFileInput"
             >
               <span>+</span>
@@ -126,10 +126,10 @@
             <button
               type="button"
               class="btn-compose-model-pill"
-              title="Select engine and model"
+              :title="t('composer.selectEngineModel')"
               @click="$emit('openEngineSelector')"
             >
-              <span class="pill-model-text">{{ engineLabel || 'Model' }}</span>
+              <span class="pill-model-text">{{ engineLabel || t('composer.modelPlaceholder') }}</span>
             </button>
           </div>
 
@@ -140,24 +140,32 @@
               class="btn-compose-model-pill"
               :disabled="actionSubmitting || blocked"
               @click="$emit('steer')"
-            >Steer</button>
-            <button
-              v-if="voice.isSupported.value"
-              type="button"
-              class="btn-compose-voice"
-              :class="{ 'is-listening': voice.isListening.value }"
-              :title="voice.isListening.value ? '停止语音输入' : '语音输入 (Voice-to-Prompt)'"
-              :aria-pressed="voice.isListening.value"
-              :disabled="blocked"
-              @click="voice.toggle()"
-            >
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
-                <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
-                <line x1="12" y1="19" x2="12" y2="23"></line>
-                <line x1="8" y1="23" x2="16" y2="23"></line>
-              </svg>
-            </button>
+            >{{ t('composer.steer') }}</button>
+            <div v-if="voice.isSupported.value" class="voice-controls">
+              <button
+                type="button"
+                class="btn-compose-voice-lang"
+                :title="t('composer.voiceLangToggleTitle', { lang: voice.voiceLang.value === 'zh-CN' ? t('composer.voiceLangZh') : 'English' })"
+                :disabled="blocked"
+                @click="voice.toggleVoiceLang()"
+              >{{ voice.voiceLang.value === 'zh-CN' ? t('composer.voiceLangZh') : t('composer.voiceLangEn') }}</button>
+              <button
+                type="button"
+                class="btn-compose-voice"
+                :class="{ 'is-listening': voice.isListening.value }"
+                :title="voice.isListening.value ? t('composer.voiceStop') : t('composer.voiceStartWithLang', { lang: voice.voiceLang.value === 'zh-CN' ? t('composer.voiceLangZh') : 'English' })"
+                :aria-pressed="voice.isListening.value"
+                :disabled="blocked"
+                @click="voice.toggle()"
+              >
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                  <line x1="12" y1="19" x2="12" y2="23"></line>
+                  <line x1="8" y1="23" x2="16" y2="23"></line>
+                </svg>
+              </button>
+            </div>
             <!-- 统一动作圆钮: 执行中且无输入时为 [■ 停止]，有输入且上传完毕时为 [↑ 发送/排队]，空闲无输入或图片上传中时为置灰 [↑] -->
             <button
               type="button"
@@ -205,6 +213,7 @@ import { ref, reactive, computed, watch, onMounted, nextTick } from 'vue'
 import { uploadAgentAsset } from '@agent/api/agent'
 import { toast } from '@agent/utils/toast'
 import { useVoiceInput } from '@agent/composables/useVoiceInput'
+import { t } from '@agent/i18n'
 
 export interface AttachedFile {
   id?: string
@@ -331,12 +340,12 @@ const actionDisabled = computed(() => props.actionSubmitting || props.blocked ||
   (hasInputContent.value ? props.sendDisabled : !showStop.value))
 
 const actionBtnTitle = computed(() => {
-  if (props.actionSubmitting) return '正在提交...'
-  if (isUploadingFiles.value) return '图片正在后台上传中，请稍候...'
-  if (showStop.value) return '中止当前轮次'
-  if (props.isTaskRunning && hasInputContent.value) return '排队发送指引 (本轮结束后自动执行)'
-  if (hasInputContent.value) return '发送新指引'
-  return '请输入排查指引'
+  if (props.actionSubmitting) return t('composer.submitting')
+  if (isUploadingFiles.value) return t('composer.uploadingWait')
+  if (showStop.value) return t('composer.stopRound')
+  if (props.isTaskRunning && hasInputContent.value) return t('composer.queueSend')
+  if (hasInputContent.value) return t('composer.sendPrompt')
+  return t('composer.enterPrompt')
 })
 
 function onInput(e: Event) {
@@ -370,7 +379,7 @@ function handleEnterKey(e: KeyboardEvent) {
   }
   e.preventDefault()
   if (isUploadingFiles.value) {
-    toast.info('图片正在后台上传中，请稍候...')
+    toast.info(t('composer.uploadingWait'))
     return
   }
   if (hasInputContent.value && !props.actionSubmitting) {
@@ -384,7 +393,7 @@ function handleActionBtnClick() {
     emit('stop')
   } else if (hasInputContent.value) {
     if (isUploadingFiles.value) {
-      toast.info('图片正在后台上传中，请稍候...')
+      toast.info(t('composer.uploadingWait'))
       return
     }
     trySend()
@@ -400,7 +409,7 @@ async function trySend() {
     if (props.files && props.files.length > 0) {
       const hasUploading = props.files.some(f => f.status === 'uploading')
       if (hasUploading) {
-        toast.info('正在等待图片后台上传完成，请稍候...')
+        toast.info(t('composer.uploadingWait'))
         const start = Date.now()
         while (props.files.some(f => f.status === 'uploading') && Date.now() - start < 5000) {
           await new Promise(r => setTimeout(r, 200))
@@ -408,7 +417,7 @@ async function trySend() {
       }
       const hasError = props.files.find(f => f.status === 'error')
       if (hasError) {
-        toast.warning(`图片【${hasError.name}】上传失败，请点击图片重试或点击右上角移除`)
+        toast.warning(t('composer.attachmentUploadError', { name: hasError.name }))
         return
       }
     }
@@ -525,7 +534,7 @@ async function silentUpload(item: AttachedFile) {
   } catch (err: any) {
     console.warn('[silentUpload] 附件上传异常:', err)
     item.status = 'error'
-    item.errorMessage = err?.message || '网络异常，上传失败'
+    item.errorMessage = err?.message || t('common.networkError')
     if (props.files) {
       const match = props.files.find(f => f.id === item.id)
       if (match) {
@@ -914,6 +923,43 @@ defineExpose({
 .btn-compose-attach:hover {
   background: var(--agent-hover, #e2e8f0);
   color: var(--agent-text, #0f172a);
+}
+
+.voice-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.btn-compose-voice-lang {
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--agent-canvas, #f8fafc);
+  border: 1px solid var(--agent-border, #e2e8f0);
+  color: var(--agent-text-secondary, #475569);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  touch-action: manipulation;
+  transition: all 0.15s ease;
+}
+
+.btn-compose-voice-lang:hover:not(:disabled) {
+  background: var(--agent-soft, #f1f5f9);
+  border-color: var(--agent-border-strong, #cbd5e1);
+  color: var(--agent-text, #0f172a);
+}
+
+.btn-compose-voice-lang:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .btn-compose-voice {

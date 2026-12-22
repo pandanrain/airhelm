@@ -3,7 +3,7 @@
     <div class="engine-sheet-content repo-sheet-content">
       <div class="sheet-drag-handle"></div>
       <div class="sheet-head">
-        <span class="sheet-head-title">选择目标代码仓库</span>
+        <span class="sheet-head-title">{{ t('repoSheet.title') }}</span>
         <button type="button" class="btn-close-sheet" @click="$emit('update:modelValue', false)">✕</button>
       </div>
 
@@ -19,10 +19,10 @@
           <div class="repo-option-left">
             <div class="repo-option-name-row">
               <span class="folder-mini-icon">🌐</span>
-              <span class="repo-option-name">未指定仓库 (全局会话)</span>
+              <span class="repo-option-name">{{ t('repoSheet.unspecifiedName') }}</span>
             </div>
             <div class="repo-option-sub text-truncate">
-              适合全局技术讨论、跨项目问答或日志检索；后续需要写代码时随时可绑定仓库
+              {{ t('repoSheet.unspecifiedDesc') }}
             </div>
           </div>
           <span v-if="!currentRepo" class="engine-check-icon">✓</span>
@@ -63,6 +63,7 @@
 </template>
 
 <script setup lang="ts">
+import { t } from '@agent/i18n'
 const props = withDefaults(
   defineProps<{
     modelValue: boolean

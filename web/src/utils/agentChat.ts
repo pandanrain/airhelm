@@ -7,6 +7,7 @@ import DOMPurify from 'dompurify'
 import hljs from 'highlight.js/lib/common'
 import protobuf from 'highlight.js/lib/languages/protobuf'
 import { reviewCommentsExtension } from './agentReviewComments'
+import { t } from '@agent/i18n'
 
 hljs.registerLanguage('protobuf', protobuf)
 hljs.registerLanguage('proto', protobuf)
@@ -140,29 +141,29 @@ export function describeExecutionFailure(
   if (/usage limit|usage_limit|credit balance|insufficient credits|额度.*(上限|不足|用尽)|配额.*(上限|不足|用尽)/i.test(combined)) {
     return {
       kind: 'quota',
-      title: '模型额度已用尽',
+      title: t('chat.failQuotaTitle'),
       message: retryAt
-        ? `当前模型使用额度已达上限，可在 ${retryAt} 后重试，或检查账户额度。`
-        : '当前模型使用额度已达上限，请稍后重试或检查账户额度。'
+        ? t('chat.failQuotaRetry', { time: retryAt })
+        : t('chat.failQuotaNoRetry')
     }
   }
   if (/unauthorized|invalid api key|authentication required|please log in|token expired|认证失败|登录失效|凭据失效/i.test(combined)) {
-    return { kind: 'auth', title: '模型认证失败', message: '当前模型凭据无效或已过期，请重新登录后再试。' }
+    return { kind: 'auth', title: t('chat.failAuthTitle'), message: t('chat.failAuthMsg') }
   }
   if (/failed to connect|connection (?:refused|reset)|websocket.*(?:failed|closed)|network (?:error|unreachable)|无法连接|网络异常/i.test(combined)) {
-    return { kind: 'connection', title: '模型连接失败', message: '无法连接模型服务，请检查网络或服务状态后重试。' }
+    return { kind: 'connection', title: t('chat.failConnTitle'), message: t('chat.failConnMsg') }
   }
   if (/permission denied|operation not permitted|access denied|权限不足|无权访问/i.test(combined)) {
-    return { kind: 'permission', title: '执行权限不足', message: '当前进程没有完成该操作所需的权限，请检查目录或工具授权。' }
+    return { kind: 'permission', title: t('chat.failPermTitle'), message: t('chat.failPermMsg') }
   }
   if (/timed? out|deadline exceeded|执行超时|请求超时/i.test(combined)) {
-    return { kind: 'timeout', title: '执行超时', message: '模型或工具在限定时间内没有完成，请稍后重试。' }
+    return { kind: 'timeout', title: t('chat.failTimeoutTitle'), message: t('chat.failTimeoutMsg') }
   }
 
   const genericExit = /^\s*(exit status \d+|signal: .+|进程异常中断|任务异常中断)\s*$/i
   const raw = compactFailureLine(rawError || '')
   if (raw && !genericExit.test(raw)) {
-    return { kind: 'failed', title: '执行失败', message: raw.slice(0, 280) }
+    return { kind: 'failed', title: t('chat.failGenericTitle'), message: raw.slice(0, 280) }
   }
   const detail = combined
     .split('\n')
@@ -170,14 +171,40 @@ export function describeExecutionFailure(
     .find(line => line && !genericExit.test(line) && !/^Reading additional input/i.test(line) && /error|failed|fatal|panic|失败|异常/i.test(line))
   return {
     kind: 'failed',
-    title: '执行未完成',
-    message: detail?.slice(0, 280) || (raw ? `执行进程已退出（${raw}），请查看上方最后一条运行记录。` : '任务未能完成，请查看上方最后一条运行记录。')
+    title: t('chat.failIncompleteTitle'),
+    message: detail?.slice(0, 280) || (raw ? t('chat.failIncompleteMsgWithRaw', { raw }) : t('chat.failIncompleteMsg'))
   }
+}
+
+const EMPTY_DIFF_STATS: DiffStats = Object.freeze({
+  files: 0,
+  add: 0,
+  del: 0,
+  fileList: [],
+  filesDetailed: [],
+}) as DiffStats
+
+const diffStatsCache = new Map<string, DiffStats>()
+const MAX_DIFF_STATS_CACHE = 64
+
+function cacheDiffStats(key: string, value: DiffStats): DiffStats {
+  if (diffStatsCache.size >= MAX_DIFF_STATS_CACHE) {
+    const oldest = diffStatsCache.keys().next().value
+    if (oldest !== undefined) diffStatsCache.delete(oldest)
+  }
+  diffStatsCache.set(key, value)
+  return value
 }
 
 export function parseDiffStats(diffText?: string): DiffStats {
   if (!diffText || !diffText.trim()) {
-    return { files: 0, add: 0, del: 0, fileList: [], filesDetailed: [] }
+    return EMPTY_DIFF_STATS
+  }
+  const cached = diffStatsCache.get(diffText)
+  if (cached !== undefined) {
+    diffStatsCache.delete(diffText)
+    diffStatsCache.set(diffText, cached)
+    return cached
   }
 
   const rawChunks = diffText.split(/^diff --git /m).filter(Boolean)
@@ -223,22 +250,22 @@ export function parseDiffStats(diffText?: string): DiffStats {
       if (line.startsWith('+') && !line.startsWith('+++')) add++
       else if (line.startsWith('-') && !line.startsWith('---')) del++
     }
-    return {
+    return cacheDiffStats(diffText, {
       files: (add > 0 || del > 0) ? 1 : 0,
       add,
       del,
       fileList: [],
       filesDetailed: []
-    }
+    })
   }
 
-  return {
+  return cacheDiffStats(diffText, {
     files: filesDetailed.length,
     add: totalAdd,
     del: totalDel,
     fileList,
     filesDetailed
-  }
+  })
 }
 
 function escapeHtml(str: string): string {
@@ -561,48 +588,92 @@ export function isNativeAgentTask(task: { id?: string; isExternalMirror?: boolea
   return Boolean(task?.isExternalMirror || /^(codex|claude|cc|agy|antigravity|cb|codebuddy|ds|deepseek):/i.test(task?.id || ''))
 }
 
-export function buildChatMessagesFromTask(task: any): ChatMessage[] {
+function arePartsEquivalent(a?: ChatPart[], b?: ChatPart[]): boolean {
+  if (a === b) return true
+  const al = a?.length || 0
+  const bl = b?.length || 0
+  if (al !== bl) return false
+  for (let i = 0; i < al; i++) {
+    const pa = a![i]
+    const pb = b![i]
+    if (
+      pa.id !== pb.id ||
+      pa.kind !== pb.kind ||
+      pa.status !== pb.status ||
+      pa.name !== pb.name ||
+      pa.text !== pb.text ||
+      pa.input !== pb.input ||
+      pa.output !== pb.output ||
+      pa.startedAt !== pb.startedAt ||
+      pa.endedAt !== pb.endedAt
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function canReuseChatMessage(prev: ChatMessage | undefined, next: ChatMessage): boolean {
+  if (!prev) return false
+  return (
+    prev.id === next.id &&
+    prev.role === next.role &&
+    prev.executionId === next.executionId &&
+    prev.content === next.content &&
+    prev.status === next.status &&
+    prev.isWorking === next.isWorking &&
+    prev.stageDesc === next.stageDesc &&
+    prev.diffSummary === next.diffSummary &&
+    prev.isTestingReady === next.isTestingReady &&
+    prev.isFailed === next.isFailed &&
+    prev.errorMessage === next.errorMessage &&
+    prev.timestamp === next.timestamp &&
+    prev.messageKind === next.messageKind &&
+    prev.senderTaskId === next.senderTaskId &&
+    prev.senderEngine === next.senderEngine &&
+    prev.senderLabel === next.senderLabel &&
+    (prev.attachments?.length || 0) === (next.attachments?.length || 0) &&
+    prev.mrInfo?.mrUrl === next.mrInfo?.mrUrl &&
+    prev.mrInfo?.status === next.mrInfo?.status &&
+    prev.usage?.totalTokens === next.usage?.totalTokens &&
+    arePartsEquivalent(prev.parts, next.parts)
+  )
+}
+
+export function buildChatMessagesFromTask(task: any, prevMessages?: ChatMessage[]): ChatMessage[] {
   if (!task) return []
 
   const native = isNativeAgentTask(task)
   if (native && !task.chatHistory?.length) return []
   const messages: ChatMessage[] = []
-  const diffStats = parseDiffStats(task.diffSummary)
+  const prevById = prevMessages && prevMessages.length > 0
+    ? new Map(prevMessages.map((m) => [m.id, m]))
+    : null
+  const pushOrReuse = (next: ChatMessage) => {
+    const prev = prevById?.get(next.id)
+    messages.push(canReuseChatMessage(prev, next) ? prev! : next)
+  }
 
   // 1. 首条消息：用户发起排障/开发需求
-  let initialContent = task.rawContent || task.title || '会话指令'
+  let initialContent = task.rawContent || task.title || t('chat.sessionPromptFallback')
   if (isInternalProtocolLog(initialContent)) {
-    initialContent = task.title || '会话指令'
+    initialContent = task.title || t('chat.sessionPromptFallback')
   }
 
   // 优先：若服务端已持久化规范的 ChatHistory (由 localagent 引擎直接记录)，优先基于原生完整会话渲染
   if (Array.isArray(task.chatHistory) && task.chatHistory.length > 0) {
-    const logs: string[] = task.logSummary || []
-    const allProgressLogs = logs.filter((l: string) => {
-      const trimmed = l.trim()
-      return (
-        trimmed.startsWith('⚡') ||
-        trimmed.startsWith('✓ [工具结果]') ||
-        trimmed.startsWith('✓ [tool_') ||
-        trimmed.startsWith('💭') ||
-        trimmed.startsWith('🚀') ||
-        trimmed.startsWith('🌿') ||
-        trimmed.startsWith('🧠') ||
-        trimmed.startsWith('🔄') ||
-        trimmed.startsWith('📋') ||
-        trimmed.startsWith('🛑')
-      )
-    })
-
     const isRunning = task.status === 'RUNNING'
     const isTesting = task.status === 'TESTING'
     const isMRCreated = task.status === 'MR_CREATED' || Boolean(task.mrUrl)
     const isFailed = task.status === 'FAILED'
 
-    // 预先定位各 assistant 轮次下标与最近一个已完成轮次
+    // 单次扫描定位最后一条用户消息与各 assistant 轮次下标，消除 O(N^2) slice/some
     const assistantIndices: number[] = []
+    let lastUserIdx = -1
     for (let i = 0; i < task.chatHistory.length; i++) {
-      if (task.chatHistory[i].role !== 'user') {
+      if (task.chatHistory[i].role === 'user') {
+        lastUserIdx = i
+      } else {
         assistantIndices.push(i)
       }
     }
@@ -611,7 +682,7 @@ export function buildChatMessagesFromTask(task: any): ChatMessage[] {
     for (let k = assistantIndices.length - 1; k >= 0; k--) {
       const idx = assistantIndices[k]
       const item = task.chatHistory[idx]
-      const hasSubsequent = task.chatHistory.slice(idx + 1).some((m: any) => m.role === 'user')
+      const hasSubsequent = idx < lastUserIdx
       const isThisTurnRunning = isRunning && !hasSubsequent && (idx === task.chatHistory.length - 1 || item.status === 'running')
       if (!isThisTurnRunning) {
         lastCompletedAssistantIdx = idx
@@ -626,9 +697,9 @@ export function buildChatMessagesFromTask(task: any): ChatMessage[] {
       if (item.role === 'user') {
         let userContent = item.content || ''
         if (!native) {
-          userContent ||= task.title || '会话指令'
+          userContent ||= task.title || t('chat.sessionPromptFallback')
           if (isInternalProtocolLog(userContent)) {
-            userContent = task.title || '会话指令'
+            userContent = task.title || t('chat.sessionPromptFallback')
           }
           userContent = userContent.replace(/^💡\s*(人工纠正|用户指示)\s*(\(v\d+\))?:\s*/, '').trim()
           userContent = userContent.replace(/\s*-(agent|repo)\s+\S+/g, '').trim()
@@ -649,7 +720,7 @@ export function buildChatMessagesFromTask(task: any): ChatMessage[] {
           }
         }
 
-        messages.push({
+        pushOrReuse({
           id: item.id || `msg-${task.id}-user-${i}`,
           role: 'user',
           content: userContent,
@@ -662,7 +733,7 @@ export function buildChatMessagesFromTask(task: any): ChatMessage[] {
         })
       } else {
         // 判断当前轮次之后是否已经有后续的用户追问 (用户已追问说明当前轮次早已结束)
-        const hasSubsequentUserTurn = task.chatHistory.slice(i + 1).some((m: any) => m.role === 'user')
+        const hasSubsequentUserTurn = i < lastUserIdx
         // 仅在任务处于全局 RUNNING 态、且当前消息是最新一轮 assistant、且后面没有新用户追问时，才可能为 running
         const isThisTurnRunning = isRunning && !hasSubsequentUserTurn && (isLast || item.status === 'running')
         const parts: ChatPart[] = Array.isArray(item.parts) ? item.parts : []
@@ -709,9 +780,9 @@ export function buildChatMessagesFromTask(task: any): ChatMessage[] {
 
         const isTestingReady = !isThisTurnRunning && msgDiffStats.files > 0 && !msgMrInfo && !isMRCreated && !hasSubsequentUserTurn && (isTesting || isLast)
         const isMsgFailed = item.status === 'failed' || (isLast && isFailed)
-        const msgErrorMessage = (isLast && isFailed ? (task.errorMessage || '进程异常中断') : undefined) || item.error
+        const msgErrorMessage = (isLast && isFailed ? (task.errorMessage || t('chat.processInterrupted')) : undefined) || item.error
 
-        messages.push({
+        pushOrReuse({
           id: item.id || item.executionId || `msg-${task.id}-turn-${i}`,
           executionId: item.executionId,
           role: 'assistant',
@@ -740,7 +811,7 @@ export function buildChatMessagesFromTask(task: any): ChatMessage[] {
       (task.updatedAt && (Date.now() - new Date(task.updatedAt).getTime() < 3 * 60 * 1000))
     )
     if (isActuallyRunning && messages.length > 0 && messages[messages.length - 1].role === 'user') {
-      messages.push({
+      pushOrReuse({
         id: `msg-${task.id}-running`,
         role: 'assistant',
         content: '',
@@ -761,6 +832,7 @@ export function buildChatMessagesFromTask(task: any): ChatMessage[] {
       return []
     }
   }
+  const diffStats = parseDiffStats(task.diffSummary)
 
   messages.push({
     id: `msg-${task.id}-init`,
@@ -841,7 +913,7 @@ export function buildChatMessagesFromTask(task: any): ChatMessage[] {
       diffStats: diffStats.files > 0 ? diffStats : undefined,
       isTestingReady: isTesting && !isMRCreated,
       isFailed,
-      errorMessage: isFailed ? (task.errorMessage || '进程异常中断') : undefined,
+      errorMessage: isFailed ? (task.errorMessage || t('chat.processInterrupted')) : undefined,
       mrInfo: isMRCreated && task.mrUrl ? {
         mrUrl: task.mrUrl,
         mrIid: task.mrIid,
@@ -976,7 +1048,9 @@ function preprocessMarkdown(md: string): string {
   return merged.join('\n')
 }
 
-function highlightCode(rawCode: string, lang: string): { html: string; language: string } {
+let activeStreamingRender = false
+
+function highlightCode(rawCode: string, lang: string, skipAutoDetect = false): { html: string; language: string } {
   const normalizedLang = (lang || '').trim().toLowerCase()
   const langAliases: Record<string, string> = {
     golang: 'go',
@@ -998,7 +1072,7 @@ function highlightCode(rawCode: string, lang: string): { html: string; language:
     }
   }
 
-  if (!normalizedLang) {
+  if (!normalizedLang && !skipAutoDetect) {
     try {
       const res = hljs.highlightAuto(rawCode, ['go', 'sql', 'json', 'bash', 'yaml', 'typescript'])
       if (res && res.language && res.relevance > 2) {
@@ -1035,10 +1109,10 @@ const markedInstance = new Marked({
   renderer: {
     code(token: Tokens.Code) {
       const lang = (token.lang || '').trim()
-      const { html: cleanCode, language: resolvedLang } = highlightCode(token.text, lang)
+      const { html: cleanCode, language: resolvedLang } = highlightCode(token.text, lang, activeStreamingRender)
       const displayLang = escapeHtml(lang || (resolvedLang !== 'code' ? resolvedLang : 'code'))
       const safeResolvedLang = escapeHtml(resolvedLang || '')
-      return `<div class="chat-code-block"><div class="code-head"><span class="code-lang font-mono">${displayLang}</span><button type="button" class="btn-copy-code" data-action="copy-code">Copy</button></div><pre class="font-mono"><code class="hljs ${safeResolvedLang ? `language-${safeResolvedLang}` : ''}">${cleanCode}</code></pre></div>\n`
+      return `<div class="chat-code-block"><div class="code-head"><span class="code-lang font-mono">${displayLang}</span><button type="button" class="btn-copy-code" data-action="copy-code">${escapeHtml(t('chat.copyBtn'))}</button></div><pre class="font-mono"><code class="hljs ${safeResolvedLang ? `language-${safeResolvedLang}` : ''}">${cleanCode}</code></pre></div>\n`
     },
     codespan(token: Tokens.Codespan) {
       return `<code class="chat-inline-code">${escapeHtml(token.text)}</code>`
@@ -1103,14 +1177,24 @@ const markedInstance = new Marked({
 /**
  * 现代、极速、符合 GFM 标准的 Markdown 渲染器 (基于 marked AST，深度对齐 OpenAI Codex 与 Hapi 视觉基线)
  */
-export function renderMarkdown(md?: string): string {
+export function renderMarkdown(md?: string, options?: { streaming?: boolean }): string {
   if (!md) return ''
+  const streaming = Boolean(options?.streaming)
   const cached = mdCache.get(md)
   if (cached !== undefined) {
+    // True LRU: refresh recency on cache hit
+    mdCache.delete(md)
+    mdCache.set(md, cached)
     return cached
   }
   const preprocessed = preprocessMarkdown(md)
-  const rendered = markedInstance.parse(preprocessed) as string
+  activeStreamingRender = streaming
+  let rendered: string
+  try {
+    rendered = markedInstance.parse(preprocessed) as string
+  } finally {
+    activeStreamingRender = false
+  }
   const sanitized = DOMPurify.sanitize(rendered, {
     ALLOWED_TAGS: [
       'div', 'span', 'p', 'pre', 'code', 'blockquote',
@@ -1124,11 +1208,13 @@ export function renderMarkdown(md?: string): string {
     ],
     ALLOWED_URI_REGEXP: /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|cid|xmpp):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$)|data:image\/(?:png|jpe?g|gif|webp);)/i
   })
-  if (mdCache.size >= MAX_MD_CACHE) {
-    const firstKey = mdCache.keys().next().value
-    if (firstKey) mdCache.delete(firstKey)
+  if (!streaming) {
+    if (mdCache.size >= MAX_MD_CACHE) {
+      const firstKey = mdCache.keys().next().value
+      if (firstKey !== undefined) mdCache.delete(firstKey)
+    }
+    mdCache.set(md, sanitized)
   }
-  mdCache.set(md, sanitized)
   return sanitized
 }
 

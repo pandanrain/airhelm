@@ -7,7 +7,7 @@
       <div v-if="currentStep === 'engine'" class="popover-view">
         <div class="popover-header">
           <div class="header-left">
-            <span class="popover-title">选择模型与强度</span>
+            <span class="popover-title">{{ t('engine.pickerTitle') }}</span>
           </div>
           <button type="button" class="btn-popover-close" @click="close">✕</button>
         </div>
@@ -18,7 +18,7 @@
             <div class="current-config-top">
               <div class="config-title-row">
                 <span class="config-lightning-icon">⚡</span>
-                <span class="config-badge-label">当前运行配置</span>
+                <span class="config-badge-label">{{ t('engine.currentConfig') }}</span>
               </div>
               <div class="config-summary-text">
                 {{ formatCompactModelLabel(activeEngine, activeModel, effectiveEffort, engineOptions) }}
@@ -63,9 +63,9 @@
 
           <!-- 2. 切换引擎平台列表 -->
           <div class="section-title-row">
-            <span class="section-title">选择引擎平台</span>
+            <span class="section-title">{{ t('engine.selectPlatform') }}</span>
             <button type="button" class="engine-refresh-button" :disabled="refreshing" @click="emit('refresh')">
-              {{ refreshing ? '检测中…' : '刷新状态' }}
+              {{ refreshing ? t('engine.checking') : t('engine.refreshStatus') }}
             </button>
           </div>
 
@@ -93,7 +93,7 @@
             </div>
           </div>
           <div v-if="statusMessage || latestCheckedAt" class="engine-checked-at" role="status">
-            {{ statusMessage || `最近检测：${latestCheckedAt}` }}
+            {{ statusMessage || t('engine.lastChecked', { time: latestCheckedAt }) }}
           </div>
         </div>
       </div>
@@ -105,9 +105,9 @@
         <div class="popover-header">
           <div class="header-left">
             <button v-if="!modelsOnly" type="button" class="btn-popover-back" @click="currentStep = 'engine'">
-              ‹ 返回
+              ‹ {{ t('common.back') }}
             </button>
-            <span class="popover-title">选择型号 · {{ getEngineDisplayLabel(browsingEngine) }}</span>
+            <span class="popover-title">{{ t('engine.selectModelTitle', { engine: getEngineDisplayLabel(browsingEngine) }) }}</span>
           </div>
           <button type="button" class="btn-popover-close" @click="close">✕</button>
         </div>
@@ -116,7 +116,7 @@
           <!-- 思考档位 / 强度滑轨 (根据所选模型实际支持的档位动态展示) -->
           <div v-if="effortStops.length > 0" class="model-view-effort-card">
             <div class="effort-card-header">
-              <span class="effort-card-title">⚡ 思考档位 / 强度</span>
+              <span class="effort-card-title">{{ t('engine.effortTitle') }}</span>
               <span class="effort-card-badge">{{ formatEffortDisplayName(effectiveEffort) }}</span>
             </div>
             <div class="effort-slider-wrap">
@@ -156,13 +156,13 @@
 
           <section v-if="browsingEngineInfo" class="model-quota-info" aria-labelledby="model-quota-title">
             <div class="model-quota-header">
-              <span id="model-quota-title" class="model-quota-title">剩余额度</span>
+              <span id="model-quota-title" class="model-quota-title">{{ t('engine.remainingQuota') }}</span>
               <div class="model-quota-actions">
                 <a v-if="browsingQuotaLink" class="model-quota-action" :href="browsingQuotaLink.href" target="_blank" rel="noopener noreferrer">
                   {{ browsingQuotaLink.label }} <span aria-hidden="true">↗</span>
                 </a>
                 <button v-if="browsingEngineInfo?.scopedQuotaRefresh || ['antigravity', 'codex', 'deepseek'].includes(browsingEngine)" type="button" class="model-quota-action" :disabled="refreshing" @click="emit('refresh', browsingEngine)">
-                  {{ browsingEngineRefreshing ? '检测中…' : '刷新' }}
+                  {{ browsingEngineRefreshing ? t('engine.checking') : t('common.refresh') }}
                 </button>
               </div>
             </div>
@@ -205,6 +205,7 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import type { EngineInfo, EngineModelOption } from '@agent/api/agent'
+import { t } from '@agent/i18n'
 import {
   buildSelectedModelValue,
   formatCompactModelLabel,
@@ -266,18 +267,21 @@ const activeEffort = ref<EffortLevel>('high')
 function cleanBalance(engine: EngineInfo): string {
   const balance = engine.balance || ''
   if (!engine.balanceSource && (balance.includes('周 95%') || balance.includes('5小时 83%'))) {
-    return '待检测'
+    return t('engine.pendingCheck')
   }
-  return balance || '待检测'
+  if (!balance || balance === '待检测') {
+    return t('engine.pendingCheck')
+  }
+  return balance
 }
 
-const quotaLinks = {
-  codex: { href: 'https://chatgpt.com/codex/settings/usage', label: 'Codex 用量' },
-  deepseek: { href: 'https://platform.deepseek.com/usage', label: '开放平台用量' },
-  codebuddy: { href: 'https://www.codebuddy.cn/profile/usage', label: '官网查看积分' }
-}
+const quotaLinks = computed(() => ({
+  codex: { href: 'https://chatgpt.com/codex/settings/usage', label: t('engine.quotaLinkCodex') },
+  deepseek: { href: 'https://platform.deepseek.com/usage', label: t('engine.quotaLinkDeepseek') },
+  codebuddy: { href: 'https://www.codebuddy.cn/profile/usage', label: t('engine.quotaLinkCodebuddy') }
+}))
 const browsingEngineInfo = computed(() => props.engineOptions.find(engine => engine.value === browsingEngine.value))
-const browsingQuotaLink = computed(() => quotaLinks[browsingEngine.value as keyof typeof quotaLinks])
+const browsingQuotaLink = computed(() => quotaLinks.value[browsingEngine.value as keyof typeof quotaLinks.value])
 
 type QuotaMetric = {
   label: string
@@ -303,7 +307,7 @@ const browsingQuota = computed(() => {
         label: window[1],
         value: `${window[2]}%`,
         remaining: Number(window[2]),
-        note: window[3] && `${window[3]} 重置`
+        note: window[3] && t('engine.windowReset', { window: window[3] })
       })
       continue
     }
@@ -311,16 +315,16 @@ const browsingQuota = computed(() => {
     const balance = line.match(/^API 余额 ([¥$]\S+)(?: · 充值 (\S+) · 赠送 (\S+))?$/)
     if (balance) {
       metrics.push({
-        label: balance[1].startsWith('¥') ? '人民币余额' : '美元余额',
+        label: balance[1].startsWith('¥') ? t('engine.apiBalanceCNY') : t('engine.apiBalanceUSD'),
         value: balance[1],
-        note: balance[2] && `充值 ${balance[2]} · 赠送 ${balance[3]}`
+        note: balance[2] && t('engine.apiBalanceNote', { topup: balance[2], bonus: balance[3] })
       })
       continue
     }
 
     const creditBalance = line.match(/^积分余额 (.+)$/)
     if (creditBalance || line === '积分不限量') {
-      metrics.push({ label: '积分余额', value: creditBalance?.[1] || '不限量' })
+      metrics.push({ label: t('engine.creditBalance'), value: creditBalance?.[1] || t('engine.unlimited') })
     } else if (line !== engine.balance) {
       notes.push(line)
     }

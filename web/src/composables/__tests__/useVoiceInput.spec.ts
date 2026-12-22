@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { defineComponent } from 'vue'
 import { mount } from '@vue/test-utils'
+import { setLocale } from '@agent/i18n'
 import { useVoiceInput } from '@agent/composables/useVoiceInput'
 
 class MockSpeechRecognition {
@@ -36,6 +37,8 @@ describe('useVoiceInput', () => {
 
   beforeEach(() => {
     lastInstance = null
+    localStorage.clear()
+    setLocale('en')
     ;(window as any).SpeechRecognition = class extends MockSpeechRecognition {
       constructor() {
         super()
@@ -46,6 +49,7 @@ describe('useVoiceInput', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     delete (window as any).SpeechRecognition
     delete (window as any).webkitSpeechRecognition
   })
@@ -125,6 +129,33 @@ describe('useVoiceInput', () => {
     expect(startSpy).toHaveBeenCalledTimes(1)
     expect(finals).toEqual(['本地 Whisper 转写结果'])
     expect(vm.isListening).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('defaults to zh-CN for Chinese browser languages even under English UI and supports live toggle', async () => {
+    vi.spyOn(navigator, 'languages', 'get').mockReturnValue(['en-US', 'zh-CN'])
+
+    const Harness = defineComponent({
+      setup() {
+        return useVoiceInput()
+      },
+      template: '<div />',
+    })
+
+    const wrapper = mount(Harness)
+    const vm = wrapper.vm as any
+    expect(vm.voiceLang).toBe('zh-CN')
+
+    await vm.start()
+    expect(lastInstance?.lang).toBe('zh-CN')
+
+    vm.toggleVoiceLang()
+    await Promise.resolve()
+    expect(vm.voiceLang).toBe('en-US')
+    expect(localStorage.getItem('airhelm_voice_lang')).toBe('en-US')
+    expect(lastInstance?.lang).toBe('en-US')
+    expect(vm.isListening).toBe(true)
+
     wrapper.unmount()
   })
 })

@@ -4,95 +4,95 @@
       <div class="sheet-indicator-bar"></div>
       <header class="sheet-header">
         <h2 id="device-manager-title" ref="heading" tabindex="-1" class="sheet-title">
-          {{ editor ? editorTitles[editor.action] : 'Devices & Access' }}
+          {{ editor ? editorTitles[editor.action] : t('devices.title') }}
         </h2>
         <div v-if="!editor" class="device-manager-header-actions">
-          <button v-if="agentAuth.isAdmin" type="button" class="device-manager-action" title="Generate server enrollment token for a new machine" @click="openEnroll">Server Invite</button>
-          <button v-if="agentAuth.hasOwnedDevice" type="button" class="device-manager-action" title="Sync current bound devices to another browser" @click="openSync">Sync</button>
-          <button type="button" class="device-manager-action" title="Scan QR or enter pairing / share code" @click="emit('pair')">+ Bind Code</button>
+          <button v-if="agentAuth.isAdmin" type="button" class="device-manager-action" :title="t('devices.serverInviteTitle')" @click="openEnroll">{{ t('devices.serverInviteBtn') }}</button>
+          <button v-if="agentAuth.hasOwnedDevice" type="button" class="device-manager-action" :title="t('devices.syncTitleAttr')" @click="openSync">{{ t('devices.syncBtn') }}</button>
+          <button type="button" class="device-manager-action" :title="t('devices.bindCodeTitle')" @click="emit('pair')">{{ t('devices.bindCodeBtn') }}</button>
         </div>
       </header>
       <div v-if="editor?.action === 'enroll'" class="device-editor">
         <p class="device-sync-desc">
-          Generate a single-use enrollment token ({{ enrollMode === 'invite' ? 'invite-only gate active' : 'open mode' }}). Once the new machine completes first registration, this token is burned immediately and never reused.
+          {{ t('devices.enrollDesc', { mode: enrollMode === 'invite' ? t('devices.enrollGateInvite') : t('devices.enrollGateOpen') }) }}
         </p>
         <div class="device-enroll-form">
-          <input v-model="enrollLabel" placeholder="Note / teammate name (optional)" :disabled="enrollLoading" />
+          <input v-model="enrollLabel" :placeholder="t('devices.enrollNotePlaceholder')" :disabled="enrollLoading" />
           <button type="button" class="device-manager-action is-primary" :disabled="enrollLoading" @click="generateEnrollToken">
-            {{ enrollLoading ? 'Generating...' : 'Generate Token' }}
+            {{ enrollLoading ? t('devices.generating') : t('devices.generateToken') }}
           </button>
         </div>
         <div v-if="enrollResult" class="device-sync-panel">
           <div class="device-sync-code-box">
-            <span class="device-sync-code-label">One-click install &amp; enroll (expires in {{ enrollRemainingText }})</span>
-            <button type="button" class="device-sync-code-btn font-mono" @click="copyText(enrollInstallCommand, 'Install command copied')">
+            <span class="device-sync-code-label">{{ t('devices.enrollInstallExpires', { time: enrollRemainingText }) }}</span>
+            <button type="button" class="device-sync-code-btn font-mono" @click="copyText(enrollInstallCommand, t('devices.installCmdCopied'))">
               <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:340px;">{{ enrollResult.token }}</span>
-              <span class="device-sync-copy-tag">Copy Install</span>
+              <span class="device-sync-copy-tag">{{ t('devices.copyInstall') }}</span>
             </button>
           </div>
           <pre class="device-enroll-cmd font-mono">{{ enrollInstallCommand }}</pre>
           <div class="device-sync-code-box" style="margin-top: 6px;">
-            <span class="device-sync-code-label">Already installed airhelm?</span>
-            <button type="button" class="device-manager-action" @click="copyText(enrollCommand, 'Command copied')">Copy Run Cmd</button>
+            <span class="device-sync-code-label">{{ t('devices.alreadyInstalled') }}</span>
+            <button type="button" class="device-manager-action" @click="copyText(enrollCommand, t('devices.runCmdCopied'))">{{ t('devices.copyRunCmd') }}</button>
           </div>
           <pre class="device-enroll-cmd font-mono">{{ enrollCommand }}</pre>
         </div>
         <div v-if="enrollTokens.length > 0" class="device-enroll-list">
-          <div class="device-sync-code-label">Pending unused tokens ({{ enrollTokens.length }})</div>
+          <div class="device-sync-code-label">{{ t('devices.pendingTokens', { count: enrollTokens.length }) }}</div>
           <div v-for="tok in enrollTokens" :key="tok.id" class="session-peer-row">
             <div class="session-peer-info">
               <div class="session-peer-title">{{ tok.label || tok.id }}</div>
-              <div class="session-peer-meta font-mono">Expires in {{ Math.max(0, tok.expiresAt - nowSec) }}s</div>
+              <div class="session-peer-meta font-mono">{{ t('devices.expiresIn', { sec: Math.max(0, tok.expiresAt - nowSec) }) }}</div>
             </div>
-            <button type="button" class="device-manager-action danger" @click="revokePendingEnrollToken(tok.id)">Revoke</button>
+            <button type="button" class="device-manager-action danger" @click="revokePendingEnrollToken(tok.id)">{{ t('devices.revoke') }}</button>
           </div>
         </div>
         <p v-if="error" role="alert" class="device-manager-error">{{ error }}</p>
         <div class="device-editor-actions">
-          <button type="button" class="device-manager-action" @click="close">Back</button>
+          <button type="button" class="device-manager-action" @click="close">{{ t('common.back') }}</button>
         </div>
       </div>
       <div v-else-if="editor?.action === 'sync'" class="device-editor">
         <p class="device-sync-desc">
-          Scan the QR code, enter the code below, or open the sync link in another browser or Dock web app to sync all {{ syncInfo?.deviceCount || agentAuth.devices.length }} bound device(s) without re-pairing in terminal.
+          {{ t('devices.syncDesc', { count: syncInfo?.deviceCount || agentAuth.devices.length }) }}
         </p>
-        <div v-if="syncLoading" class="device-sync-loading">Generating one-time sync code...</div>
+        <div v-if="syncLoading" class="device-sync-loading">{{ t('devices.generatingSync') }}</div>
         <div v-else-if="syncInfo" class="device-sync-panel">
           <img v-if="syncInfo.qrDataUrl" :src="syncInfo.qrDataUrl" alt="Browser sync QR code" class="device-sync-qr" />
           <div class="device-sync-code-box">
-            <span class="device-sync-code-label">One-time sync code ({{ syncRemainingText }})</span>
-            <button type="button" class="device-sync-code-btn font-mono" @click="copyText(syncInfo.shortCode, 'Sync code copied')">
+            <span class="device-sync-code-label">{{ t('devices.oneTimeSyncCode', { time: syncRemainingText }) }}</span>
+            <button type="button" class="device-sync-code-btn font-mono" @click="copyText(syncInfo.shortCode, t('devices.syncCodeCopied'))">
               <span>{{ syncInfo.shortCode }}</span>
-              <span class="device-sync-copy-tag">Copy</span>
+              <span class="device-sync-copy-tag">{{ t('common.copy') }}</span>
             </button>
           </div>
           <div v-if="syncInfo.deviceNames?.length" class="device-sync-devices">
-            Devices: {{ syncInfo.deviceNames.join(' · ') }}
+            {{ t('devices.devicesPrefix', { names: syncInfo.deviceNames.join(' · ') }) }}
           </div>
           <div class="device-editor-actions">
-            <button type="button" class="device-manager-action" @click="close">Close</button>
-            <button type="button" class="device-manager-action" @click="generateSyncCode">Refresh</button>
+            <button type="button" class="device-manager-action" @click="close">{{ t('common.close') }}</button>
+            <button type="button" class="device-manager-action" @click="generateSyncCode">{{ t('common.refresh') }}</button>
             <button
               v-if="syncInfo.syncUrl"
               type="button"
               class="device-manager-action is-primary"
-              @click="copyText(syncInfo.syncUrl, 'Sync link copied')"
-            >Copy Link</button>
+              @click="copyText(syncInfo.syncUrl, t('devices.syncLinkCopied'))"
+            >{{ t('devices.copyLink') }}</button>
           </div>
         </div>
         <p v-if="error" role="alert" class="device-manager-error">{{ error }}</p>
       </div>
       <form v-else-if="editor" class="device-editor" @submit.prevent="submit">
         <template v-if="editor.action === 'rename'">
-          <label for="device-name-input">Display Name</label>
+          <label for="device-name-input">{{ t('devices.displayNameLabel') }}</label>
           <input id="device-name-input" ref="nameInput" v-model="name" :placeholder="editor.device.hostname" :disabled="saving" />
-          <small>Leave blank to restore hostname</small>
+          <small>{{ t('devices.leaveBlankHostname') }}</small>
         </template>
         <template v-else-if="editor.action === 'update'">
-          <p v-if="updateStatus?.status === 'up_to_date'">"{{ deviceDisplayName(editor.device) }}" is already on the latest version.</p>
-          <p v-else>"{{ deviceDisplayName(editor.device) }}" will restart after installing and briefly disconnect.</p>
+          <p v-if="updateStatus?.status === 'up_to_date'">{{ t('devices.upToDateMsg', { name: deviceDisplayName(editor.device) }) }}</p>
+          <p v-else>{{ t('devices.restartMsg', { name: deviceDisplayName(editor.device) }) }}</p>
           <p v-if="updateStatus?.version || updateStatus?.revision">
-            Current version
+            {{ t('devices.currentVersion') }}
             <code v-if="updateStatus?.version">v{{ updateStatus.version }}</code>
             <span v-if="updateStatus?.version && updateStatus?.revision"> · </span>
             <code v-if="updateStatus?.revision">{{ updateStatus.revision.slice(0, 12) }}</code>
@@ -100,33 +100,33 @@
           <p role="status" aria-live="polite">{{ updateMessage }}</p>
         </template>
         <template v-else-if="editor.action === 'revokeBrowser'">
-          <p>Revoke access for "{{ editor.session.label || 'Web Console' }}"? This browser will need to sync or pair again to access the devices it shares with this console.</p>
-          <p class="session-peer-meta font-mono">Active {{ formatSessionTime(editor.session.lastActiveAt) }} · {{ editor.session.deviceIds?.length || 1 }} device(s)</p>
+          <p>{{ t('devices.revokeBrowserDesc', { label: editor.session.label || t('devices.webConsoleDefault') }) }}</p>
+          <p class="session-peer-meta font-mono">{{ t('devices.activeAt', { time: formatSessionTime(editor.session.lastActiveAt), count: editor.session.deviceIds?.length || 1 }) }}</p>
         </template>
         <template v-else-if="editor.action === 'editGrant' || editor.action === 'share'">
           <template v-if="editor.action === 'share' && shareResult">
-            <p>Share "{{ deviceDisplayName(editor.device) }}" with restricted permissions. Scan QR or share this one-time code:</p>
+            <p>{{ t('devices.sharePromptDesc', { name: deviceDisplayName(editor.device) }) }}</p>
             <div class="device-sync-panel">
               <img v-if="shareResult.qrDataUrl" :src="shareResult.qrDataUrl" alt="Share device QR code" class="device-sync-qr" />
               <div class="device-sync-code-box">
-                <span class="device-sync-code-label">One-time share code ({{ shareRemainingText }})</span>
-                <button type="button" class="device-sync-code-btn font-mono" @click="copyText(shareResult.shortCode, 'Share code copied')">
+                <span class="device-sync-code-label">{{ t('devices.oneTimeShareCode', { time: shareRemainingText }) }}</span>
+                <button type="button" class="device-sync-code-btn font-mono" @click="copyText(shareResult.shortCode, t('devices.shareCodeCopied'))">
                   <span>{{ shareResult.shortCode }}</span>
-                  <span class="device-sync-copy-tag">Copy</span>
+                  <span class="device-sync-copy-tag">{{ t('common.copy') }}</span>
                 </button>
               </div>
               <div class="device-sync-devices font-mono">
                 {{ formatGrantSummary({ role: 'share', approvalCeiling: grantCeiling, allowedRepos: splitList(grantReposText), allowedEngines: splitList(grantEnginesText) }) }}
               </div>
               <div v-if="shareResult.pairUrl" class="device-editor-actions">
-                <button type="button" class="device-manager-action is-primary" @click="copyText(shareResult.pairUrl!, 'Share link copied')">Copy Link</button>
+                <button type="button" class="device-manager-action is-primary" @click="copyText(shareResult.pairUrl!, t('devices.shareLinkCopied'))">{{ t('devices.copyLink') }}</button>
               </div>
             </div>
           </template>
           <template v-else>
-            <p v-if="editor.action === 'editGrant'">Adjust share scope for "{{ editor.session.label || 'Web Console' }}"</p>
-            <p v-else>Create a restricted share code for "{{ deviceDisplayName(editor.device) }}". Shared sessions can never delete tasks, update device, use source plugins, or join rooms.</p>
-            <label>Approval Ceiling</label>
+            <p v-if="editor.action === 'editGrant'">{{ t('devices.editGrantDesc', { label: editor.session.label || t('devices.webConsoleDefault') }) }}</p>
+            <p v-else>{{ t('devices.shareCreateDesc', { name: deviceDisplayName(editor.device) }) }}</p>
+            <label>{{ t('devices.approvalCeilingLabel') }}</label>
             <div class="grant-ceiling-row">
               <button
                 v-for="opt in approvalCeilingOptions"
@@ -142,8 +142,8 @@
               </button>
             </div>
             <small>{{ approvalCeilingHint }}</small>
-            <label for="grant-repos-input">Allowed Repos (comma-separated, empty = all)</label>
-            <input id="grant-repos-input" v-model="grantReposText" placeholder="e.g. backend, airhelm" :disabled="saving" />
+            <label for="grant-repos-input">{{ t('devices.allowedReposLabel') }}</label>
+            <input id="grant-repos-input" v-model="grantReposText" :placeholder="t('devices.allowedReposPlaceholder')" :disabled="saving" />
             <div v-if="availableRepos && availableRepos.length > 0" class="grant-chip-row">
               <button
                 v-for="repo in availableRepos"
@@ -154,8 +154,8 @@
                 @click="toggleGrantChip('repos', repo)"
               >{{ repo }}</button>
             </div>
-            <label for="grant-engines-input">Allowed Engines (comma-separated, empty = all)</label>
-            <input id="grant-engines-input" v-model="grantEnginesText" placeholder="e.g. codex, antigravity, deepseek" :disabled="saving" />
+            <label for="grant-engines-input">{{ t('devices.allowedEnginesLabel') }}</label>
+            <input id="grant-engines-input" v-model="grantEnginesText" :placeholder="t('devices.allowedEnginesPlaceholder')" :disabled="saving" />
             <div v-if="availableEngines && availableEngines.length > 0" class="grant-chip-row">
               <button
                 v-for="eng in availableEngines"
@@ -166,7 +166,7 @@
                 @click="toggleGrantChip('engines', eng)"
               >{{ eng }}</button>
             </div>
-            <label for="grant-custom-ttl-input">Expiration</label>
+            <label for="grant-custom-ttl-input">{{ t('devices.expirationLabel') }}</label>
             <div class="grant-ceiling-row">
               <button
                 v-if="editor.action === 'editGrant' && currentGrantExpiresAt > 0"
@@ -175,7 +175,7 @@
                 :class="{ 'is-primary': !customTTLText.trim() && shareTTLSec === -1 }"
                 :disabled="saving"
                 @click="selectTTLPreset(-1)"
-              >Keep Current</button>
+              >{{ t('devices.keepCurrent') }}</button>
               <button
                 v-for="opt in shareTTLOptions"
                 :key="opt.label"
@@ -189,16 +189,16 @@
             <input
               id="grant-custom-ttl-input"
               v-model="customTTLText"
-              placeholder="Custom duration, e.g. 30m, 4h, 3d"
+              :placeholder="t('devices.customDurationPlaceholder')"
               :disabled="saving"
             />
             <small>{{ ttlPreviewText }}</small>
           </template>
         </template>
-        <p v-else>Unbinding "{{ deviceDisplayName(editor.device) }}" will remove its sessions and tasks from this console.</p>
+        <p v-else>{{ t('devices.unbindDesc', { name: deviceDisplayName(editor.device) }) }}</p>
         <p v-if="error" role="alert" class="device-manager-error">{{ error }}</p>
         <div class="device-editor-actions">
-          <button type="button" class="device-manager-action" :disabled="saving" @click="close">{{ (editor.action === 'update' || (editor.action === 'share' && shareResult)) ? 'Close' : 'Cancel' }}</button>
+          <button type="button" class="device-manager-action" :disabled="saving" @click="close">{{ (editor.action === 'update' || (editor.action === 'share' && shareResult)) ? t('common.close') : t('common.cancel') }}</button>
           <button
             v-if="(editor.action !== 'update' || updateStatus?.status !== 'up_to_date') && !(editor.action === 'share' && shareResult)"
             type="submit"
@@ -222,11 +222,11 @@
               <span class="opt-label">
                 {{ deviceDisplayName(device) }}
                 <span v-if="device.grant?.role === 'share'" class="session-share-badge" :class="`is-${normalizeCeiling(device.grant.approvalCeiling)}`">
-                  Share · {{ formatCeilingLabel(device.grant.approvalCeiling) }}
+                  {{ t('devices.shareBadge') }} · {{ formatCeilingLabel(device.grant.approvalCeiling) }}
                 </span>
               </span>
               <span class="opt-desc">
-                {{ device.online ? 'Online' : 'Offline' }}{{ device.name && device.hostname ? ` · ${device.hostname}` : '' }}
+                {{ device.online ? t('common.online') : t('common.offline') }}{{ device.name && device.hostname ? ` · ${device.hostname}` : '' }}
                 <span v-if="device.revision" class="device-rev-tag font-mono"> · {{ device.revision.slice(0, 7) }}</span>
               </span>
               <span v-if="device.grant?.role === 'share'" class="opt-desc font-mono">
@@ -238,7 +238,7 @@
             </svg>
           </button>
           <div class="device-option-actions">
-            <button v-if="agentAuth.isDeviceOwner(device.deviceId)" type="button" class="device-manager-action" @click="edit({ action: 'share', device })">Share</button>
+            <button v-if="agentAuth.isDeviceOwner(device.deviceId)" type="button" class="device-manager-action" @click="edit({ action: 'share', device })">{{ t('devices.shareBadge') }}</button>
             <button
               v-if="agentAuth.isDeviceOwner(device.deviceId)"
               type="button"
@@ -247,72 +247,34 @@
               @click="edit({ action: 'update', device })"
             >
               <span v-if="device.updateAvailable" class="update-dot" aria-hidden="true"></span>
-              <span>{{ device.updateAvailable ? 'Update Available' : 'Update' }}</span>
+              <span>{{ device.updateAvailable ? t('devices.updateAvailable') : t('devices.updateBtnLabel') }}</span>
             </button>
-            <button v-if="agentAuth.isDeviceOwner(device.deviceId)" type="button" class="device-manager-action" @click="edit({ action: 'rename', device })">Rename</button>
-            <button type="button" class="device-manager-action danger" @click="edit({ action: 'unbind', device })">Unbind</button>
-          </div>
-        </div>
-
-        <div v-if="alertsSupported || iosHomeScreenRequired" class="authorized-sessions-section">
-          <div class="session-peer-row">
-            <div class="session-peer-info">
-              <div class="session-peer-title">Task Completion Alerts</div>
-              <div class="session-peer-meta">
-                {{ alertsStatusText }}
-              </div>
-              <div v-if="alertsEffectiveOn && !webPushSubscribed && webPushError" class="session-peer-meta" style="color: #dc2626; margin-top: 2px;">
-                {{ webPushError }}
-              </div>
-            </div>
-            <div v-if="alertsSupported" class="device-manager-header-actions">
-              <button
-                v-if="alertsEffectiveOn && webPushSubscribed"
-                type="button"
-                class="device-manager-action"
-                :disabled="testingPush"
-                @click="sendTestPush"
-              >{{ testingPush ? 'Sending...' : 'Test' }}</button>
-              <button
-                v-else-if="alertsEffectiveOn && !webPushSubscribed"
-                type="button"
-                class="device-manager-action"
-                :disabled="retryingPush"
-                @click="retryWebPush"
-              >{{ retryingPush ? 'Retrying...' : 'Retry Push' }}</button>
-              <button
-                type="button"
-                class="device-manager-action"
-                :class="{ 'is-primary': alertsEffectiveOn }"
-                @click="toggleAlerts"
-              >
-                {{ alertsEffectiveOn ? 'On' : 'Enable' }}
-              </button>
-            </div>
+            <button v-if="agentAuth.isDeviceOwner(device.deviceId)" type="button" class="device-manager-action" @click="edit({ action: 'rename', device })">{{ t('devices.renameBtnLabel') }}</button>
+            <button type="button" class="device-manager-action danger" @click="edit({ action: 'unbind', device })">{{ t('devices.unbindBtnLabel') }}</button>
           </div>
         </div>
 
         <div class="authorized-sessions-section">
           <div class="authorized-sessions-head">
-            <span class="authorized-sessions-title">Authorized Browsers ({{ peerSessions.length }})</span>
+            <span class="authorized-sessions-title">{{ t('devices.authorizedBrowsers', { count: peerSessions.length }) }}</span>
             <button type="button" class="btn-sessions-refresh" :disabled="sessionsLoading" @click="loadPeerSessions">
-              {{ sessionsLoading ? 'Loading...' : 'Refresh' }}
+              {{ sessionsLoading ? t('common.loading') : t('common.refresh') }}
             </button>
           </div>
           <div v-if="peerSessions.length === 0 && !sessionsLoading" class="authorized-sessions-empty">
-            No active browser sessions
+            {{ t('devices.activeBrowsersEmpty') }}
           </div>
           <div v-for="sess in peerSessions" :key="sess.sessionId" class="session-peer-row">
             <div class="session-peer-info">
               <div class="session-peer-title">
-                <span>{{ sess.label || 'Web Console' }}</span>
-                <span v-if="sess.current" class="session-current-badge">Current</span>
+                <span>{{ sess.label || t('devices.webConsoleDefault') }}</span>
+                <span v-if="sess.current" class="session-current-badge">{{ t('devices.currentBadge') }}</span>
                 <span v-if="firstEditableShareGrant(sess)" class="session-share-badge" :class="`is-${normalizeCeiling(firstEditableShareGrant(sess)?.grant.approvalCeiling)}`">
-                  Share · {{ formatCeilingLabel(firstEditableShareGrant(sess)?.grant.approvalCeiling) }}
+                  {{ t('devices.shareBadge') }} · {{ formatCeilingLabel(firstEditableShareGrant(sess)?.grant.approvalCeiling) }}
                 </span>
               </div>
               <div class="session-peer-meta font-mono">
-                Active {{ formatSessionTime(sess.lastActiveAt) }} · {{ sess.deviceIds?.length || 1 }} device(s)
+                {{ t('devices.activeAt', { time: formatSessionTime(sess.lastActiveAt), count: sess.deviceIds?.length || 1 }) }}
                 <template v-if="firstEditableShareGrant(sess)">
                   · {{ formatGrantSummary(firstEditableShareGrant(sess)?.grant) }}
                 </template>
@@ -325,32 +287,32 @@
                 class="device-manager-action"
                 :disabled="sessionsLoading || !sess.sessionId"
                 @click="edit({ action: 'editGrant', session: sess, deviceId: firstEditableShareGrant(sess)!.deviceId })"
-              >Scope</button>
+              >{{ t('devices.scopeBtn') }}</button>
               <button
                 type="button"
                 class="device-manager-action danger"
                 :disabled="sessionsLoading || !sess.sessionId"
                 @click="edit({ action: 'revokeBrowser', session: sess })"
-              >Revoke</button>
+              >{{ t('devices.revokeBtnLabel') }}</button>
             </div>
           </div>
         </div>
 
         <div v-if="agentAuth.isAdmin" class="authorized-sessions-section">
           <div class="authorized-sessions-head">
-            <span class="authorized-sessions-title">Server Enrolled Devices ({{ adminDevices.length }})</span>
+            <span class="authorized-sessions-title">{{ t('devices.enrolledDevices', { count: adminDevices.length }) }}</span>
             <button type="button" class="btn-sessions-refresh" :disabled="adminDevicesLoading" @click="loadAdminDevices">
-              {{ adminDevicesLoading ? 'Loading...' : 'Refresh' }}
+              {{ adminDevicesLoading ? t('common.loading') : t('common.refresh') }}
             </button>
           </div>
           <div v-for="dev in adminDevices" :key="dev.deviceId" class="session-peer-row">
             <div class="session-peer-info">
               <div class="session-peer-title">
                 <span>{{ dev.hostname || dev.deviceId }}</span>
-                <span v-if="dev.isSelf" class="session-current-badge">Mine</span>
+                <span v-if="dev.isSelf" class="session-current-badge">{{ t('devices.mineBadge') }}</span>
               </div>
               <div class="session-peer-meta font-mono">
-                {{ dev.online ? 'Online' : 'Offline' }} · {{ dev.sessionCount }} session(s) · {{ dev.deviceId }}
+                {{ dev.online ? t('common.online') : t('common.offline') }} · {{ t('devices.sessionCount', { count: dev.sessionCount }) }} · {{ dev.deviceId }}
               </div>
             </div>
             <button
@@ -359,7 +321,7 @@
               class="device-manager-action danger"
               :disabled="adminDevicesLoading"
               @click="kickAdminDevice(dev)"
-            >Kick</button>
+            >{{ t('devices.kickBtn') }}</button>
           </div>
         </div>
       </div>
@@ -376,7 +338,6 @@ import {
   getAdminEnrollTokens,
   getAgentPairSessions,
   getAgentUpdateStatus,
-  postWebPushTest,
   requestAgentUpdate,
   revokeAdminDevice,
   revokeAgentPair,
@@ -395,16 +356,7 @@ import {
 } from '@agent/api/agent'
 import { deviceDisplayName, useAgentAuthStore } from '@agent/stores/agentAuth'
 import { toast } from '@agent/utils/toast'
-import {
-  canUseBrowserNotifications,
-  ensureWebPushSubscription,
-  getNotificationPermission,
-  isIOSHomeScreenRequired,
-  setTaskAlertsEnabled,
-  taskAlertsEnabled,
-  webPushError,
-  webPushSubscribed
-} from '@agent/utils/notifications'
+import { t } from '@agent/i18n'
 
 const props = defineProps<{
   availableRepos?: string[]
@@ -420,8 +372,24 @@ const emit = defineEmits<{
 const agentAuth = useAgentAuthStore()
 const heading = ref<HTMLHeadingElement>()
 const nameInput = ref<HTMLInputElement>()
-const editorTitles = { rename: 'Rename Device', unbind: 'Unbind Device', update: 'Update Agent', share: 'Share Device Access', sync: 'Sync to New Browser', revokeBrowser: 'Revoke Browser Access', editGrant: 'Share Access Scope', enroll: 'Server Enrollment Invite' }
-const editorSubmitLabels = { rename: 'Save', unbind: 'Unbind', update: 'Update & Restart', share: 'Generate Share Code', revokeBrowser: 'Revoke', editGrant: 'Save Scope' }
+const editorTitles = computed(() => ({
+  rename: t('devices.renameTitle'),
+  unbind: t('devices.unbindTitle'),
+  update: t('devices.updateTitle'),
+  share: t('devices.shareTitle'),
+  sync: t('devices.syncTitle'),
+  revokeBrowser: t('devices.revokeBrowserTitle'),
+  editGrant: t('devices.editGrantTitle'),
+  enroll: t('devices.enrollTitle')
+}))
+const editorSubmitLabels = computed(() => ({
+  rename: t('devices.saveBtn'),
+  unbind: t('devices.unbindBtn'),
+  update: t('devices.updateBtn'),
+  share: t('devices.shareBtn'),
+  revokeBrowser: t('devices.revokeBtn'),
+  editGrant: t('devices.saveScopeBtn')
+}))
 type DeviceEditor =
   | { action: 'rename' | 'unbind' | 'update' | 'share'; device: PairedDeviceInfo }
   | { action: 'revokeBrowser'; session: PairedSessionSummary }
@@ -429,12 +397,12 @@ type DeviceEditor =
 const editor = ref<DeviceEditor | { action: 'sync' } | { action: 'enroll' }>()
 const name = ref('')
 const grantCeiling = ref<'read-only' | 'ask' | 'auto'>('read-only')
-const approvalCeilingOptions: Array<{ value: 'read-only' | 'ask' | 'auto'; label: string; hint: string }> = [
-  { value: 'read-only', label: 'Read-only', hint: '仅只读查看与分析，禁止批准执行或写入修改' },
-  { value: 'ask', label: 'Ask', hint: '支持在授权项目内发起修改，写入前需在控制台审批放行' },
-  { value: 'auto', label: 'Auto', hint: '支持在授权项目内自动写入（不弹窗确认；部分 CLI 引擎无 OS 强隔离，请仅授信协作者）' }
-]
-const approvalCeilingHint = computed(() => approvalCeilingOptions.find((o) => o.value === grantCeiling.value)?.hint || '')
+const approvalCeilingOptions = computed<Array<{ value: 'read-only' | 'ask' | 'auto'; label: string; hint: string }>>(() => [
+  { value: 'read-only', label: 'Read-only', hint: t('devices.ceilingReadOnlyHint') },
+  { value: 'ask', label: 'Ask', hint: t('devices.ceilingAskHint') },
+  { value: 'auto', label: 'Auto', hint: t('devices.ceilingAutoHint') }
+])
+const approvalCeilingHint = computed(() => approvalCeilingOptions.value.find((o) => o.value === grantCeiling.value)?.hint || '')
 function normalizeCeiling(raw?: string): 'read-only' | 'ask' | 'auto' {
   if (raw === 'auto') return 'auto'
   if (raw === 'ask') return 'ask'
@@ -452,12 +420,12 @@ const shareTTLSec = ref(0)
 const customTTLText = ref('')
 const currentGrantExpiresAt = ref(0)
 const shareResult = ref<PairStartResponse | null>(null)
-const shareTTLOptions = [
-  { label: 'No Expiry', sec: 0 },
+const shareTTLOptions = computed(() => [
+  { label: t('devices.noExpiry'), sec: 0 },
   { label: '2h', sec: 2 * 3600 },
   { label: '24h', sec: 24 * 3600 },
   { label: '7d', sec: 7 * 24 * 3600 }
-]
+])
 function parseCustomTTLSeconds(raw: string): number | null {
   const clean = raw.trim().toLowerCase()
   if (!clean) return null
@@ -472,17 +440,17 @@ const ttlPreviewText = computed(() => {
   if (customTTLText.value.trim()) {
     const parsed = parseCustomTTLSeconds(customTTLText.value)
     if (parsed === null || Number.isNaN(parsed)) {
-      return 'Invalid format — use s / m / h / d (e.g. 30m, 4h, 3d)'
+      return t('devices.invalidDuration')
     }
-    return `Expires at: ${new Date(Date.now() + parsed * 1000).toLocaleString()}`
+    return t('devices.expiresAt', { time: new Date(Date.now() + parsed * 1000).toLocaleString() })
   }
   if (shareTTLSec.value === -1 && currentGrantExpiresAt.value > 0) {
-    return `Current expiry: ${new Date(currentGrantExpiresAt.value * 1000).toLocaleString()}`
+    return t('devices.currentExpiry', { time: new Date(currentGrantExpiresAt.value * 1000).toLocaleString() })
   }
   if (shareTTLSec.value > 0) {
-    return `Expires at: ${new Date(Date.now() + shareTTLSec.value * 1000).toLocaleString()}`
+    return t('devices.expiresAt', { time: new Date(Date.now() + shareTTLSec.value * 1000).toLocaleString() })
   }
-  return 'Never expires until revoked'
+  return t('devices.neverExpires')
 })
 function selectTTLPreset(sec: number) {
   customTTLText.value = ''
@@ -491,7 +459,7 @@ function selectTTLPreset(sec: number) {
 const shareRemainingText = computed(() => {
   if (!shareResult.value?.expiresAt) return ''
   const left = Math.max(0, shareResult.value.expiresAt - nowSec.value)
-  return left > 0 ? `expires in ${left}s` : 'expired'
+  return left > 0 ? t('devices.expiresInSec', { sec: left }) : t('devices.expired')
 })
 const saving = ref(false)
 const error = ref('')
@@ -510,76 +478,15 @@ const adminDevices = ref<AdminDeviceInfo[]>([])
 const adminDevicesLoading = ref(false)
 const nowSec = ref(Math.floor(Date.now() / 1000))
 let syncClock: number | null = null
-const alertsSupported = canUseBrowserNotifications()
-const iosHomeScreenRequired = isIOSHomeScreenRequired()
-const alertPermission = ref(getNotificationPermission())
-const testingPush = ref(false)
-const retryingPush = ref(false)
-const alertsEffectiveOn = computed(() => alertsSupported && taskAlertsEnabled.value && alertPermission.value === 'granted')
-const alertsStatusText = computed(() => {
-  if (iosHomeScreenRequired) return 'In Safari, tap Share → Add to Home Screen, then open the installed app to enable Web Push alerts'
-  if (!alertsSupported) return 'Not supported in this browser'
-  if (alertPermission.value === 'denied') return 'Blocked in browser site settings'
-  if (alertsEffectiveOn.value) {
-    return webPushSubscribed.value
-      ? 'Web Push active for background task & approval alerts'
-      : 'Browser alerts active when tab is in background (Web Push inactive)'
-  }
-  return 'Notify on task completion & approvals while tab is in background'
-})
-async function retryWebPush() {
-  if (retryingPush.value) return
-  retryingPush.value = true
-  try {
-    const ok = await ensureWebPushSubscription()
-    if (ok) {
-      toast.success('Web Push subscribed and active')
-    } else {
-      toast.warning(webPushError.value || 'Web Push subscription failed — try refreshing')
-    }
-  } finally {
-    retryingPush.value = false
-  }
-}
-async function sendTestPush() {
-  if (testingPush.value) return
-  testingPush.value = true
-  try {
-    const res = await postWebPushTest()
-    toast.success(`Test push sent (${res.sent}/${res.total})`)
-  } catch (err: any) {
-    toast.error(err?.message || 'Failed to send test push')
-  } finally {
-    testingPush.value = false
-  }
-}
-async function toggleAlerts() {
-  const next = !alertsEffectiveOn.value
-  const res = await setTaskAlertsEnabled(next)
-  alertPermission.value = res.permission
-  if (res.ok) {
-    if (!next) {
-      toast.success('Completion alerts disabled')
-    } else if (res.webPush) {
-      toast.success('Web Push alerts enabled')
-    } else {
-      toast.warning(webPushError.value || 'Browser alerts enabled, but background Web Push did not subscribe yet')
-    }
-  } else if (res.permission === 'denied') {
-    toast.warning('Notifications blocked by browser settings')
-  } else if (res.permission === 'unsupported') {
-    toast.warning('Browser notifications are not supported here')
-  }
-}
 const syncRemainingText = computed(() => {
   if (!syncInfo.value?.expiresAt) return ''
   const left = Math.max(0, syncInfo.value.expiresAt - nowSec.value)
-  return left > 0 ? `expires in ${left}s` : 'expired'
+  return left > 0 ? t('devices.expiresInSec', { sec: left }) : t('devices.expired')
 })
 const enrollRemainingText = computed(() => {
   if (!enrollResult.value?.info?.expiresAt) return ''
   const left = Math.max(0, enrollResult.value.info.expiresAt - nowSec.value)
-  return left > 0 ? `${left}s` : 'expired'
+  return left > 0 ? `${left}s` : t('devices.expired')
 })
 const enrollCommand = computed(() => {
   if (!enrollResult.value?.token) return ''
@@ -599,25 +506,21 @@ const canUpdate = computed(() => Boolean(
 const updateMessage = computed(() => {
   const status = updateStatus.value
   switch (status?.status) {
-    case 'queued': return 'Queued, waiting for device pickup.'
-    case 'updating': return 'Downloading and verifying update on device.'
-    case 'restarting': return 'Installed, waiting for restarted agent to come online.'
-    case 'succeeded': return `Updated to ${status.targetRevision?.slice(0, 12) || 'new build'} and back online.`
-    case 'failed': return status.error || 'Update did not complete. Please try again.'
-    case 'up_to_date': return status.latestVersion ? `Already on the latest version (${status.latestVersion}).` : 'Already running the latest version.'
+    case 'queued': return t('devices.updateQueued')
+    case 'updating': return t('devices.updateUpdating')
+    case 'restarting': return t('devices.updateRestarting')
+    case 'succeeded': return t('devices.updateSucceeded', { rev: status.targetRevision?.slice(0, 12) || t('devices.updateNewBuild') })
+    case 'failed': return status.error || t('devices.updateFailed')
+    case 'up_to_date': return t('devices.updateUpToDate', { ver: status.latestVersion ? ` (${status.latestVersion})` : '' })
   }
-  if (!status) return 'Loading device version...'
-  if (!status.online) return 'Device offline. Update when online.'
-  if (!status.supported) return 'Run `airhelm update` on this machine first to enable remote updates.'
-  return 'Confirm to update to the latest published build.'
+  if (!status) return t('devices.updateLoading')
+  if (!status.online) return t('devices.updateOffline')
+  if (!status.supported) return t('devices.updateUnsupported')
+  return t('devices.updateConfirm')
 })
 
 onMounted(() => {
   heading.value?.focus()
-  alertPermission.value = getNotificationPermission()
-  if (alertsEffectiveOn.value && !webPushSubscribed.value) {
-    void ensureWebPushSubscription()
-  }
   void loadPeerSessions()
   if (agentAuth.isAdmin) {
     void loadAdminDevices()
@@ -641,9 +544,9 @@ async function kickAdminDevice(dev: AdminDeviceInfo) {
   try {
     await revokeAdminDevice(dev.deviceId)
     adminDevices.value = adminDevices.value.filter((d) => d.deviceId !== dev.deviceId)
-    toast.success(`Kicked device "${dev.hostname || dev.deviceId}"`)
+    toast.success(t('devices.kickedToast', { name: dev.hostname || dev.deviceId }))
   } catch (err: any) {
-    toast.error(err?.message || 'Failed to kick device')
+    toast.error(err?.message || t('devices.kickFailed'))
   } finally {
     adminDevicesLoading.value = false
   }
@@ -682,7 +585,7 @@ async function generateEnrollToken() {
     nowSec.value = Math.floor(Date.now() / 1000)
     await loadEnrollTokens()
   } catch (err: any) {
-    error.value = err?.message || 'Failed to generate enrollment token'
+    error.value = err?.message || t('devices.enrollGenFailed')
   } finally {
     enrollLoading.value = false
   }
@@ -692,9 +595,9 @@ async function revokePendingEnrollToken(id: string) {
   try {
     await deleteAdminEnrollToken(id)
     enrollTokens.value = enrollTokens.value.filter((t) => t.id !== id)
-    toast.success('Enrollment token revoked')
+    toast.success(t('devices.tokenRevoked'))
   } catch (err: any) {
-    toast.error(err?.message || 'Failed to revoke token')
+    toast.error(err?.message || t('devices.revokeTokenFailed'))
   }
 }
 
@@ -716,16 +619,16 @@ async function revokePeerSession(sess: PairedSessionSummary) {
   } else {
     peerSessions.value = peerSessions.value.filter(s => s.sessionId !== sess.sessionId)
   }
-  toast.success(`Revoked "${sess.label || 'Web Console'}"`)
+  toast.success(t('devices.revokedToast', { label: sess.label || t('devices.webConsoleDefault') }))
 }
 
 function formatSessionTime(unixSec?: number): string {
   if (!unixSec) return '-'
   const diff = Math.max(0, Math.floor(Date.now() / 1000) - unixSec)
-  if (diff < 60) return 'just now'
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`
-  return `${Math.floor(diff / 86400)}d ago`
+  if (diff < 60) return t('common.justNow')
+  if (diff < 3600) return t('common.minutesAgo', { n: Math.floor(diff / 60) })
+  if (diff < 86400) return t('common.hoursAgo', { n: Math.floor(diff / 3600) })
+  return t('common.daysAgo', { n: Math.floor(diff / 86400) })
 }
 
 watch(editor, (item, _, onCleanup) => {
@@ -748,7 +651,7 @@ watch(editor, (item, _, onCleanup) => {
         }
       }
     } catch (err) {
-      if (!closed && !updateStatus.value) error.value = err instanceof Error ? err.message : 'Failed to load device build'
+      if (!closed && !updateStatus.value) error.value = err instanceof Error ? err.message : t('devices.loadBuildFailed')
     } finally {
       reading = false
     }
@@ -782,7 +685,7 @@ async function generateSyncCode() {
       }, 1000)
     }
   } catch (err) {
-    error.value = err instanceof Error ? err.message : 'Failed to generate sync code'
+    error.value = err instanceof Error ? err.message : t('devices.syncGenFailed')
   } finally {
     syncLoading.value = false
   }
@@ -800,7 +703,7 @@ function copyText(text: string, okMsg: string) {
   navigator.clipboard?.writeText(text).then(() => {
     toast.success(okMsg)
   }).catch(() => {
-    toast.error('Copy failed. Please select and copy manually.')
+    toast.error(t('common.copyFailed'))
   })
 }
 
@@ -829,8 +732,8 @@ function firstEditableShareGrant(sess: PairedSessionSummary): { deviceId: string
 
 function formatGrantSummary(g?: DeviceGrant | null): string {
   if (!g || g.role !== 'share') return ''
-  const repos = g.allowedRepos?.length ? g.allowedRepos.join(',') : 'all repos'
-  const engines = g.allowedEngines?.length ? g.allowedEngines.join(',') : 'all engines'
+  const repos = g.allowedRepos?.length ? g.allowedRepos.join(',') : t('devices.allRepos')
+  const engines = g.allowedEngines?.length ? g.allowedEngines.join(',') : t('devices.allEngines')
   return `${repos} · ${engines}`
 }
 
@@ -886,14 +789,14 @@ async function submit() {
   if (action === 'update' && !canUpdate.value) return
   const cleanName = name.value.trim()
   if (action === 'rename' && Array.from(cleanName).length > 40) {
-    error.value = 'Device name must be 40 characters or fewer'
+    error.value = t('devices.nameTooLong')
     return
   }
   if (action === 'share' || action === 'editGrant') {
     if (customTTLText.value.trim()) {
       const parsed = parseCustomTTLSeconds(customTTLText.value)
       if (parsed === null || Number.isNaN(parsed)) {
-        error.value = 'Invalid custom duration; use s / m / h / d (e.g. 30m, 4h, 3d)'
+        error.value = t('devices.invalidDuration')
         return
       }
     }
@@ -952,7 +855,7 @@ async function submit() {
       } else {
         await loadPeerSessions()
       }
-      toast.success('Updated share scope')
+      toast.success(t('devices.scopeUpdated'))
     }
     else if (action === 'rename') await agentAuth.renameDevice(item.device.deviceId, cleanName)
     else await agentAuth.revokeDevice(item.device.deviceId)
@@ -960,7 +863,7 @@ async function submit() {
     await nextTick()
     heading.value?.focus()
   } catch (err) {
-    error.value = err instanceof Error ? err.message : action === 'revokeBrowser' ? 'Failed to revoke session' : 'Device action failed'
+    error.value = err instanceof Error ? err.message : action === 'revokeBrowser' ? t('devices.revokeSessionFailed') : t('devices.actionFailed')
   } finally {
     saving.value = false
   }

@@ -4,8 +4,8 @@
     <div v-if="parentTaskId" class="orch-parent-bar">
       <button type="button" class="orch-parent-btn" @click="$emit('open-task', parentTaskId)">
         <span class="orch-parent-arrow">←</span>
-        <span>返回主控会话</span>
-        <span v-if="currentRound" class="orch-round-chip">第 {{ currentRound }}/{{ currentMaxRounds || 6 }} 轮</span>
+        <span>{{ t('detail.collabBackParent') }}</span>
+        <span v-if="currentRound" class="orch-round-chip">{{ t('detail.collabRound', { current: currentRound, max: currentMaxRounds || 6 }) }}</span>
       </button>
     </div>
 
@@ -15,7 +15,7 @@
         <div class="orch-head-left">
           <span v-if="runningCount > 0" class="orch-live-spinner" aria-hidden="true"></span>
           <span v-else class="orch-head-icon">🤝</span>
-          <span class="orch-head-title">多 Agent 协作</span>
+          <span class="orch-head-title">{{ t('detail.collabTitle') }}</span>
           <span class="orch-count-pill">{{ children.length }}</span>
           <span class="orch-summary-text">{{ summaryLabel }}</span>
         </div>
@@ -53,7 +53,7 @@
               <span class="orch-status-dot"></span>
               <span class="orch-child-label">{{ child.orchLabel || child.engine }}</span>
               <span class="orch-engine-tag">{{ child.engine }}{{ child.model ? ` · ${child.model}` : '' }}</span>
-              <span v-if="child.orchRound" class="orch-round-chip">第 {{ child.orchRound }}/{{ child.orchMaxRounds || 6 }} 轮</span>
+              <span v-if="child.orchRound" class="orch-round-chip">{{ t('detail.collabRound', { current: child.orchRound, max: child.orchMaxRounds || 6 }) }}</span>
             </div>
             <div class="orch-child-right">
               <span class="orch-status-badge" :class="statusClass(child.status)">{{ statusText(child.status) }}</span>
@@ -70,6 +70,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { AgentTask } from '@agent/api/agent'
+import { t, formatRelativeTime } from '@agent/i18n'
 
 const props = defineProps<{
   parentTaskId?: string
@@ -102,12 +103,12 @@ watch([runningCount, approvalCount], ([run, app]) => {
 
 const summaryLabel = computed(() => {
   const parts: string[] = []
-  if (runningCount.value > 0) parts.push(`${runningCount.value} 运行中`)
-  if (approvalCount.value > 0) parts.push(`${approvalCount.value} 待审批`)
-  if (failedCount.value > 0) parts.push(`${failedCount.value} 失败`)
+  if (runningCount.value > 0) parts.push(t('detail.collabRunning', { count: runningCount.value }))
+  if (approvalCount.value > 0) parts.push(t('detail.collabApproval', { count: approvalCount.value }))
+  if (failedCount.value > 0) parts.push(t('detail.collabFailed', { count: failedCount.value }))
   const done = props.children.length - runningCount.value - approvalCount.value - failedCount.value
-  if (done > 0) parts.push(`${done} 已完成`)
-  return parts.join(' · ') || '协作记录'
+  if (done > 0) parts.push(t('detail.collabDone', { count: done }))
+  return parts.join(' · ') || t('detail.collabRecord')
 })
 
 function statusClass(raw?: string): string {
@@ -120,11 +121,11 @@ function statusClass(raw?: string): string {
 
 function statusText(raw?: string): string {
   const s = (raw || '').toUpperCase()
-  if (s === 'RUNNING' || s === 'TESTING') return '运行中'
-  if (s === 'QUEUED' || s === 'CLAIMED') return '排队中'
-  if (s === 'WAITING_APPROVAL') return '待审批'
-  if (s === 'FAILED') return '失败'
-  return '已完成'
+  if (s === 'RUNNING' || s === 'TESTING') return t('detail.collabStatusRunning')
+  if (s === 'QUEUED' || s === 'CLAIMED') return t('detail.collabStatusQueued')
+  if (s === 'WAITING_APPROVAL') return t('detail.collabStatusApproval')
+  if (s === 'FAILED') return t('detail.collabStatusFailed')
+  return t('detail.collabStatusDone')
 }
 
 function childSnippet(c: AgentTask): string {
@@ -142,15 +143,7 @@ function childSnippet(c: AgentTask): string {
 }
 
 function formatRelTime(raw?: string): string {
-  if (!raw) return ''
-  const ts = new Date(raw).getTime()
-  if (isNaN(ts)) return ''
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000))
-  if (diffSec < 60) return '刚刚'
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m`
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h`
-  const d = new Date(ts)
-  return `${d.getMonth() + 1}-${d.getDate()}`
+  return formatRelativeTime(raw)
 }
 </script>
 

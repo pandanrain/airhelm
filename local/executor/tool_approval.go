@@ -386,7 +386,7 @@ func (m *ExecutorManager) RequestToolApproval(ctx context.Context, input ToolApp
 		t.CurrentStage = fmt.Sprintf("🛡️ 等待审批工具调用: %s", req.ToolName)
 		t.LogSummary = append(t.LogSummary, fmt.Sprintf("🛡️ [%s] 工具调用待审批 (%s): %s", time.Now().Format("15:04:05"), req.ToolName, truncateRunes(req.Summary, 120)))
 	})
-	notifyStreamPublished()
+	notifyUrgentSync()
 
 	timeout := defaultToolApprovalTimeout
 	if m.toolApprovalTimeout > 0 {
@@ -426,7 +426,7 @@ func (m *ExecutorManager) clearStaleToolApproval(taskID, reqID string) {
 			}
 		}
 	})
-	notifyStreamPublished()
+	notifyUrgentSync()
 }
 
 // HasPendingToolApproval returns true if taskID currently has a live blocked
@@ -470,7 +470,7 @@ func (m *ExecutorManager) ResolveToolApproval(taskID, approvalID string, decisio
 			t.LogSummary = append(t.LogSummary, fmt.Sprintf("🛑 [%s] 已拒绝工具调用: %s", time.Now().Format("15:04:05"), waiter.ToolName))
 		}
 	})
-	notifyStreamPublished()
+	notifyUrgentSync()
 
 	select {
 	case waiter.DecisionCh <- decision:

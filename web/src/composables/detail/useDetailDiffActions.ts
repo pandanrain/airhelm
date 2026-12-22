@@ -1,6 +1,7 @@
 import { computed, ref, type ComputedRef, type Ref } from 'vue'
 import { toast } from '@agent/utils/toast'
 import type { AgentTask } from '@agent/api/agent'
+import { t } from '@agent/i18n'
 
 export interface UseDetailDiffActionsOptions {
   task: Ref<AgentTask | null>
@@ -44,10 +45,10 @@ export function useDetailDiffActions(options: UseDetailDiffActionsOptions) {
     revertingFile.value = filename
     try {
       await sendTaskAction(task.value.id, 'revert_file', { filePath: filename })
-      toast.success(`已提交还原 ${filename}`)
+      toast.success(t('diff.submittedRevert', { file: filename }))
       await fetchTask()
     } catch (err: any) {
-      toast.error(err?.message || `还原 ${filename} 失败`)
+      toast.error(err?.message || t('diff.revertFailed', { file: filename }))
     } finally {
       revertingFile.value = ''
     }
@@ -59,10 +60,10 @@ export function useDetailDiffActions(options: UseDetailDiffActionsOptions) {
     rollingBack.value = true
     try {
       await sendTaskAction(task.value.id, 'rollback_round', {})
-      toast.success('已提交整轮工作区回滚')
+      toast.success(t('diff.submittedRollback'))
       await fetchTask()
     } catch (err: any) {
-      toast.error(err?.message || '回滚本轮变更失败')
+      toast.error(err?.message || t('diff.rollbackFailed'))
     } finally {
       rollingBack.value = false
     }

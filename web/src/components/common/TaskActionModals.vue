@@ -3,19 +3,19 @@
     <!-- Rename Session Modal -->
     <div v-if="showRename" class="confirm-overlay" @click.self="$emit('update:showRename', false)">
       <div class="confirm-modal-box rename-modal-box">
-        <div class="confirm-modal-title">Rename Session</div>
+        <div class="confirm-modal-title">{{ t('modals.renameTitle') }}</div>
         <div class="rename-input-wrap">
           <input
             v-model="renameTitleInput"
             type="text"
             maxlength="100"
-            placeholder="Enter session title..."
+            :placeholder="t('modals.renamePlaceholder')"
             class="rename-text-input"
             @keydown.enter.prevent="handleRename"
           />
         </div>
         <div class="confirm-modal-actions">
-          <button type="button" class="btn-confirm-cancel" @click="$emit('update:showRename', false)">Cancel</button>
+          <button type="button" class="btn-confirm-cancel" @click="$emit('update:showRename', false)">{{ t('common.cancel') }}</button>
           <button
             type="button"
             class="btn-confirm-primary"
@@ -23,7 +23,7 @@
             @click="handleRename"
           >
             <span v-if="renaming" class="spin">⏳</span>
-            <span v-else>Save</span>
+            <span v-else>{{ t('modals.save') }}</span>
           </button>
         </div>
       </div>
@@ -33,17 +33,17 @@
     <div v-if="showDelete" class="confirm-overlay" @click.self="$emit('update:showDelete', false)">
       <div class="confirm-modal-box">
         <div class="confirm-modal-icon">⚠️</div>
-        <div class="confirm-modal-title">{{ nativeMirror ? 'Remove from Console?' : 'Delete Session?' }}</div>
-        <div v-if="nativeMirror" class="confirm-modal-desc">This removes the mirrored session from this console. Local app history and workspace remain untouched.</div>
+        <div class="confirm-modal-title">{{ nativeMirror ? t('modals.removeTitle') : t('modals.deleteTitle') }}</div>
+        <div v-if="nativeMirror" class="confirm-modal-desc">{{ t('modals.removeDesc') }}</div>
         <div v-else class="confirm-modal-desc">
-          This permanently removes the session and cleans up its temporary git worktree on the host. To hide it while keeping workspace state, archive it instead.
+          {{ t('modals.deleteDesc') }}
         </div>
         <div class="confirm-modal-actions">
-          <button type="button" class="btn-confirm-cancel" @click="$emit('update:showDelete', false)">Cancel</button>
-          <button type="button" class="btn-confirm-archive" @click="handleArchive">Archive</button>
+          <button type="button" class="btn-confirm-cancel" @click="$emit('update:showDelete', false)">{{ t('common.cancel') }}</button>
+          <button type="button" class="btn-confirm-archive" @click="handleArchive">{{ t('common.archive') }}</button>
           <button type="button" class="btn-confirm-delete" :disabled="deleting" @click="$emit('confirmDelete')">
             <span v-if="deleting" class="spin">⏳</span>
-            <span v-else>{{ nativeMirror ? 'Remove' : 'Delete' }}</span>
+            <span v-else>{{ nativeMirror ? t('modals.removeBtn') : t('modals.deleteBtn') }}</span>
           </button>
         </div>
       </div>
@@ -53,6 +53,7 @@
 
 <script setup lang="ts">
 import { ref, watch } from 'vue'
+import { t } from '@agent/i18n'
 
 const props = defineProps<{
   showRename: boolean

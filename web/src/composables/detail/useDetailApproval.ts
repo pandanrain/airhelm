@@ -1,6 +1,7 @@
 import { computed, type ComputedRef, type Ref } from 'vue'
 import { toast } from '@agent/utils/toast'
 import type { AgentTask, ApprovalRule } from '@agent/api/agent'
+import { t } from '@agent/i18n'
 
 export interface RememberApprovalRulePayload {
   kind: 'readonly_test' | 'write_dir'
@@ -67,15 +68,15 @@ export function useDetailApproval(options: UseDetailApprovalOptions) {
       task.value.pendingApproval = undefined
       if (rule) {
         const desc = rule.kind === 'write_dir' && rule.pattern
-          ? `已放行并允许本会话写入 ${rule.pattern}/`
-          : '已放行并记住本会话只读/测试命令规则'
+          ? t('detail.approvalRememberedDir', { dir: rule.pattern })
+          : t('detail.approvalRememberedReadonly')
         toast.success(desc)
       } else {
-        toast.success('已确认放行，继续执行')
+        toast.success(t('detail.approvalApproved'))
       }
       fetchTask()
     } catch (err: any) {
-      toast.error(err?.message || '放行操作失败')
+      toast.error(err?.message || t('detail.approvalFailed'))
     } finally {
       actionSubmitting.value = false
     }
@@ -89,10 +90,10 @@ export function useDetailApproval(options: UseDetailApprovalOptions) {
       task.value.status = 'RUNNING'
       task.value.approvalMode = 'read-only'
       task.value.pendingApproval = undefined
-      toast.success('已切换只读模式继续执行')
+      toast.success(t('detail.approvalReadonlyOk'))
       fetchTask()
     } catch (err: any) {
-      toast.error(err?.message || '切换只读执行失败')
+      toast.error(err?.message || t('detail.approvalReadonlyFailed'))
     } finally {
       actionSubmitting.value = false
     }
@@ -105,10 +106,10 @@ export function useDetailApproval(options: UseDetailApprovalOptions) {
       await sendTaskAction(task.value.id, 'reject_gate')
       task.value.status = 'PAUSED'
       task.value.pendingApproval = undefined
-      toast.info('已拒绝写入并暂停任务')
+      toast.info(t('detail.approvalRejected'))
       fetchTask()
     } catch (err: any) {
-      toast.error(err?.message || '拒绝操作失败')
+      toast.error(err?.message || t('detail.approvalRejectFailed'))
     } finally {
       actionSubmitting.value = false
     }
@@ -117,7 +118,7 @@ export function useDetailApproval(options: UseDetailApprovalOptions) {
   async function cycleApprovalMode() {
     if (!task.value || actionSubmitting.value) return
     if (detailApprovalCeiling.value === 'read-only') {
-      toast.info('当前分享会话为只读权限，不可切换写入模式')
+      toast.info(t('tasks.shareReadonlyTip'))
       return
     }
     const order: Array<'auto' | 'ask' | 'read-only'> =
@@ -127,9 +128,9 @@ export function useDetailApproval(options: UseDetailApprovalOptions) {
     try {
       await sendTaskAction(task.value.id, 'set_approval_mode', { approval_mode: next, approvalMode: next })
       task.value.approvalMode = next
-      toast.success(`安全模式已切换为 ${next}`)
+      toast.success(t('detail.approvalModeSwitched', { mode: next }))
     } catch (err: any) {
-      toast.error(err?.message || '切换安全模式失败')
+      toast.error(err?.message || t('detail.approvalModeFailed'))
     } finally {
       actionSubmitting.value = false
     }
@@ -143,14 +144,14 @@ export function useDetailApproval(options: UseDetailApprovalOptions) {
       await sendTaskAction(task.value.id, 'clear_approval_rules', payload)
       if (ruleId) {
         task.value.approvalRules = (task.value.approvalRules || []).filter(r => r.id !== ruleId)
-        toast.success('已移除该审批记忆规则')
+        toast.success(t('detail.approvalRuleRemoved'))
       } else {
         task.value.approvalRules = []
-        toast.success('已清空本会话所有审批记忆规则')
+        toast.success(t('detail.approvalRulesCleared'))
       }
       fetchTask()
     } catch (err: any) {
-      toast.error(err?.message || '清理审批规则失败')
+      toast.error(err?.message || t('detail.approvalRulesFailed'))
     } finally {
       actionSubmitting.value = false
     }

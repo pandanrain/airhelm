@@ -10,6 +10,7 @@ export interface UseDetailCacheOptions {
 
 export function useDetailCache(options: UseDetailCacheOptions) {
   let detailCacheTimer: ReturnType<typeof setTimeout> | null = null
+  let detailCacheIdleId: number | null = null
   let pendingDetailCacheTask: AgentTask | null = null
 
   function getCacheSessionId(): string {
@@ -121,11 +122,21 @@ export function useDetailCache(options: UseDetailCacheOptions) {
     } catch {}
   }
 
+  function cancelScheduledIdleCache() {
+    if (detailCacheIdleId !== null) {
+      if (typeof window !== 'undefined' && typeof (window as any).cancelIdleCallback === 'function') {
+        ;(window as any).cancelIdleCallback(detailCacheIdleId)
+      }
+      detailCacheIdleId = null
+    }
+  }
+
   function flushDetailCache() {
     if (detailCacheTimer) {
       clearTimeout(detailCacheTimer)
       detailCacheTimer = null
     }
+    cancelScheduledIdleCache()
     if (pendingDetailCacheTask) {
       const t = pendingDetailCacheTask
       pendingDetailCacheTask = null
@@ -139,13 +150,21 @@ export function useDetailCache(options: UseDetailCacheOptions) {
       flushDetailCache()
       return
     }
-    if (detailCacheTimer) return
+    if (detailCacheTimer || detailCacheIdleId !== null) return
     detailCacheTimer = setTimeout(() => {
       detailCacheTimer = null
-      if (pendingDetailCacheTask) {
-        const t = pendingDetailCacheTask
-        pendingDetailCacheTask = null
-        writeDetailCacheNow(t)
+      const commit = () => {
+        detailCacheIdleId = null
+        if (pendingDetailCacheTask) {
+          const t = pendingDetailCacheTask
+          pendingDetailCacheTask = null
+          writeDetailCacheNow(t)
+        }
+      }
+      if (typeof window !== 'undefined' && typeof (window as any).requestIdleCallback === 'function') {
+        detailCacheIdleId = (window as any).requestIdleCallback(commit, { timeout: 2000 })
+      } else {
+        commit()
       }
     }, 1500)
   }

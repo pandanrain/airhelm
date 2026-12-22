@@ -1,6 +1,9 @@
 .PHONY: all help build build-all build-web test clean install up-remote deploy codesign-setup
 
 REMOTE_DIR       ?= $(HOME)/.airhelm-public
+VERSION          ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo dev)
+COMMIT           ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+LDFLAGS          := -s -w -X main.buildVersion=$(VERSION) -X main.buildCommit=$(COMMIT)
 
 all: build
 
@@ -10,23 +13,24 @@ help: ## 显示常用命令
 # ── Build & Test ──────────────────────────────────────────────────────────
 build: build-web ## 构建前端与 bin/airhelm、bin/airhelm-server
 	@mkdir -p bin
-	@CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/airhelm ./cmd/airhelm
-	@CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/airhelm-server ./cmd/airhelm-server
-	@echo "✓ Built bin/airhelm and bin/airhelm-server"
+	@CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o bin/airhelm ./cmd/airhelm
+	@CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o bin/airhelm-server ./cmd/airhelm-server
+	@echo "✓ Built bin/airhelm and bin/airhelm-server ($(VERSION))"
 
 build-all: build-web ## 交叉编译四平台产物至 bin/dist/
 	@mkdir -p bin/dist
 	@for target in "darwin/amd64" "darwin/arm64" "linux/amd64" "linux/arm64"; do \
 		os="$${target%/*}"; arch="$${target#*/}"; \
 		echo "Building $$os/$$arch..."; \
-		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags="-s -w" -o bin/dist/airhelm-$$os-$$arch ./cmd/airhelm; \
-		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags="-s -w" -o bin/dist/airhelm-server-$$os-$$arch ./cmd/airhelm-server; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags="$(LDFLAGS)" -o bin/dist/airhelm-$$os-$$arch ./cmd/airhelm; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags="$(LDFLAGS)" -o bin/dist/airhelm-server-$$os-$$arch ./cmd/airhelm-server; \
 	done
 	@echo "✓ Built cross-platform binaries in bin/dist/"
 
-test: build-web ## 运行前端与全量 Go 测试
+test: build-web ## 运行前端与全量 Go 测试 (与 CI 对齐)
 	@npm --prefix web test
-	@go test -count=1 ./...
+	@go vet ./...
+	@go test -race -count=1 ./...
 
 clean: ## 清理构建产物
 	@rm -rf bin web/dist

@@ -72,7 +72,38 @@ func runPluginCommand(args []string, out io.Writer) error {
 		fmt.Fprintln(out, "  Edit plugin.yaml / run.mjs / ui.html — Airhelm discovers plugins automatically within 30s.")
 		return nil
 
+	case "check", "validate":
+		cfg, _ := config.LoadConfig()
+		ws := ""
+		if cfg != nil {
+			ws = cfg.WorkspaceRoot
+		}
+		mgr := plugins.NewManager(ws)
+		manifests, issues := mgr.DiscoverWithDiagnostics()
+		if len(manifests) == 0 && len(issues) == 0 {
+			fmt.Fprintf(out, "No source plugins installed in %s\n", paths.PluginsDir())
+			return nil
+		}
+		for _, mf := range manifests {
+			desc := mf.Descriptor()
+			uiMode := "default-ui"
+			if desc.HasUI {
+				uiMode = "custom-ui"
+			}
+			fmt.Fprintf(out, "✓ %-18s  %-10s  %s\n", mf.ID, uiMode, mf.Name)
+		}
+		if len(issues) > 0 {
+			for _, iss := range issues {
+				fmt.Fprintf(out, "✗ %-18s  [%s] %s\n", iss.DirName, iss.Code, iss.Message)
+				if iss.Hint != "" {
+					fmt.Fprintf(out, "    hint: %s\n", iss.Hint)
+				}
+			}
+			return fmt.Errorf("found %d source plugin issue(s) in %s", len(issues), paths.PluginsDir())
+		}
+		return nil
+
 	default:
-		return fmt.Errorf("unknown plugin subcommand %q (supported: list, init)", sub)
+		return fmt.Errorf("unknown plugin subcommand %q (supported: list, init, check)", sub)
 	}
 }

@@ -636,6 +636,55 @@ func TestMergeMissingAntigravitySessionsUpdatesStaleHubTimestamp(t *testing.T) {
 	}
 }
 
+func TestInspectNativeSessionDoesNotPinStaleRunningAfterInterrupt(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+
+	origFetch := fetchAntigravityHubTrajectory
+	defer func() { fetchAntigravityHubTrajectory = origFetch }()
+	fetchAntigravityHubTrajectory = func(string) (*hubclient.CascadeTrajectoryResponse, error) {
+		return nil, os.ErrNotExist
+	}
+
+	sid := "55555555-6666-7777-8888-999999999999"
+	logDir := filepath.Join(tmpHome, ".gemini", "antigravity", "brain", sid, ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	transcriptPath := filepath.Join(logDir, "transcript.jsonl")
+	content := strings.Join([]string{
+		`{"step_index":0,"source":"USER","type":"USER_INPUT","created_at":"2026-12-21T11:56:00Z","content":"check status"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-21T11:56:02Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"ls"}}]}`,
+		`{"step_index":2,"source":"GENERIC","type":"GENERIC","created_at":"2026-12-21T11:56:09Z","content":"done"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(transcriptPath, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// First read right after manual interrupt (recent file, no final reply yet) sees StatusRunning.
+	_, status1, _, err := InspectNativeSession("antigravity", sid)
+	if err != nil {
+		t.Fatalf("InspectNativeSession failed: %v", err)
+	}
+	if status1 != model.StatusRunning {
+		t.Fatalf("expected StatusRunning while file is fresh, got %s", status1)
+	}
+
+	// Age file mtime past staleTranscriptRunningWindow without altering file size/content;
+	// snapshot cache must not stay pinned on StatusRunning forever.
+	aged := time.Now().Add(-(staleTranscriptRunningWindow + time.Minute))
+	if err := os.Chtimes(transcriptPath, aged, aged); err != nil {
+		t.Fatal(err)
+	}
+	_, status2, _, err := InspectNativeSession("antigravity", sid)
+	if err != nil {
+		t.Fatalf("InspectNativeSession after aging failed: %v", err)
+	}
+	if status2 != model.StatusFinished {
+		t.Fatalf("expected StatusFinished once interrupted transcript aged, got %s", status2)
+	}
+}
+
 func min(a, b int) int {
 	if a < b {
 		return a

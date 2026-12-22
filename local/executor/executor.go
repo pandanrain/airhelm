@@ -36,6 +36,9 @@ var (
 	streamPublishedHookMu sync.RWMutex
 	onStreamPublishedHook func()
 
+	urgentSyncHookMu sync.RWMutex
+	onUrgentSyncHook func()
+
 	executionFinishedHookMu sync.RWMutex
 	onExecutionFinishedHook func(taskID string, stopped bool)
 )
@@ -45,6 +48,13 @@ func SetOnStreamPublished(fn func()) {
 	streamPublishedHookMu.Lock()
 	defer streamPublishedHookMu.Unlock()
 	onStreamPublishedHook = fn
+}
+
+// SetOnUrgentSync 注册终态/审批等关键状态跃迁时的无节流即时同步回调
+func SetOnUrgentSync(fn func()) {
+	urgentSyncHookMu.Lock()
+	defer urgentSyncHookMu.Unlock()
+	onUrgentSyncHook = fn
 }
 
 // SetOnExecutionFinished 注册单轮执行完成时的回调 (用于自动触发队列下一条指令的流转)
@@ -61,6 +71,17 @@ func notifyStreamPublished() {
 	if fn != nil {
 		fn()
 	}
+}
+
+func notifyUrgentSync() {
+	urgentSyncHookMu.RLock()
+	fn := onUrgentSyncHook
+	urgentSyncHookMu.RUnlock()
+	if fn != nil {
+		fn()
+		return
+	}
+	notifyStreamPublished()
 }
 
 func notifyExecutionFinished(taskID string, stopped bool) {
@@ -1109,7 +1130,7 @@ func (m *ExecutorManager) finalizeExecution(task *model.Task, instance *ProcessI
 			}
 		}
 	})
-	notifyStreamPublished()
+	notifyUrgentSync()
 
 	// 结束后回收：
 	// 1. 无论目录是否保留，立即释放执行槽，自动唤醒调度下一个排队任务

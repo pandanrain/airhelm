@@ -48,19 +48,19 @@
       <!-- 实时流断线重连提示 -->
       <div v-if="sseConnectionState === 'reconnecting'" class="detail-status-banner is-reconnecting" role="status">
         <span class="banner-dot" aria-hidden="true"></span>
-        <span>实时流已断开，正在自动重连…</span>
+        <span>{{ t('detail.reconnecting') }}</span>
       </div>
 
       <!-- 空闲超时一键恢复提示 -->
       <div v-if="isIdleTimedOut" class="detail-status-banner is-idle-timeout" role="status">
-        <span>本轮因长时间无输出已自动停止，可随时继续恢复执行。</span>
+        <span>{{ t('detail.idleTimedOut') }}</span>
         <button
           type="button"
           class="btn-banner-resume"
           :disabled="actionSubmitting"
           @click="doResume()"
         >
-          继续恢复执行
+          {{ t('detail.resumeBtn') }}
         </button>
       </div>
 
@@ -70,7 +70,7 @@
         class="chat-stream-body"
         style="display:flex;align-items:center;justify-content:center;color:var(--agent-text-quiet, #9ca3af);font-size:13px;"
       >
-        Checking session...
+        {{ t('common.checkingSession') }}
       </div>
 
       <div
@@ -96,10 +96,10 @@
       >
         <div ref="messagesWrapperRef" class="messages-wrapper" :class="{ 'is-measuring': !isInitialScrolled && !isContentLoading && visibleMessages.length > 0 }">
           <!-- 历史日志分页加载提示条 (支持上滑触顶或手动点击) -->
-          <div v-if="hasEarlierMessages" class="load-earlier-messages-bar">
+          <div v-if="hasEarlierMessages" ref="earlierSentinelRef" class="load-earlier-messages-bar">
             <button type="button" class="btn-load-earlier" @click="loadEarlierMessages()">
               <span class="earlier-arrow">↑</span>
-              <span>Load earlier messages<span v-if="earlierMessagesRemaining"> ({{ earlierMessagesRemaining }} more)</span></span>
+              <span>{{ t('detail.loadEarlier') }}<span v-if="earlierMessagesRemaining">{{ t('detail.moreCount', { count: earlierMessagesRemaining }) }}</span></span>
             </button>
           </div>
 
@@ -122,7 +122,7 @@
                 <line x1="2" y1="12" x2="6" y2="12" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" opacity="0.25" />
                 <line x1="4.93" y1="4.93" x2="7.76" y2="7.76" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" opacity="0.125" />
               </svg>
-              <span>Loading conversation...</span>
+              <span>{{ t('detail.loadingConversation') }}</span>
             </div>
           </div>
 
@@ -132,7 +132,7 @@
               :key="msg.id"
               :msg="msg"
               :is-latest="idx === visibleMessages.length - 1"
-              :task="task || undefined"
+              :engine="task?.engine"
               :action-submitting="actionSubmitting"
               @open-diff="openChangesModal"
               @open-file-diff="openSpecificFileDiff"
@@ -145,15 +145,15 @@
             v-if="pendingApproval || task?.status === 'WAITING_APPROVAL'"
             class="approval-gate-card"
             role="region"
-            aria-label="Approval required"
+            :aria-label="t('detail.approvalAria')"
           >
             <div class="approval-gate-header">
-              <span class="approval-gate-badge">APPROVAL REQUIRED</span>
+              <span class="approval-gate-badge">{{ t('detail.approvalRequired') }}</span>
               <span v-if="pendingApproval?.toolName" class="approval-gate-engine font-mono">{{ pendingApproval.toolName }}</span>
               <span v-else-if="pendingApproval?.engine" class="approval-gate-engine font-mono">{{ pendingApproval.engine }}</span>
             </div>
             <div class="approval-gate-title">
-              {{ pendingApproval?.summary || '检测到代码变更/写入意图，等待确认放行' }}
+              {{ pendingApproval?.summary || t('detail.approvalDefaultSummary') }}
             </div>
             <div v-if="pendingApproval?.command || pendingApproval?.promptPreview || pendingApproval?.prompt" class="approval-gate-preview font-mono">
               {{ pendingApproval.command || pendingApproval.promptPreview || pendingApproval.prompt }}
@@ -166,7 +166,7 @@
                 :disabled="actionSubmitting"
                 @click="approveGate"
               >
-                Approve & Run
+                {{ t('detail.approveRun') }}
               </button>
               <button
                 type="button"
@@ -174,7 +174,7 @@
                 :disabled="actionSubmitting"
                 @click="approveReadOnly"
               >
-                Read-only
+                {{ t('detail.readOnlyBtn') }}
               </button>
               <button
                 type="button"
@@ -182,7 +182,7 @@
                 :disabled="actionSubmitting"
                 @click="rejectGate"
               >
-                Reject
+                {{ t('detail.rejectBtn') }}
               </button>
             </div>
             <div v-if="detailApprovalCeiling !== 'read-only'" class="approval-gate-memory-actions">
@@ -192,7 +192,7 @@
                 :disabled="actionSubmitting"
                 @click="approveGate({ kind: 'readonly_test' })"
               >
-                本会话放行只读/测试命令
+                {{ t('detail.memoryReadonlyTest') }}
               </button>
               <button
                 v-if="pendingApproval?.suggestedDir"
@@ -201,7 +201,7 @@
                 :disabled="actionSubmitting"
                 @click="approveGate({ kind: 'write_dir', pattern: pendingApproval.suggestedDir })"
               >
-                本会话允许写入 {{ pendingApproval.suggestedDir }}/
+                {{ t('detail.memoryWriteDir', { dir: pendingApproval.suggestedDir }) }}
               </button>
             </div>
           </div>
@@ -251,7 +251,7 @@
               v-if="showScrollBottom"
               type="button"
               class="btn-scroll-bottom"
-              title="快速回到底部"
+              :title="t('detail.scrollBottom')"
               @click="handleScrollToBottomClick"
             >
               <svg class="scroll-bottom-arrow-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -266,10 +266,10 @@
               <button
                 type="button"
                 class="floating-diff-capsule font-mono"
-                :title="`${diffStats.files} file(s) changed (+${diffStats.add} -${diffStats.del}), tap to review diff`"
+                :title="t('detail.changesTitle', { files: diffStats.files, add: diffStats.add, del: diffStats.del })"
                 @click="openChangesModal"
               >
-                <span class="fdc-label">Changes</span>
+                <span class="fdc-label">{{ t('detail.changesLabel') }}</span>
               <span class="fdc-stats">
                 <span class="fdc-add">+{{ diffStats.add }}</span>
                 <span class="fdc-del">-{{ diffStats.del }}</span>
@@ -292,11 +292,11 @@
                 class="detail-safety-pill"
                 :class="`is-${effectiveApprovalMode}`"
                 :disabled="actionSubmitting || detailApprovalCeiling === 'read-only'"
-                :title="detailApprovalCeiling === 'read-only' ? 'Shared Read-only access (locked)' : 'Click to switch safety gate'"
+                :title="detailApprovalCeiling === 'read-only' ? t('detail.gateLockedTitle') : t('detail.gateSwitchTitle')"
                 @click="cycleApprovalMode"
               >
                 <span class="safety-dot" aria-hidden="true"></span>
-                <span class="font-mono">Gate: {{ approvalModeLabel }}</span>
+                <span class="font-mono">{{ t('detail.gatePrefix', { mode: approvalModeLabel }) }}</span>
               </button>
               <div v-if="approvalRules.length > 0" class="detail-rules-wrap">
                 <button
@@ -305,30 +305,30 @@
                   :aria-expanded="showRulesPopover"
                   @click="showRulesPopover = !showRulesPopover"
                 >
-                  {{ approvalRules.length }} 条规则
+                  {{ t('detail.rulesCount', { count: approvalRules.length }) }}
                 </button>
-                <div v-if="showRulesPopover" class="detail-rules-popover" role="dialog" aria-label="本会话放行规则">
+                <div v-if="showRulesPopover" class="detail-rules-popover" role="dialog" :aria-label="t('detail.rulesAria')">
                   <div class="rules-popover-header">
-                    <span>本会话已放行规则</span>
+                    <span>{{ t('detail.rulesTitle') }}</span>
                     <button
                       type="button"
                       class="btn-rules-clear-all"
                       :disabled="actionSubmitting"
                       @click="clearApprovalRules(); showRulesPopover = false"
                     >
-                      清空全部
+                      {{ t('detail.rulesClearAll') }}
                     </button>
                   </div>
                   <ul class="rules-popover-list">
                     <li v-for="rule in approvalRules" :key="rule.id" class="rules-popover-item">
                       <span class="rule-label font-mono">
-                        {{ rule.kind === 'readonly_test' ? '只读/测试命令' : `写入 ${rule.pattern || ''}/` }}
+                        {{ rule.kind === 'readonly_test' ? t('detail.ruleReadonlyTest') : t('detail.ruleWriteDir', { dir: rule.pattern || '' }) }}
                       </span>
                       <button
                         type="button"
                         class="btn-rule-remove"
                         :disabled="actionSubmitting"
-                        title="移除规则"
+                        :title="t('detail.removeRule')"
                         @click="clearApprovalRules(rule.id)"
                       >
                         ×
@@ -419,6 +419,7 @@ import RepoSelectorSheet from '@agent/components/common/RepoSelectorSheet.vue'
 import TaskActionModals from '@agent/components/common/TaskActionModals.vue'
 import ImagePreviewLightbox from '@agent/components/common/ImagePreviewLightbox.vue'
 import AgentPairCard from '@agent/components/common/AgentPairCard.vue'
+import { t } from '@agent/i18n'
 
 const router = useRouter()
 const showRulesPopover = ref(false)
@@ -553,6 +554,7 @@ const {
   handleTouchEnd,
   chatScrollRef,
   messagesWrapperRef,
+  earlierSentinelRef,
   showMountRepoModal,
   allRepos,
   repoDetails,

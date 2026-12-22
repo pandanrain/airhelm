@@ -2099,6 +2099,132 @@ func writeSSEFrame(w http.ResponseWriter, controller *http.ResponseController, f
 	return err == nil && controller.Flush() == nil
 }
 
+type taskDeltaFrame struct {
+	ID                  string                    `json:"id"`
+	DeviceID            string                    `json:"deviceId,omitempty"`
+	ClientHostname      string                    `json:"clientHostname,omitempty"`
+	SyncRevision        uint64                    `json:"syncRevision,omitempty"`
+	CurrentVersion      int                       `json:"currentVersion,omitempty"`
+	Status              proto.TaskStatus          `json:"status"`
+	CurrentStage        string                    `json:"currentStage"`
+	CurrentExecutionID  string                    `json:"currentExecutionId,omitempty"`
+	ActionPending       string                    `json:"actionPending,omitempty"`
+	ErrorMessage        string                    `json:"errorMessage,omitempty"`
+	Title               string                    `json:"title,omitempty"`
+	Model               string                    `json:"model,omitempty"`
+	Engine              string                    `json:"engine,omitempty"`
+	Env                 string                    `json:"env,omitempty"`
+	RepoName            string                    `json:"repoName,omitempty"`
+	ReasoningEffort     string                    `json:"reasoningEffort,omitempty"`
+	IsPinned            bool                      `json:"isPinned"`
+	IsArchived          bool                      `json:"isArchived"`
+	UpdatedAt           time.Time                 `json:"updatedAt"`
+	LastMessageAt       time.Time                 `json:"lastMessageAt,omitempty"`
+	LastMessageRole     string                    `json:"lastMessageRole,omitempty"`
+	NativeControl       string                    `json:"nativeControl,omitempty"`
+	NativeControlReason string                    `json:"nativeControlReason,omitempty"`
+	NativeActiveTurnID  string                    `json:"nativeActiveTurnId,omitempty"`
+	NativeHistoryReady  bool                      `json:"nativeHistoryReady"`
+	NativeHistoryCursor string                    `json:"nativeHistoryCursor"`
+	NativeCapabilities  *proto.NativeCapabilities `json:"nativeCapabilities,omitempty"`
+	LastAction          *proto.ActionSummary      `json:"lastAction,omitempty"`
+	PendingApproval     *proto.ApprovalRequest    `json:"pendingApproval,omitempty"`
+	ApprovalMode        string                    `json:"approvalMode,omitempty"`
+	ApprovalRules       []proto.ApprovalRule      `json:"approvalRules"`
+	QueuedPrompts       []proto.QueuedPromptItem  `json:"queuedPrompts"`
+	MRURL               string                    `json:"mrUrl,omitempty"`
+	MRIID               int                       `json:"mrIid,omitempty"`
+	MRStatus            string                    `json:"mrStatus,omitempty"`
+	MRMerged            bool                      `json:"mrMerged"`
+	MRClosed            bool                      `json:"mrClosed"`
+	DiffChanged         bool                      `json:"diffChanged,omitempty"`
+	DiffSummary         string                    `json:"diffSummary,omitempty"`
+	BaseHistoryCount    int                       `json:"baseHistoryCount"`
+	ReplaceFrom         int                       `json:"replaceFrom"`
+	TailMessages        []proto.ChatMessage       `json:"tailMessages"`
+}
+
+func buildTaskDelta(prev, next *proto.Task) (*taskDeltaFrame, bool) {
+	if prev == nil || next == nil || prev.ID == "" || prev.ID != next.ID {
+		return nil, false
+	}
+	prevLen := len(prev.ChatHistory)
+	nextLen := len(next.ChatHistory)
+	if prevLen == 0 || nextLen < prevLen || nextLen-prevLen > 2 {
+		return nil, false
+	}
+	if len(prev.LogSummary) != len(next.LogSummary) || len(prev.Attachments) != len(next.Attachments) {
+		return nil, false
+	}
+	prefixEnd := prevLen - 1
+	for i := 0; i < prefixEnd; i++ {
+		pm, nm := prev.ChatHistory[i], next.ChatHistory[i]
+		if pm.ID != nm.ID || pm.Role != nm.Role || pm.Status != nm.Status ||
+			pm.Content != nm.Content || len(pm.Parts) != len(nm.Parts) ||
+			pm.DiffSummary != nm.DiffSummary || pm.MRURL != nm.MRURL || pm.Error != nm.Error {
+			return nil, false
+		}
+		for j := range nm.Parts {
+			pp, np := pm.Parts[j], nm.Parts[j]
+			if pp.ID != np.ID || pp.Status != np.Status || len(pp.Text) != len(np.Text) || len(pp.Output) != len(np.Output) {
+				return nil, false
+			}
+		}
+	}
+	diffChanged := prev.DiffSummary != next.DiffSummary
+	queued := next.QueuedPrompts
+	if queued == nil {
+		queued = []proto.QueuedPromptItem{}
+	}
+	frame := &taskDeltaFrame{
+		ID:                  next.ID,
+		DeviceID:            next.DeviceID,
+		ClientHostname:      next.ClientHostname,
+		SyncRevision:        next.SyncRevision,
+		CurrentVersion:      next.CurrentVersion,
+		Status:              next.Status,
+		CurrentStage:        next.CurrentStage,
+		CurrentExecutionID:  next.CurrentExecutionID,
+		ActionPending:       next.ActionPending,
+		ErrorMessage:        next.ErrorMessage,
+		Title:               next.Title,
+		Model:               next.Model,
+		Engine:              next.Engine,
+		Env:                 next.Env,
+		RepoName:            next.RepoName,
+		ReasoningEffort:     next.ReasoningEffort,
+		IsPinned:            next.IsPinned,
+		IsArchived:          next.IsArchived,
+		UpdatedAt:           next.UpdatedAt,
+		LastMessageAt:       next.LastMessageAt,
+		LastMessageRole:     next.LastMessageRole,
+		NativeControl:       next.NativeControl,
+		NativeControlReason: next.NativeControlReason,
+		NativeActiveTurnID:  next.NativeActiveTurnID,
+		NativeHistoryReady:  next.NativeHistoryReady,
+		NativeHistoryCursor: next.NativeHistoryCursor,
+		NativeCapabilities:  next.NativeCapabilities,
+		LastAction:          next.LastAction,
+		PendingApproval:     next.PendingApproval,
+		ApprovalMode:        next.ApprovalMode,
+		ApprovalRules:       next.ApprovalRules,
+		QueuedPrompts:       queued,
+		MRURL:               next.MRURL,
+		MRIID:               next.MRIID,
+		MRStatus:            next.MRStatus,
+		MRMerged:            next.MRMerged,
+		MRClosed:            next.MRClosed,
+		DiffChanged:         diffChanged,
+		BaseHistoryCount:    prevLen,
+		ReplaceFrom:         prefixEnd,
+		TailMessages:        next.ChatHistory[prefixEnd:],
+	}
+	if diffChanged {
+		frame.DiffSummary = next.DiffSummary
+	}
+	return frame, true
+}
+
 func (s *Server) HandleTaskSSE(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -2113,6 +2239,9 @@ func (s *Server) HandleTaskSSE(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "缺少任务 ID 参数")
 		return
 	}
+
+	skipInit := r.URL.Query().Get("skipInit") == "1" || r.URL.Query().Get("skipInit") == "true"
+	deltaMode := r.URL.Query().Get("delta") == "1" || r.URL.Query().Get("delta") == "true"
 
 	b := s.broker
 	if ownerDev := b.GetTaskDevice(taskID); ownerDev != "" && !sess.OwnsDevice(ownerDev) &&
@@ -2134,10 +2263,16 @@ func (s *Server) HandleTaskSSE(w http.ResponseWriter, r *http.Request) {
 		b.NotifyDeviceAction(initTask.DeviceID)
 	}
 
-	if initTask != nil {
+	var lastSent *proto.Task
+	if skipInit {
+		if !writeSSEFrame(w, controller, "event: ready\ndata: {\"ok\":true}\n\n") {
+			return
+		}
+	} else if initTask != nil {
 		if data, err := json.Marshal(initTask); err == nil && !writeSSEFrame(w, controller, "event: task\ndata: %s\n\n", data) {
 			return
 		}
+		lastSent = initTask
 	}
 
 	pingTicker := time.NewTicker(15 * time.Second)
@@ -2167,9 +2302,21 @@ func (s *Server) HandleTaskSSE(w http.ResponseWriter, r *http.Request) {
 			if t != nil && t.DeviceID != "" && (!live.OwnsDevice(t.DeviceID) || !live.RepoAllowed(t.DeviceID, t.RepoName)) {
 				continue
 			}
+			if deltaMode && lastSent != nil {
+				if delta, ok := buildTaskDelta(lastSent, t); ok {
+					if data, err := json.Marshal(delta); err == nil {
+						if !writeSSEFrame(w, controller, "event: task_delta\ndata: %s\n\n", data) {
+							return
+						}
+						lastSent = t
+						continue
+					}
+				}
+			}
 			if data, err := json.Marshal(t); err == nil && !writeSSEFrame(w, controller, "event: task\ndata: %s\n\n", data) {
 				return
 			}
+			lastSent = t
 		}
 	}
 }

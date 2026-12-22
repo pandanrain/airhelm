@@ -48,7 +48,7 @@ describe('Room invite & install onboarding flow', () => {
     await flushPromises()
 
     expect(wrapper.find('.rooms-invite-banner').text()).toContain('SLCN-ENET')
-    expect(wrapper.find('.rooms-install-card').text()).toContain('还没在电脑上安装 Airhelm')
+    expect(wrapper.find('.rooms-install-card').text()).toContain('Airhelm not installed on your computer yet?')
     expect(wrapper.find('.install-invite-tag').exists()).toBe(true)
     expect(sessionStorage.getItem('airhelm_pending_room_join')).toBe('SLCN-ENET')
 

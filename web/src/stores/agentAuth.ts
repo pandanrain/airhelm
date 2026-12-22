@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
+import { t } from '@agent/i18n'
 import {
   confirmAgentPair,
   getAgentPairInfo,
@@ -179,7 +180,7 @@ export const useAgentAuthStore = defineStore('agentAuth', () => {
       return info
     } catch (err: any) {
       pairPreview.value = null
-      pairError.value = err?.message || '配对码无效或已过期'
+      pairError.value = err?.message || t('pair.invalidOrExpired')
       return null
     } finally {
       pairLoading.value = false
@@ -266,9 +267,9 @@ export const useAgentAuthStore = defineStore('agentAuth', () => {
 function defaultClientLabel(): string {
   if (typeof navigator === 'undefined') return 'Mobile Console'
   const ua = navigator.userAgent || ''
-  if (/iPhone/i.test(ua)) return 'iPhone 控制台'
-  if (/iPad/i.test(ua)) return 'iPad 控制台'
-  if (/Android/i.test(ua)) return 'Android 控制台'
-  if (/Macintosh/i.test(ua)) return 'Mac 浏览器'
-  return 'Web 控制台'
+  if (/iPhone/i.test(ua)) return t('pair.labelIphone')
+  if (/iPad/i.test(ua)) return t('pair.labelIpad')
+  if (/Android/i.test(ua)) return t('pair.labelAndroid')
+  if (/Macintosh/i.test(ua)) return t('pair.labelMac')
+  return t('pair.labelWeb')
 }
