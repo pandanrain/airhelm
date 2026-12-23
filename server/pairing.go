@@ -345,6 +345,7 @@ type PairingStore struct {
 	shortIdx           map[string]string // normalized shortCode -> full code
 	pairFailures       map[string]pairFailureState
 	bootstrapValidator func(*http.Request) bool
+	hooks              *Hooks
 }
 
 func NewPairingStore(dataDir string) *PairingStore {
@@ -385,6 +386,13 @@ func (ps *PairingStore) ConfigureAccess(enrollMode, bootstrapSecret string, admi
 			ps.adminSessionIDs[clean] = true
 		}
 	}
+}
+
+// SetHooks configures optional runtime extension hooks on the pairing store.
+func (ps *PairingStore) SetHooks(h *Hooks) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	ps.hooks = h
 }
 
 func (ps *PairingStore) SetEnrollMode(mode string) {
@@ -635,6 +643,7 @@ func (ps *PairingStore) AuthenticateDevice(r *http.Request, fallbackDeviceID, fa
 				return "", false
 			}
 		}
+		var consumedToken *enrollTokenRecord
 		// 若开启严格准入模式，未在管理员白名单内的新设备首次 TOFU 注册必须携带一次性准入码
 		if ps.IsInviteOnlyLocked() && !ps.adminDeviceIDs[deviceID] {
 			ip := pairClientIP(r)
@@ -642,23 +651,44 @@ func (ps *PairingStore) AuthenticateDevice(r *http.Request, fallbackDeviceID, fa
 				return "", false
 			}
 			rawEnroll := strings.TrimSpace(r.Header.Get("X-Agent-Enroll-Token"))
-			if !ps.consumeEnrollTokenLocked(rawEnroll, now) {
+			var ok bool
+			consumedToken, ok = ps.consumeEnrollTokenLocked(rawEnroll, now)
+			if !ok {
 				ps.recordEnrollFailureLocked(ip, time.Now())
 				return "", false
 			}
 			delete(ps.pairFailures, ip)
 		}
+		var tokID, tokLabel string
+		if consumedToken != nil {
+			tokID = consumedToken.ID
+			tokLabel = consumedToken.Label
+		}
+		if ps.hooks != nil && ps.hooks.AuthorizeDevice != nil {
+			if err := ps.hooks.AuthorizeDevice(deviceID, true, tokID, tokLabel); err != nil {
+				return "", false
+			}
+		}
+		hostname := strings.TrimSpace(fallbackHostname)
 		ps.devices[deviceID] = &DeviceRecord{
 			DeviceID:   deviceID,
 			SecretHash: secretHash,
-			Hostname:   strings.TrimSpace(fallbackHostname),
+			Hostname:   hostname,
 			CreatedAt:  now,
 			LastSeenAt: now,
 		}
 		_ = ps.saveLocked()
+		if ps.hooks != nil && ps.hooks.OnDeviceEnrolled != nil {
+			ps.hooks.OnDeviceEnrolled(deviceID, hostname, tokID, tokLabel)
+		}
 		return deviceID, true
 	}
 
+	if ps.hooks != nil && ps.hooks.AuthorizeDevice != nil {
+		if err := ps.hooks.AuthorizeDevice(deviceID, false, "", ""); err != nil {
+			return "", false
+		}
+	}
 	if subtle.ConstantTimeCompare([]byte(rec.SecretHash), []byte(secretHash)) != 1 {
 		return "", false
 	}
@@ -687,9 +717,15 @@ func (ps *PairingStore) VerifyRegisteredDevice(r *http.Request) (string, bool) {
 	secretHash := sha256Hex(secret)
 	ps.mu.RLock()
 	rec, exists := ps.devices[deviceID]
+	hooks := ps.hooks
 	ps.mu.RUnlock()
 	if !exists || rec == nil {
 		return "", false
+	}
+	if hooks != nil && hooks.AuthorizeDevice != nil {
+		if err := hooks.AuthorizeDevice(deviceID, false, "", ""); err != nil {
+			return "", false
+		}
 	}
 	if subtle.ConstantTimeCompare([]byte(rec.SecretHash), []byte(secretHash)) != 1 {
 		return "", false
@@ -1052,6 +1088,29 @@ func (ps *PairingStore) ConfirmPair(codeOrShort, label string, existing *Session
 		targetDeviceIDs := []string{rec.DeviceID}
 		if rec.Kind == "sync" && len(rec.DeviceIDs) > 0 {
 			targetDeviceIDs = rec.DeviceIDs
+		}
+
+		if ps.hooks != nil {
+			for _, devID := range targetDeviceIDs {
+				if devID == "" {
+					continue
+				}
+				if ps.hooks.AuthorizeDevice != nil {
+					if err := ps.hooks.AuthorizeDevice(devID, false, "", ""); err != nil {
+						return err
+					}
+				}
+				if ps.hooks.AllowSessionPair != nil {
+					isShare := rec.ShareGrant != nil
+					alreadyCovered := (isShare && sess != nil && sess.OwnsDevice(devID)) || (!isShare && sess != nil && sess.IsDeviceOwner(devID))
+					if !alreadyCovered {
+						ownerCount, shareCount := ps.countDeviceSessionsLocked(devID, now)
+						if err := ps.hooks.AllowSessionPair(devID, isShare, ownerCount, shareCount); err != nil {
+							return err
+						}
+					}
+				}
+			}
 		}
 
 		if sess == nil {
@@ -1531,24 +1590,61 @@ func (ps *PairingStore) cleanupExpiredEnrollTokensLocked(nowUnix int64) bool {
 	return removed
 }
 
-func (ps *PairingStore) consumeEnrollTokenLocked(rawToken string, nowUnix int64) bool {
+func (ps *PairingStore) countDeviceSessionsLocked(deviceID string, nowUnix int64) (ownerCount, shareCount int) {
+	for _, sess := range ps.sessions {
+		if sess == nil || !slices.Contains(sess.DeviceIDs, deviceID) || sess.isGrantExpired(deviceID, nowUnix) {
+			continue
+		}
+		if sess.IsDeviceOwner(deviceID) {
+			ownerCount++
+		} else {
+			shareCount++
+		}
+	}
+	return ownerCount, shareCount
+}
+
+func (ps *PairingStore) reloadEnrollTokensFromDiskLocked(nowUnix int64) {
+	if ps.filePath == "" {
+		return
+	}
+	raw, err := os.ReadFile(ps.filePath)
+	if err != nil {
+		return
+	}
+	var st persistedPairingState
+	if json.Unmarshal(raw, &st) != nil {
+		return
+	}
+	next := make(map[string]*enrollTokenRecord, len(st.EnrollTokens))
+	for h, rec := range st.EnrollTokens {
+		if rec != nil && (rec.ExpiresAt == 0 || rec.ExpiresAt >= nowUnix) {
+			next[h] = rec
+		}
+	}
+	ps.enrollTokens = next
+}
+
+func (ps *PairingStore) consumeEnrollTokenLocked(rawToken string, nowUnix int64) (*enrollTokenRecord, bool) {
 	clean := strings.TrimSpace(rawToken)
 	if len(clean) < 16 {
-		return false
+		return nil, false
 	}
+	ps.reloadEnrollTokensFromDiskLocked(nowUnix)
 	ps.cleanupExpiredEnrollTokensLocked(nowUnix)
 	h := sha256Hex(clean)
 	rec, ok := ps.enrollTokens[h]
 	if !ok || rec == nil {
-		return false
+		return nil, false
 	}
 	if rec.ExpiresAt > 0 && nowUnix > rec.ExpiresAt {
 		delete(ps.enrollTokens, h)
-		return false
+		return nil, false
 	}
 	// 原子单次消费：立即吊销
 	delete(ps.enrollTokens, h)
-	return true
+	cp := *rec
+	return &cp, true
 }
 
 func (ps *PairingStore) IsAdminSession(sessionID string) bool {
@@ -1614,6 +1710,7 @@ func (ps *PairingStore) ListEnrollTokens() []proto.EnrollTokenInfo {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	nowUnix := time.Now().Unix()
+	ps.reloadEnrollTokensFromDiskLocked(nowUnix)
 	if ps.cleanupExpiredEnrollTokensLocked(nowUnix) {
 		_ = ps.saveLocked()
 	}
@@ -1661,18 +1758,42 @@ func (ps *PairingStore) DeleteEnrollToken(id string) (bool, error) {
 	return false, nil
 }
 
+func (ps *PairingStore) AdminCounts() (devices int, sessions int, pendingTokens int) {
+	if ps == nil {
+		return 0, 0, 0
+	}
+	ps.mu.RLock()
+	defer ps.mu.RUnlock()
+	nowUnix := time.Now().Unix()
+	for _, rec := range ps.enrollTokens {
+		if rec != nil && (rec.ExpiresAt == 0 || rec.ExpiresAt >= nowUnix) {
+			pendingTokens++
+		}
+	}
+	return len(ps.devices), len(ps.sessions), pendingTokens
+}
+
 func (ps *PairingStore) AdminListDevices(adminSess *SessionRecord, isOnlineFn func(string) (bool, int64, string)) []proto.AdminDeviceInfo {
 	out := func() []proto.AdminDeviceInfo {
 		ps.mu.RLock()
 		defer ps.mu.RUnlock()
 
-		sessCount := make(map[string]int, len(ps.devices))
+		nowUnix := time.Now().Unix()
+		ownerCount := make(map[string]int, len(ps.devices))
+		shareCount := make(map[string]int, len(ps.devices))
 		for _, sess := range ps.sessions {
 			if sess == nil {
 				continue
 			}
 			for _, devID := range sess.DeviceIDs {
-				sessCount[devID]++
+				if sess.isGrantExpired(devID, nowUnix) {
+					continue
+				}
+				if sess.IsDeviceOwner(devID) {
+					ownerCount[devID]++
+				} else {
+					shareCount[devID]++
+				}
 			}
 		}
 
@@ -1686,7 +1807,7 @@ func (ps *PairingStore) AdminListDevices(adminSess *SessionRecord, isOnlineFn fu
 				Hostname:     rec.Hostname,
 				LastSeen:     rec.LastSeenAt,
 				CreatedAt:    rec.CreatedAt,
-				SessionCount: sessCount[devID],
+				SessionCount: ownerCount[devID] + shareCount[devID],
 				IsSelf:       adminSess != nil && adminSess.OwnsDevice(devID),
 			})
 		}
@@ -1706,6 +1827,81 @@ func (ps *PairingStore) AdminListDevices(adminSess *SessionRecord, isOnlineFn fu
 		}
 	}
 	slices.SortFunc(out, func(a, b proto.AdminDeviceInfo) int {
+		if a.Online != b.Online {
+			if a.Online {
+				return -1
+			}
+			return 1
+		}
+		if a.CreatedAt > b.CreatedAt {
+			return -1
+		}
+		if a.CreatedAt < b.CreatedAt {
+			return 1
+		}
+		return strings.Compare(a.DeviceID, b.DeviceID)
+	})
+	return out
+}
+
+// ListDeviceSummaries 返回所有已注册设备的状态与 owner/share 会话统计快照
+func (ps *PairingStore) ListDeviceSummaries(isOnlineFn func(string) (bool, int64, string)) []DeviceSummary {
+	out := func() []DeviceSummary {
+		ps.mu.RLock()
+		defer ps.mu.RUnlock()
+
+		nowUnix := time.Now().Unix()
+		ownerCount := make(map[string]int, len(ps.devices))
+		shareCount := make(map[string]int, len(ps.devices))
+		for _, sess := range ps.sessions {
+			if sess == nil {
+				continue
+			}
+			for _, devID := range sess.DeviceIDs {
+				if sess.isGrantExpired(devID, nowUnix) {
+					continue
+				}
+				if sess.IsDeviceOwner(devID) {
+					ownerCount[devID]++
+				} else {
+					shareCount[devID]++
+				}
+			}
+		}
+
+		items := make([]DeviceSummary, 0, len(ps.devices))
+		for devID, rec := range ps.devices {
+			if rec == nil {
+				continue
+			}
+			oc := ownerCount[devID]
+			sc := shareCount[devID]
+			items = append(items, DeviceSummary{
+				DeviceID:          devID,
+				Hostname:          rec.Hostname,
+				LastSeen:          rec.LastSeenAt,
+				CreatedAt:         rec.CreatedAt,
+				SessionCount:      oc + sc,
+				OwnerSessionCount: oc,
+				ShareSessionCount: sc,
+			})
+		}
+		return items
+	}()
+
+	if isOnlineFn != nil {
+		for i := range out {
+			o, ls, hn := isOnlineFn(out[i].DeviceID)
+			out[i].Online = o
+			if ls > 0 {
+				out[i].LastSeen = ls
+			}
+			if hn != "" {
+				out[i].Hostname = hn
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b DeviceSummary) int {
 		if a.Online != b.Online {
 			if a.Online {
 				return -1

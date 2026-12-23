@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
@@ -44,8 +46,23 @@ func resolveFileConfig(path string, explicit bool) (agentserver.FileConfig, erro
 	return cfg, nil
 }
 
+func defaultConfigPath() string {
+	if envCfg := strings.TrimSpace(os.Getenv("AIRHELM_SERVER_CONFIG")); envCfg != "" {
+		return envCfg
+	}
+	return "config.yaml"
+}
+
 func main() {
-	cfgPath := flag.String("config", "config.yaml", "Path to server YAML config file")
+	if len(os.Args) > 1 && os.Args[1] == "invite" {
+		if err := runInviteCLI(os.Args[2:], defaultConfigPath(), false, os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	cfgPath := flag.String("config", defaultConfigPath(), "Path to server YAML config file")
 	flag.Parse()
 
 	explicitConfig := false
@@ -54,6 +71,14 @@ func main() {
 			explicitConfig = true
 		}
 	})
+
+	if rest := flag.Args(); len(rest) > 0 && rest[0] == "invite" {
+		if err := runInviteCLI(rest[1:], *cfgPath, explicitConfig, os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	fileCfg, err := resolveFileConfig(*cfgPath, explicitConfig)
 	if err != nil {
@@ -152,4 +177,136 @@ func withRequestBodyLimit(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func runInviteCLI(args []string, defaultCfgPath string, defaultExplicit bool, stdout, stderr io.Writer) error {
+	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
+		fmt.Fprintln(stdout, `Usage:
+  airhelm-server invite [label] [-ttl 30m] [-c config.yaml] [-json]   Create a one-time enroll token
+  airhelm-server invite ls      [-c config.yaml] [-json]              List active enroll tokens
+  airhelm-server invite rm <id> [-c config.yaml] [-json]              Delete an enroll token
+
+Manage one-time device enrollment tokens for enroll_mode: invite.
+Changes are picked up live by a running airhelm-server without restart.`)
+		return nil
+	}
+
+	action := "create"
+	flagArgs := args
+	if len(args) > 0 {
+		switch strings.ToLower(strings.TrimSpace(args[0])) {
+		case "ls":
+			action = "ls"
+			flagArgs = args[1:]
+		case "rm":
+			action = "rm"
+			flagArgs = args[1:]
+		}
+	}
+
+	fs := flag.NewFlagSet("invite", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var cfgPath string
+	fs.StringVar(&cfgPath, "config", defaultCfgPath, "Path to server YAML config file")
+	fs.StringVar(&cfgPath, "c", defaultCfgPath, "Shorthand for -config")
+	dataDirFlag := fs.String("data-dir", "", "Override server data directory (contains agent_pairing.json)")
+	jsonOut := fs.Bool("json", false, "Output result as JSON")
+	ttlStr := fs.String("ttl", "30m", "Token lifetime (e.g. 10m, 1h, 24h; max 24h)")
+
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+
+	explicitConfig := defaultExplicit
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "config" || f.Name == "c" {
+			explicitConfig = true
+		}
+	})
+
+	dataDir := strings.TrimSpace(*dataDirFlag)
+	if dataDir == "" {
+		fileCfg, err := resolveFileConfig(cfgPath, explicitConfig)
+		if err != nil {
+			return fmt.Errorf("load config %s: %w", cfgPath, err)
+		}
+		dataDir = fileCfg.DataDir
+	}
+
+	ps := agentserver.NewPairingStore(dataDir)
+
+	switch action {
+	case "create":
+		ttl, err := time.ParseDuration(strings.TrimSpace(*ttlStr))
+		if err != nil || ttl <= 0 {
+			return fmt.Errorf("invalid -ttl %q (examples: 10m, 1h, 24h)", *ttlStr)
+		}
+		finalLabel := strings.TrimSpace(strings.Join(fs.Args(), " "))
+		rawToken, info, err := ps.CreateEnrollToken(finalLabel, ttl)
+		if err != nil {
+			return fmt.Errorf("create enroll token: %w", err)
+		}
+		if *jsonOut {
+			return json.NewEncoder(stdout).Encode(map[string]any{
+				"token":     rawToken,
+				"id":        info.ID,
+				"label":     info.Label,
+				"createdAt": info.CreatedAt,
+				"expiresAt": info.ExpiresAt,
+			})
+		}
+		fmt.Fprintf(stdout, "Enroll token created (one-time use):\n")
+		fmt.Fprintf(stdout, "  Token:   %s\n", rawToken)
+		fmt.Fprintf(stdout, "  ID:      %s\n", info.ID)
+		if info.Label != "" {
+			fmt.Fprintf(stdout, "  Label:   %s\n", info.Label)
+		}
+		fmt.Fprintf(stdout, "  Expires: %s\n", time.Unix(info.ExpiresAt, 0).Format(time.RFC3339))
+		fmt.Fprintf(stdout, "\nUse on client device:\n  airhelm up -d --server=<YOUR_SERVER_URL> --enroll-token=%s\n", rawToken)
+		return nil
+
+	case "ls":
+		tokens := ps.ListEnrollTokens()
+		if *jsonOut {
+			return json.NewEncoder(stdout).Encode(map[string]any{
+				"tokens": tokens,
+			})
+		}
+		if len(tokens) == 0 {
+			fmt.Fprintln(stdout, "No active enroll tokens.")
+			return nil
+		}
+		fmt.Fprintf(stdout, "%-18s  %-25s  %s\n", "ID", "EXPIRES", "LABEL")
+		for _, tok := range tokens {
+			fmt.Fprintf(stdout, "%-18s  %-25s  %s\n",
+				tok.ID,
+				time.Unix(tok.ExpiresAt, 0).Format(time.RFC3339),
+				tok.Label,
+			)
+		}
+		return nil
+
+	case "rm":
+		if fs.NArg() == 0 || strings.TrimSpace(fs.Arg(0)) == "" {
+			return fmt.Errorf("missing token ID (usage: airhelm-server invite rm <tok_...>)")
+		}
+		id := strings.TrimSpace(fs.Arg(0))
+		deleted, err := ps.DeleteEnrollToken(id)
+		if err != nil {
+			return fmt.Errorf("delete enroll token: %w", err)
+		}
+		if !deleted {
+			return fmt.Errorf("enroll token %q not found", id)
+		}
+		if *jsonOut {
+			return json.NewEncoder(stdout).Encode(map[string]any{
+				"deleted": true,
+				"id":      id,
+			})
+		}
+		fmt.Fprintf(stdout, "Deleted enroll token %s\n", id)
+		return nil
+	}
+	return nil
 }

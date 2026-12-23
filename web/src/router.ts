@@ -31,10 +31,22 @@ export function createAgentRouter() {
         meta: { titleKey: 'route.roomChat' },
       },
       {
+        path: '/settings',
+        name: 'agent-settings',
+        component: () => import('@agent/views/SettingsView.vue'),
+        meta: { titleKey: 'route.settings' },
+      },
+      {
         path: '/about',
         name: 'agent-landing',
         component: () => import('@agent/views/LandingView.vue'),
         meta: { titleKey: 'route.landing' },
+      },
+      {
+        path: '/site',
+        name: 'agent-site',
+        component: () => import('@agent/views/OfficialSiteView.vue'),
+        meta: { titleKey: 'route.site' },
       },
     ],
   })
@@ -58,6 +70,8 @@ export function createAgentRouter() {
     const isChunkLoadError =
       msg.includes('Failed to fetch dynamically imported module') ||
       msg.includes('Importing a module script failed') ||
+      msg.includes('Load failed') ||
+      msg.includes('MIME type') ||
       msg.includes('Loading chunk') ||
       msg.includes('ChunkLoadError')
     if (!isChunkLoadError || typeof window === 'undefined') return
@@ -68,7 +82,17 @@ export function createAgentRouter() {
       if (now - last < 10_000) return
       sessionStorage.setItem(reloadKey, String(now))
     } catch {}
-    window.location.assign(to?.fullPath || window.location.href)
+    const target = to?.fullPath || window.location.href
+    const clearAndGo = async () => {
+      if (typeof caches !== 'undefined') {
+        try {
+          const keys = await caches.keys()
+          await Promise.all(keys.filter((k) => k.startsWith('airhelm-shell-')).map((k) => caches.delete(k)))
+        } catch {}
+      }
+      window.location.assign(target)
+    }
+    void clearAndGo()
   })
 
   return router

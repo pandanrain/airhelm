@@ -1,24 +1,24 @@
 <template>
-  <div v-if="visible" class="doctor-drawer-overlay" @click.self="close">
-    <div class="doctor-drawer-card">
-      <div class="drawer-drag-pill"></div>
+  <div v-if="isVisible" :class="embedded ? 'doctor-embedded-wrap' : 'doctor-drawer-overlay'" @click.self="!embedded && close()">
+    <div class="doctor-drawer-card" :class="{ 'is-embedded': embedded }">
+      <div v-if="!embedded" class="drawer-drag-pill"></div>
 
       <!-- 顶部标题栏 -->
       <div class="doctor-header">
         <div class="doctor-header-main">
-          <div class="doctor-icon-box">🩺</div>
+          <div class="doctor-icon-box">{{ mode === 'usage' ? '📊' : '🩺' }}</div>
           <div class="doctor-titles">
             <div class="doctor-title-row">
-              <span class="doctor-title">{{ t('doctor.title') }}</span>
-              <span class="doctor-badge-cmd">airhelm doctor</span>
+              <span class="doctor-title">{{ mode === 'usage' ? t('settingsPage.tabUsage') : t('doctor.title') }}</span>
+              <span v-if="mode !== 'usage'" class="doctor-badge-cmd">airhelm doctor</span>
             </div>
             <div class="doctor-sub-row">
               <span class="host-pill" :class="isOnline ? 'is-online' : 'is-offline'" :title="currentHostname || t('doctor.localMac')">
                 <span class="dot"></span>
                 <span class="host-name-text">{{ currentHostname || t('doctor.localMac') }}</span>
               </span>
-              <span v-if="reportVersion" class="ver-pill">v{{ reportVersion }}</span>
-              <span v-if="formattedTime" class="time-pill">{{ t('doctor.checkedAt', { time: formattedTime }) }}</span>
+              <span v-if="mode !== 'usage' && reportVersion" class="ver-pill">v{{ reportVersion }}</span>
+              <span v-if="mode !== 'usage' && formattedTime" class="time-pill">{{ t('doctor.checkedAt', { time: formattedTime }) }}</span>
             </div>
           </div>
         </div>
@@ -35,12 +35,12 @@
             <span class="refresh-icon">🔄</span>
             <span class="btn-text">{{ t('common.refresh') }}</span>
           </button>
-          <button type="button" class="btn-doctor-close" :title="t('common.close')" @click="close">✕</button>
+          <button v-if="!embedded" type="button" class="btn-doctor-close" :title="t('common.close')" @click="close">✕</button>
         </div>
       </div>
 
-      <!-- 模式切换 Tabs (体检卡片 / Worktrees / 用量周报 / 终端原始输出) -->
-      <div v-if="props.device" class="doctor-view-tabs">
+      <!-- 模式切换 Tabs (体检卡片 / Worktrees / 用量周报) -->
+      <div v-if="props.device && mode !== 'usage'" class="doctor-view-tabs">
         <button
           type="button"
           class="doctor-view-tab"
@@ -62,21 +62,13 @@
           </span>
         </button>
         <button
+          v-if="mode === 'all'"
           type="button"
           class="doctor-view-tab"
           :class="{ 'is-active': activeView === 'stats' }"
           @click="switchToStats"
         >
           <span>{{ t('doctor.tabStats') }}</span>
-        </button>
-        <button
-          v-if="isOnline && report"
-          type="button"
-          class="doctor-view-tab"
-          :class="{ 'is-active': activeView === 'terminal' }"
-          @click="activeView = 'terminal'"
-        >
-          <span>{{ t('doctor.tabTerminal') }}</span>
         </button>
       </div>
 
@@ -404,25 +396,6 @@
             </div>
           </div>
 
-          <!-- 视图 B: 终端控制台原始输出 (Raw Output) -->
-          <div v-else class="doctor-terminal-wrap">
-            <div class="terminal-toolbar">
-              <span class="terminal-dots">
-                <span class="t-dot t-red"></span>
-                <span class="t-dot t-yellow"></span>
-                <span class="t-dot t-green"></span>
-              </span>
-              <span class="terminal-title">{{ t('doctor.rawLogsTitle') }}</span>
-              <button
-                type="button"
-                class="btn-copy-raw"
-                @click="copyText(report.rawOutput || '', 'raw-output')"
-              >
-                {{ copiedKey === 'raw-output' ? t('common.copiedCheck') : t('doctor.copyAllLogs') }}
-              </button>
-            </div>
-            <pre class="doctor-terminal-box"><code>{{ report.rawOutput }}</code></pre>
-          </div>
         </div>
         <div v-else class="doctor-loading-state">
           <div>{{ t('doctor.emptyState') }}</div>
@@ -431,12 +404,12 @@
       </div>
 
       <!-- 底部控制栏 -->
-      <div class="doctor-footer">
+      <div v-if="mode !== 'usage'" class="doctor-footer">
         <div class="footer-left-tip">
           <span>{{ t('doctor.footerTip') }}</span>
         </div>
         <div class="footer-actions">
-          <button type="button" class="btn-footer-close" @click="close">{{ t('common.close') }}</button>
+          <button v-if="!embedded" type="button" class="btn-footer-close" @click="close">{{ t('common.close') }}</button>
           <button
             type="button"
             class="btn-footer-refresh"
@@ -473,10 +446,18 @@ import { deviceDisplayName, useAgentAuthStore } from '@agent/stores/agentAuth'
 import { buildInstallCommand } from '@agent/utils/installCommand'
 import { t } from '@agent/i18n'
 
-const props = defineProps<{
-  visible: boolean
+const props = withDefaults(defineProps<{
+  visible?: boolean
   device: PairedDeviceInfo | null
-}>()
+  embedded?: boolean
+  mode?: 'all' | 'diagnostics' | 'usage'
+}>(), {
+  visible: false,
+  embedded: false,
+  mode: 'all',
+})
+
+const isVisible = computed(() => props.embedded || props.visible)
 
 const emit = defineEmits<{
   (e: 'update:visible', val: boolean): void
@@ -486,7 +467,7 @@ const emit = defineEmits<{
 const agentAuth = useAgentAuthStore()
 const loading = ref(false)
 const refreshing = ref(false)
-const activeView = ref<'cards' | 'worktrees' | 'stats' | 'terminal'>('cards')
+const activeView = ref<'cards' | 'worktrees' | 'stats'>(props.mode === 'usage' ? 'stats' : 'cards')
 const doctorData = ref<AgentDoctorResponse | null>(null)
 const copiedKey = ref<string | null>(null)
 let doctorRequestId = 0
@@ -760,7 +741,7 @@ const fetchDoctorReport = async (deviceId: string, requestId: number, retryMissi
         return
       }
       await new Promise(resolve => setTimeout(resolve, 600))
-      if (requestId !== doctorRequestId || !props.visible) return
+      if (requestId !== doctorRequestId || !isVisible.value) return
     }
   } catch (err) {
     console.error('Failed to fetch doctor report', err)
@@ -817,19 +798,27 @@ const handleRefreshActive = () => {
 }
 
 watch(
-  [() => props.visible, () => props.device?.deviceId, isOnline, () => agentAuth.sessionId],
-  ([visible, deviceId, online, sessionId], prev) => {
-    const [prevVisible, prevDeviceId, prevOnline, prevSessionId] = prev || []
-    const sameTarget = visible && prevVisible && deviceId === prevDeviceId && online === prevOnline && sessionId === prevSessionId
+  [isVisible, () => props.device?.deviceId, isOnline, () => agentAuth.sessionId, () => props.mode],
+  ([visible, deviceId, online, sessionId, mode], prev) => {
+    const [prevVisible, prevDeviceId, prevOnline, prevSessionId, prevMode] = prev || []
+    const sameTarget = visible && prevVisible && deviceId === prevDeviceId && online === prevOnline && sessionId === prevSessionId && mode === prevMode
     if (sameTarget) return
 
-    if (deviceId !== prevDeviceId || sessionId !== prevSessionId) {
+    if (deviceId !== prevDeviceId || sessionId !== prevSessionId || mode !== prevMode) {
       worktreesData.value = null
       worktreesError.value = ''
       worktreesNotice.value = ''
       statsData.value = null
       statsError.value = ''
-      activeView.value = 'cards'
+      activeView.value = mode === 'usage' ? 'stats' : 'cards'
+    }
+
+    if (mode === 'usage') {
+      loading.value = false
+      if (visible && deviceId && sessionId) {
+        void fetchWeeklyStats()
+      }
+      return
     }
 
     const requestId = ++doctorRequestId
@@ -869,6 +858,10 @@ watch(
   align-items: flex-end;
 }
 
+.doctor-embedded-wrap {
+  width: 100%;
+}
+
 .doctor-drawer-card {
   width: 100%;
   max-width: 760px;
@@ -884,6 +877,24 @@ watch(
   box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.18);
   will-change: transform;
   animation: slideUp 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.doctor-drawer-card.is-embedded {
+  max-width: none;
+  max-height: none;
+  border: 1px solid var(--agent-border, #e2e8f0);
+  border-radius: 14px;
+  box-shadow: none;
+  animation: none;
+}
+
+.doctor-drawer-card.is-embedded .doctor-body {
+  overflow: visible;
+  padding-bottom: 18px;
+}
+
+.doctor-drawer-card.is-embedded .doctor-footer {
+  padding-bottom: 10px;
 }
 
 .drawer-drag-pill {

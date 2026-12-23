@@ -105,9 +105,12 @@ func getStableDeviceID() string {
 
 // tokenExpiryStatus reports local expiry only. The server validates signatures and revocation.
 func tokenExpiryStatus(value any, now time.Time) (CheckStatus, string) {
+	lang := ResolveDoctorLang("")
+	L := func(zh, en string) string { return docL(lang, zh, en) }
+
 	token, _ := value.(string)
 	if token == "" {
-		return StatusWarn, "缺少凭据"
+		return StatusWarn, L("缺少凭据", "Missing credential")
 	}
 	parts := strings.Split(token, ".")
 	var payload string
@@ -117,24 +120,32 @@ func tokenExpiryStatus(value any, now time.Time) (CheckStatus, string) {
 	case 3: // JWT.
 		payload = parts[1]
 	default:
-		return StatusWarn, "凭据格式无效"
+		return StatusWarn, L("凭据格式无效", "Invalid credential format")
 	}
 	data, err := base64.RawURLEncoding.DecodeString(payload)
 	var claims struct {
 		Exp *int64 `json:"exp"`
 	}
 	if err != nil || json.Unmarshal(data, &claims) != nil || claims.Exp == nil {
-		return StatusWarn, "无法读取到期时间"
+		return StatusWarn, L("无法读取到期时间", "Unable to read expiration")
 	}
 	expires := time.Unix(*claims.Exp, 0).Format("2006-01-02 15:04:05 MST")
 	if *claims.Exp <= now.Unix() {
-		return StatusWarn, "已过期 (" + expires + ")"
+		return StatusWarn, L("已过期 ("+expires+")", "Expired ("+expires+")")
 	}
-	return StatusOk, "有效至 " + expires
+	return StatusOk, L("有效至 "+expires, "Valid until "+expires)
 }
 
 // RunDoctor 执行环境自适应体检 (装了什么查什么，杜绝无关干扰)
 func RunDoctor(appVersion string) *DoctorReport {
+	return RunDoctorWithLang(appVersion, "")
+}
+
+// RunDoctorWithLang executes the adaptive environment check in the specified language ("zh" or "en").
+func RunDoctorWithLang(appVersion, lang string) *DoctorReport {
+	lang = ResolveDoctorLang(lang)
+	L := func(zh, en string) string { return docL(lang, zh, en) }
+
 	home, _ := os.UserHomeDir()
 	cfg := loadDoctorConfigSummary(home)
 	hostname, _ := os.Hostname()
@@ -271,12 +282,12 @@ func RunDoctor(appVersion string) *DoctorReport {
 	// ==========================================
 	cat1 := CheckCategory{
 		Key:    "core_connectivity",
-		Title:  "核心基础与中继连通性",
+		Title:  L("核心基础与中继连通性", "Core & Relay Connectivity"),
 		Icon:   "🌐",
 		Status: StatusOk,
 		Items:  make([]CheckItem, 0),
 	}
-	fmt.Fprintf(&rawBuf, "🌐 [1/5] 核心基础与中继连通性:\n")
+	fmt.Fprintf(&rawBuf, "🌐 [1/4] %s:\n", cat1.Title)
 
 	// 1.1 Airhelm CLI
 	cliBinPath := "airhelm (not in PATH)"
@@ -300,44 +311,44 @@ func RunDoctor(appVersion string) *DoctorReport {
 	if relayURL == "" {
 		cat1.Items = append(cat1.Items, CheckItem{
 			Key:     "relay_server",
-			Title:   "中继服务端",
+			Title:   L("中继服务端", "Relay Server"),
 			Status:  StatusWarn,
-			Message: "未配置中继地址，可执行 `airhelm pair --server <url>` 绑定",
+			Message: L("未配置中继地址，可执行 `airhelm pair --server <url>` 绑定", "No relay server configured; run `airhelm pair --server <url>` to bind"),
 			Action:  "airhelm pair --server <url>",
 		})
 		cat1.Status = StatusWarn
 		hasWarn = true
-		fmt.Fprintf(&rawBuf, "  - 中继服务端:   ⚠️ 未配置中继地址，可执行 `airhelm pair --server <url>`\n")
+		fmt.Fprintf(&rawBuf, "  - %s: ⚠️ %s\n", L("中继服务端", "Relay Server"), L("未配置中继地址，可执行 `airhelm pair --server <url>`", "Not configured; run `airhelm pair --server <url>`"))
 	} else if relayErr == nil {
 		if relayStatus == http.StatusOK {
 			cat1.Items = append(cat1.Items, CheckItem{
 				Key:     "relay_server",
-				Title:   "中继服务端",
+				Title:   L("中继服务端", "Relay Server"),
 				Status:  StatusOk,
 				Message: fmt.Sprintf("%s (HTTP 200 · %dms)", relayURL, relayLatencyMs),
 			})
-			fmt.Fprintf(&rawBuf, "  - 中继服务端:   ✓ %s (HTTP 200 · %dms)\n", relayURL, relayLatencyMs)
+			fmt.Fprintf(&rawBuf, "  - %s: ✓ %s (HTTP 200 · %dms)\n", L("中继服务端", "Relay Server"), relayURL, relayLatencyMs)
 		} else {
 			cat1.Items = append(cat1.Items, CheckItem{
 				Key:     "relay_server",
-				Title:   "中继服务端",
+				Title:   L("中继服务端", "Relay Server"),
 				Status:  StatusWarn,
-				Message: fmt.Sprintf("%s (状态码: %d · %dms)", relayURL, relayStatus, relayLatencyMs),
+				Message: fmt.Sprintf(L("%s (状态码: %d · %dms)", "%s (HTTP %d · %dms)"), relayURL, relayStatus, relayLatencyMs),
 			})
 			cat1.Status = StatusWarn
 			hasWarn = true
-			fmt.Fprintf(&rawBuf, "  - 中继服务端:   ⚠️ %s (状态码: %d · %dms)\n", relayURL, relayStatus, relayLatencyMs)
+			fmt.Fprintf(&rawBuf, "  - %s: ⚠️ %s (HTTP %d · %dms)\n", L("中继服务端", "Relay Server"), relayURL, relayStatus, relayLatencyMs)
 		}
 	} else {
 		cat1.Items = append(cat1.Items, CheckItem{
 			Key:     "relay_server",
-			Title:   "中继服务端",
+			Title:   L("中继服务端", "Relay Server"),
 			Status:  StatusError,
-			Message: fmt.Sprintf("%s 连通失败 (%v)", relayURL, relayErr),
+			Message: fmt.Sprintf(L("%s 连通失败 (%v)", "%s unreachable (%v)"), relayURL, relayErr),
 		})
 		cat1.Status = StatusError
 		hasError = true
-		fmt.Fprintf(&rawBuf, "  - 中继服务端:   ❌ %s 连通失败 (%v)\n", relayURL, relayErr)
+		fmt.Fprintf(&rawBuf, "  - %s: ❌ %s (%v)\n", L("中继服务端", "Relay Server"), relayURL, relayErr)
 	}
 
 	// 1.3 设备凭据目录 (<AIRHELM_DIR>/creds/)
@@ -345,46 +356,46 @@ func RunDoctor(appVersion string) *DoctorReport {
 	if dc, dcErr := creds.LoadDeviceCreds(); dcErr == nil && dc != nil && dc.DeviceID != "" {
 		cat1.Items = append(cat1.Items, CheckItem{
 			Key:     "device_creds",
-			Title:   "设备配对凭据",
+			Title:   L("设备配对凭据", "Device Pairing Credentials"),
 			Status:  StatusOk,
 			Message: fmt.Sprintf("DeviceID=%s (%s)", dc.DeviceID, credsDir),
 		})
-		fmt.Fprintf(&rawBuf, "  - 设备配对凭据: ✓ DeviceID=%s (%s)\n", dc.DeviceID, credsDir)
+		fmt.Fprintf(&rawBuf, "  - %s: ✓ DeviceID=%s (%s)\n", L("设备配对凭据", "Device Credentials"), dc.DeviceID, credsDir)
 	} else {
 		cat1.Items = append(cat1.Items, CheckItem{
 			Key:     "device_creds",
-			Title:   "设备配对凭据",
+			Title:   L("设备配对凭据", "Device Pairing Credentials"),
 			Status:  StatusWarn,
-			Message: "尚未绑定中继设备，请执行 `airhelm pair --server <url>`",
+			Message: L("尚未绑定中继设备，请执行 `airhelm pair --server <url>`", "Device not paired yet; run `airhelm pair --server <url>`"),
 			Action:  "airhelm pair --server <url>",
 		})
 		if cat1.Status == StatusOk {
 			cat1.Status = StatusWarn
 		}
 		hasWarn = true
-		fmt.Fprintf(&rawBuf, "  - 设备配对凭据: ⚠️ 尚未绑定中继设备，请执行 `airhelm pair --server <url>`\n")
+		fmt.Fprintf(&rawBuf, "  - %s: ⚠️ %s\n", L("设备配对凭据", "Device Credentials"), L("尚未绑定中继设备，请执行 `airhelm pair --server <url>`", "Not paired; run `airhelm pair --server <url>`"))
 	}
 
 	// 可选插件凭据 (~/.airhelm/creds/<provider>.json)
 	for name := range auth.Providers {
 		cat1.Items = append(cat1.Items, CheckItem{
 			Key:     "auth_" + name,
-			Title:   fmt.Sprintf("插件凭据 (%s)", name),
+			Title:   fmt.Sprintf(L("插件凭据 (%s)", "Plugin Credential (%s)"), name),
 			Status:  StatusOk,
-			Message: "凭据就绪",
+			Message: L("凭据就绪", "Credential ready"),
 		})
-		fmt.Fprintf(&rawBuf, "  - 插件凭据 (%s): ✓ 就绪\n", name)
+		fmt.Fprintf(&rawBuf, "  - %s (%s): ✓ %s\n", L("插件凭据", "Plugin Credential"), name, L("就绪", "Ready"))
 	}
 
 	// Git 身份检测
 	if gitUser != "" {
 		cat1.Items = append(cat1.Items, CheckItem{
 			Key:     "auth_git",
-			Title:   "Git 身份配置",
+			Title:   L("Git 身份配置", "Git Identity"),
 			Status:  StatusOk,
-			Message: fmt.Sprintf("本地 Git 用户已就绪 (user.name: %s)", gitUser),
+			Message: fmt.Sprintf(L("本地 Git 用户已就绪 (user.name: %s)", "Local Git user configured (user.name: %s)"), gitUser),
 		})
-		fmt.Fprintf(&rawBuf, "  - Git 身份配置: ✓ 已就绪 (%s)\n", gitUser)
+		fmt.Fprintf(&rawBuf, "  - %s: ✓ %s (%s)\n", L("Git 身份配置", "Git Identity"), L("已就绪", "Ready"), gitUser)
 	}
 	categories = append(categories, cat1)
 
@@ -393,12 +404,12 @@ func RunDoctor(appVersion string) *DoctorReport {
 	// ==========================================
 	cat2 := CheckCategory{
 		Key:    "mcp_protocols",
-		Title:  "受控 MCP 协议与 IDE 配置",
+		Title:  L("受控 MCP 协议与 IDE 配置", "Managed MCP & IDE Config"),
 		Icon:   "🔌",
 		Status: StatusOk,
 		Items:  make([]CheckItem, 0),
 	}
-	fmt.Fprintf(&rawBuf, "\n🔌 [2/5] 受控 MCP 协议与 IDE 配置 (自适应):\n")
+	fmt.Fprintf(&rawBuf, "\n🔌 [2/4] %s:\n", cat2.Title)
 
 	// 检查本地数据源插件 (~/.airhelm/plugins/*/plugin.yaml)
 	if len(installedPlugins) > 0 {
@@ -408,24 +419,24 @@ func RunDoctor(appVersion string) *DoctorReport {
 		}
 		cat2.Items = append(cat2.Items, CheckItem{
 			Key:     "source_plugins",
-			Title:   "本地数据源插件",
+			Title:   L("本地数据源插件", "Local Source Plugins"),
 			Status:  StatusOk,
-			Message: fmt.Sprintf("已加载 %d 个插件: %s", len(installedPlugins), strings.Join(names, ", ")),
+			Message: fmt.Sprintf(L("已加载 %d 个插件: %s", "%d loaded: %s"), len(installedPlugins), strings.Join(names, ", ")),
 		})
-		fmt.Fprintf(&rawBuf, "  - 本地数据源插件: ✓ 已加载 %d 个 (%s)\n", len(installedPlugins), strings.Join(names, ", "))
+		fmt.Fprintf(&rawBuf, "  - %s: ✓ %s (%s)\n", L("本地数据源插件", "Source Plugins"), fmt.Sprintf(L("已加载 %d 个", "%d loaded"), len(installedPlugins)), strings.Join(names, ", "))
 	} else if len(pluginIssues) == 0 {
 		cat2.Items = append(cat2.Items, CheckItem{
 			Key:     "source_plugins",
-			Title:   "本地数据源插件",
+			Title:   L("本地数据源插件", "Local Source Plugins"),
 			Status:  StatusInfo,
-			Message: "未安装可选插件 (可在 ~/.airhelm/plugins/ 添加)",
+			Message: L("未安装可选插件 (可在 ~/.airhelm/plugins/ 添加)", "No optional plugins installed (add under ~/.airhelm/plugins/)"),
 		})
-		fmt.Fprintf(&rawBuf, "  - 本地数据源插件: ℹ️ 未安装可选插件 (~/.airhelm/plugins/)\n")
+		fmt.Fprintf(&rawBuf, "  - %s: ℹ️ %s\n", L("本地数据源插件", "Source Plugins"), L("未安装可选插件 (~/.airhelm/plugins/)", "None installed (~/.airhelm/plugins/)"))
 	}
 	for _, iss := range pluginIssues {
 		cat2.Items = append(cat2.Items, CheckItem{
 			Key:     "source_plugin_issue_" + iss.DirName + "_" + iss.Code,
-			Title:   fmt.Sprintf("数据源插件异常 (%s)", iss.DirName),
+			Title:   fmt.Sprintf(L("数据源插件异常 (%s)", "Source Plugin Issue (%s)"), iss.DirName),
 			Status:  StatusWarn,
 			Message: iss.Message,
 			Action:  "airhelm plugin check",
@@ -434,12 +445,12 @@ func RunDoctor(appVersion string) *DoctorReport {
 			cat2.Status = StatusWarn
 		}
 		hasWarn = true
-		fmt.Fprintf(&rawBuf, "  - 数据源插件异常 (%s): ⚠️ %s (运行 `airhelm plugin check` 查看详情)\n", iss.DirName, iss.Message)
+		fmt.Fprintf(&rawBuf, "  - %s (%s): ⚠️ %s (%s)\n", L("数据源插件异常", "Source Plugin Issue"), iss.DirName, iss.Message, L("运行 `airhelm plugin check` 查看详情", "run `airhelm plugin check` for details"))
 	}
 	for _, iss := range engineIssues {
 		cat2.Items = append(cat2.Items, CheckItem{
 			Key:     "engine_plugin_issue_" + iss.DirName + "_" + iss.Code,
-			Title:   fmt.Sprintf("外部引擎插件异常 (%s)", iss.DirName),
+			Title:   fmt.Sprintf(L("外部引擎插件异常 (%s)", "External Engine Issue (%s)"), iss.DirName),
 			Status:  StatusWarn,
 			Message: iss.Message,
 			Action:  "airhelm engine check",
@@ -448,7 +459,7 @@ func RunDoctor(appVersion string) *DoctorReport {
 			cat2.Status = StatusWarn
 		}
 		hasWarn = true
-		fmt.Fprintf(&rawBuf, "  - 外部引擎插件异常 (%s): ⚠️ %s (运行 `airhelm engine check` 查看详情)\n", iss.DirName, iss.Message)
+		fmt.Fprintf(&rawBuf, "  - %s (%s): ⚠️ %s (%s)\n", L("外部引擎插件异常", "External Engine Issue"), iss.DirName, iss.Message, L("运行 `airhelm engine check` 查看详情", "run `airhelm engine check` for details"))
 	}
 
 	// 动态检测本机已安装的 IDE 并检查其 MCP 注入状态
@@ -470,25 +481,25 @@ func RunDoctor(appVersion string) *DoctorReport {
 				Key:     "ide_antigravity",
 				Title:   "Antigravity",
 				Status:  StatusOk,
-				Message: "已注入受控 MCP 配置",
+				Message: L("已注入受控 MCP 配置", "Managed MCP configured"),
 			})
-			fmt.Fprintf(&rawBuf, "  - Antigravity:  ✓ 已检测并注入受控 MCP 配置\n")
+			fmt.Fprintf(&rawBuf, "  - Antigravity:  ✓ %s\n", L("已检测并注入受控 MCP 配置", "Detected with managed MCP config"))
 		} else if _, err := os.Stat(agyLegacyCfg); err == nil {
 			cat2.Items = append(cat2.Items, CheckItem{
 				Key:     "ide_antigravity",
 				Title:   "Antigravity",
 				Status:  StatusOk,
-				Message: "已注入通用 MCP 配置",
+				Message: L("已注入通用 MCP 配置", "General MCP configured"),
 			})
-			fmt.Fprintf(&rawBuf, "  - Antigravity:  ✓ 已检测并注入受控 MCP 配置\n")
+			fmt.Fprintf(&rawBuf, "  - Antigravity:  ✓ %s\n", L("已检测并注入受控 MCP 配置", "Detected with MCP config"))
 		} else {
 			cat2.Items = append(cat2.Items, CheckItem{
 				Key:     "ide_antigravity",
 				Title:   "Antigravity",
 				Status:  StatusInfo,
-				Message: "已安装（未检测到自定义 MCP 配置）",
+				Message: L("已安装（未检测到自定义 MCP 配置）", "Installed (no custom MCP config detected)"),
 			})
-			fmt.Fprintf(&rawBuf, "  - Antigravity:  ℹ️ 已安装（未检测到自定义 MCP 配置）\n")
+			fmt.Fprintf(&rawBuf, "  - Antigravity:  ℹ️ %s\n", L("已安装（未检测到自定义 MCP 配置）", "Installed (no custom MCP config detected)"))
 		}
 	}
 
@@ -507,17 +518,17 @@ func RunDoctor(appVersion string) *DoctorReport {
 				Key:     "ide_cursor",
 				Title:   "Cursor",
 				Status:  StatusOk,
-				Message: "已注入受控 MCP 配置",
+				Message: L("已注入受控 MCP 配置", "Managed MCP configured"),
 			})
-			fmt.Fprintf(&rawBuf, "  - Cursor:       ✓ 已检测并注入受控 MCP 配置\n")
+			fmt.Fprintf(&rawBuf, "  - Cursor:       ✓ %s\n", L("已检测并注入受控 MCP 配置", "Detected with managed MCP config"))
 		} else {
 			cat2.Items = append(cat2.Items, CheckItem{
 				Key:     "ide_cursor",
 				Title:   "Cursor",
 				Status:  StatusInfo,
-				Message: "已安装（未检测到自定义 MCP 配置）",
+				Message: L("已安装（未检测到自定义 MCP 配置）", "Installed (no custom MCP config detected)"),
 			})
-			fmt.Fprintf(&rawBuf, "  - Cursor:       ℹ️ 已安装（未检测到自定义 MCP 配置）\n")
+			fmt.Fprintf(&rawBuf, "  - Cursor:       ℹ️ %s\n", L("已安装（未检测到自定义 MCP 配置）", "Installed (no custom MCP config detected)"))
 		}
 	}
 
@@ -530,9 +541,9 @@ func RunDoctor(appVersion string) *DoctorReport {
 	}
 	if hasCodex {
 		detectedIDECount++
-		codexMsg := "就绪"
+		codexMsg := L("就绪", "Ready")
 		if codexclient.HasAliveClient() {
-			codexMsg = "已连接原生 AppServer"
+			codexMsg = L("已连接原生 AppServer", "Connected to native AppServer")
 		}
 		cat2.Items = append(cat2.Items, CheckItem{
 			Key:     "ide_codex",
@@ -546,7 +557,10 @@ func RunDoctor(appVersion string) *DoctorReport {
 	// 4. DeepSeek Harness
 	if hasDsh {
 		detectedIDECount++
-		dshMsg := "已就绪 (" + dshAccount + ")"
+		dshMsg := L("已就绪", "Ready")
+		if dshAccount != "" {
+			dshMsg = fmt.Sprintf("%s (%s)", dshMsg, dshAccount)
+		}
 		cat2.Items = append(cat2.Items, CheckItem{
 			Key:     "ide_deepseek",
 			Title:   "DeepSeek Harness",
@@ -559,9 +573,9 @@ func RunDoctor(appVersion string) *DoctorReport {
 	// 5. CodeBuddy
 	if cbPath != "" {
 		detectedIDECount++
-		cbMsg := "已就绪"
+		cbMsg := L("已就绪", "Ready")
 		if cbVer != "" {
-			cbMsg = "已就绪 (v" + cbVer + ")"
+			cbMsg = fmt.Sprintf("%s (v%s)", cbMsg, cbVer)
 		}
 		cat2.Items = append(cat2.Items, CheckItem{
 			Key:     "ide_codebuddy",
@@ -575,9 +589,9 @@ func RunDoctor(appVersion string) *DoctorReport {
 	// 6. Claude Code
 	if ccPath != "" {
 		detectedIDECount++
-		ccMsg := "已就绪"
+		ccMsg := L("已就绪", "Ready")
 		if ccVer != "" {
-			ccMsg = "已就绪 (" + ccVer + ")"
+			ccMsg = fmt.Sprintf("%s (%s)", ccMsg, ccVer)
 		}
 		cat2.Items = append(cat2.Items, CheckItem{
 			Key:     "ide_claude",
@@ -595,19 +609,19 @@ func RunDoctor(appVersion string) *DoctorReport {
 				detectedIDECount++
 				msg := eng.Balance
 				if eng.Account != "" {
-					msg = fmt.Sprintf("%s (账号: %s)", msg, eng.Account)
+					msg = fmt.Sprintf(L("%s (账号: %s)", "%s (Account: %s)"), msg, eng.Account)
 				}
 				cat2.Items = append(cat2.Items, CheckItem{
 					Key:     "engine_plugin_" + eng.Value,
-					Title:   "外部引擎: " + eng.Label,
+					Title:   L("外部引擎: ", "External Engine: ") + eng.Label,
 					Status:  StatusOk,
 					Message: msg,
 				})
-				fmt.Fprintf(&rawBuf, "  - 外部引擎 (%s): ✓ %s\n", eng.Value, msg)
+				fmt.Fprintf(&rawBuf, "  - %s (%s): ✓ %s\n", L("外部引擎", "External Engine"), eng.Value, msg)
 			} else {
 				cat2.Items = append(cat2.Items, CheckItem{
 					Key:     "engine_plugin_" + eng.Value,
-					Title:   "外部引擎: " + eng.Label,
+					Title:   L("外部引擎: ", "External Engine: ") + eng.Label,
 					Status:  StatusWarn,
 					Message: eng.Balance,
 				})
@@ -615,7 +629,7 @@ func RunDoctor(appVersion string) *DoctorReport {
 					cat2.Status = StatusWarn
 				}
 				hasWarn = true
-				fmt.Fprintf(&rawBuf, "  - 外部引擎 (%s): ⚠️ %s\n", eng.Value, eng.Balance)
+				fmt.Fprintf(&rawBuf, "  - %s (%s): ⚠️ %s\n", L("外部引擎", "External Engine"), eng.Value, eng.Balance)
 			}
 		}
 	}
@@ -625,72 +639,25 @@ func RunDoctor(appVersion string) *DoctorReport {
 			Key:     "ide_none",
 			Title:   "Coding CLI / IDE",
 			Status:  StatusWarn,
-			Message: "未检测到支持的引擎 CLI（Codex / Antigravity / DeepSeek / CodeBuddy）",
+			Message: L("未检测到支持的引擎 CLI（Codex / Antigravity / DeepSeek / CodeBuddy）", "No supported engine CLI detected (Claude Code / Codex / Antigravity / DeepSeek / CodeBuddy)"),
 		})
 		cat2.Status = StatusWarn
 		hasWarn = true
-		fmt.Fprintf(&rawBuf, "  - 提示: 暂未检测到支持的编码引擎 CLI\n")
+		fmt.Fprintf(&rawBuf, "  - %s: %s\n", L("提示", "Hint"), L("暂未检测到支持的编码引擎 CLI", "No supported coding engine CLI detected"))
 	}
 	categories = append(categories, cat2)
 
 	// ==========================================
-	// 3. 本地 Agent Skills (可选)
-	// ==========================================
-	cat3 := CheckCategory{
-		Key:    "local_skills",
-		Title:  "本地 Agent Skills",
-		Icon:   "🎯",
-		Status: StatusOk,
-		Items:  make([]CheckItem, 0),
-	}
-	fmt.Fprintf(&rawBuf, "\n🎯 [3/5] 本地 Agent Skills:\n")
-
-	skillsRoot := filepath.Join(home, ".agents", "skills")
-	installedSkills := make([]string, 0)
-	if entries, err := os.ReadDir(skillsRoot); err == nil {
-		for _, e := range entries {
-			if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
-				skillPath := filepath.Join(skillsRoot, e.Name())
-				// 检查 SKILL.md
-				if _, err := os.Stat(filepath.Join(skillPath, "SKILL.md")); err == nil {
-					installedSkills = append(installedSkills, e.Name())
-				}
-			}
-		}
-	}
-
-	if len(installedSkills) > 0 {
-		for _, sk := range installedSkills {
-			cat3.Items = append(cat3.Items, CheckItem{
-				Key:     "skill_" + sk,
-				Title:   sk,
-				Status:  StatusOk,
-				Message: "就绪",
-			})
-			fmt.Fprintf(&rawBuf, "  - %s: ✓ 就绪\n", sk)
-		}
-	} else {
-		cat3.Items = append(cat3.Items, CheckItem{
-			Key:     "skills_none",
-			Title:   "Agent Skills",
-			Status:  StatusInfo,
-			Message: "未发现 ~/.agents/skills 下的自定义 Skill（可选）",
-		})
-		fmt.Fprintf(&rawBuf, "  - Skills 状态: ℹ️ 暂未配置 ~/.agents/skills（可选）\n")
-	}
-	categories = append(categories, cat3)
-
-	// ==========================================
-	// 4. 本地 Airhelm 守护节点
+	// 3. 本地 Airhelm 守护节点
 	// ==========================================
 	cat4 := CheckCategory{
 		Key:    "agent_node",
-		Title:  "Airhelm 本地守护节点",
+		Title:  L("Airhelm 本地守护节点", "Airhelm Local Daemon"),
 		Icon:   "🤖",
 		Status: StatusOk,
 		Items:  make([]CheckItem, 0),
 	}
-	fmt.Fprintf(&rawBuf, "\n🤖 [4/5] Airhelm 本地守护节点:\n")
+	fmt.Fprintf(&rawBuf, "\n🤖 [3/4] %s:\n", cat4.Title)
 
 	pid := daemonipc.GetDaemonPID()
 	isRunning := pid > 0 && daemonipc.IsDaemonRunning()
@@ -698,13 +665,13 @@ func RunDoctor(appVersion string) *DoctorReport {
 	if isRunning {
 		cat4.Items = append(cat4.Items, CheckItem{
 			Key:     "agent_status",
-			Title:   "运行状态",
+			Title:   L("运行状态", "Status"),
 			Status:  StatusOk,
-			Message: fmt.Sprintf("正在运行 (PID: %d, 通信中枢在线)", pid),
+			Message: fmt.Sprintf(L("正在运行 (PID: %d, 通信中枢在线)", "Running (PID: %d, IPC online)"), pid),
 		})
-		fmt.Fprintf(&rawBuf, "  - 运行状态:     ✓ 正在运行 (PID: %d, 已连接云端中继)\n", pid)
+		fmt.Fprintf(&rawBuf, "  - %s: ✓ %s (PID: %d)\n", L("运行状态", "Status"), L("正在运行", "Running"), pid)
 		fmt.Fprintf(&rawBuf, "  - IPC Socket:   ✓ unix://%s\n", daemonipc.GetSocketPath())
-		fmt.Fprintf(&rawBuf, "  - 运行日志:     ✓ %s\n", daemonipc.GetLogPath())
+		fmt.Fprintf(&rawBuf, "  - %s: ✓ %s\n", L("运行日志", "Log File"), daemonipc.GetLogPath())
 
 		// 代码工作区
 		wsRoot := cfg.WorkspaceRoot
@@ -712,45 +679,45 @@ func RunDoctor(appVersion string) *DoctorReport {
 			wsRoot = filepath.Join(home, "workspace")
 		}
 		if _, err := os.Stat(wsRoot); err == nil {
-			fmt.Fprintf(&rawBuf, "  - 代码工作区:   ✓ %s\n", wsRoot)
+			fmt.Fprintf(&rawBuf, "  - %s: ✓ %s\n", L("代码工作区", "Workspace"), wsRoot)
 		}
 	} else if agentBinPath != "" {
 		cat4.Items = append(cat4.Items, CheckItem{
 			Key:     "agent_status",
-			Title:   "运行状态",
+			Title:   L("运行状态", "Status"),
 			Status:  StatusInfo,
-			Message: fmt.Sprintf("已安装 %s，当前未启动 (执行 airhelm up -d 开启)", agentBinPath),
+			Message: fmt.Sprintf(L("已安装 %s，当前未启动 (执行 airhelm up -d 开启)", "Installed at %s, currently stopped (run `airhelm up -d` to start)"), agentBinPath),
 			Action:  "airhelm up -d",
 		})
-		fmt.Fprintf(&rawBuf, "  - 运行状态:     ℹ️ 已安装 (%s)，当前未启动 (执行 `airhelm up -d` 启动)\n", agentBinPath)
+		fmt.Fprintf(&rawBuf, "  - %s: ℹ️ %s (%s)\n", L("运行状态", "Status"), L("已安装但当前未启动 (执行 `airhelm up -d`)", "Installed but stopped (run `airhelm up -d`)"), agentBinPath)
 	} else {
 		cat4.Items = append(cat4.Items, CheckItem{
 			Key:     "agent_status",
-			Title:   "运行状态",
+			Title:   L("运行状态", "Status"),
 			Status:  StatusInfo,
-			Message: "未在 PATH 中检测到 airhelm 二进制",
+			Message: L("未在 PATH 中检测到 airhelm 二进制", "airhelm binary not found in PATH"),
 		})
-		fmt.Fprintf(&rawBuf, "  - 运行状态:     ℹ️ 未在 PATH 中检测到 airhelm 二进制\n")
+		fmt.Fprintf(&rawBuf, "  - %s: ℹ️ %s\n", L("运行状态", "Status"), L("未在 PATH 中检测到 airhelm 二进制", "airhelm binary not found in PATH"))
 	}
 
 	if runtime.GOOS == "darwin" && agentBinPath != "" {
 		if needsCodesign {
 			cat4.Items = append(cat4.Items, CheckItem{
 				Key:     "agent_codesign",
-				Title:   "代码签名",
+				Title:   L("代码签名", "Code Signing"),
 				Status:  StatusInfo,
-				Message: "临时 ad-hoc 签名（若使用 macOS 辅助功能建议签发固定证书）",
+				Message: L("临时 ad-hoc 签名（若使用 macOS 辅助功能建议签发固定证书）", "Ad-hoc signature (sign with a stable certificate if using macOS Accessibility)"),
 				Action:  "airhelm _codesign --target " + resolvedBin,
 			})
-			fmt.Fprintf(&rawBuf, "  - 代码签名:     ℹ️ 临时 ad-hoc 签名（使用 macOS 辅助功能建议执行 `airhelm _codesign --target %s`）\n", resolvedBin)
+			fmt.Fprintf(&rawBuf, "  - %s: ℹ️ %s\n", L("代码签名", "Code Signing"), L("临时 ad-hoc 签名", "Ad-hoc signature"))
 		} else {
 			cat4.Items = append(cat4.Items, CheckItem{
 				Key:     "agent_codesign",
-				Title:   "代码签名",
+				Title:   L("代码签名", "Code Signing"),
 				Status:  StatusOk,
-				Message: "固定本地证书签名（升级无需重授辅助功能）",
+				Message: L("固定本地证书签名（升级无需重授辅助功能）", "Stable local certificate (no Accessibility re-grant on upgrade)"),
 			})
-			fmt.Fprintf(&rawBuf, "  - 代码签名:     ✓ 固定本地证书签名（升级无需重授辅助功能）\n")
+			fmt.Fprintf(&rawBuf, "  - %s: ✓ %s\n", L("代码签名", "Code Signing"), L("固定本地证书签名", "Stable local certificate"))
 		}
 	}
 
@@ -761,27 +728,27 @@ func RunDoctor(appVersion string) *DoctorReport {
 		}
 		cat4.Items = append(cat4.Items, CheckItem{
 			Key:     "agent_device",
-			Title:   "设备配对凭据",
+			Title:   L("设备配对凭据", "Device Credentials"),
 			Status:  StatusOk,
-			Message: fmt.Sprintf("%s (中继: %s)", dc.DeviceID, nodeRelayURL),
+			Message: fmt.Sprintf(L("%s (中继: %s)", "%s (Relay: %s)"), dc.DeviceID, nodeRelayURL),
 		})
-		fmt.Fprintf(&rawBuf, "  - 设备配对凭据: ✓ %s (%s · 执行 `airhelm pair` 可扫码绑定或 `list/revoke` 管理)\n", dc.DeviceID, nodeRelayURL)
+		fmt.Fprintf(&rawBuf, "  - %s: ✓ %s (%s)\n", L("设备配对凭据", "Device Credentials"), dc.DeviceID, nodeRelayURL)
 	} else if agentBinPath != "" {
 		cat4.Items = append(cat4.Items, CheckItem{
 			Key:     "agent_device",
-			Title:   "设备配对凭据",
+			Title:   L("设备配对凭据", "Device Credentials"),
 			Status:  StatusInfo,
-			Message: "尚未配对手机控制台 (执行 airhelm pair 生成二维码并注册设备密钥)",
+			Message: L("尚未配对手机控制台 (执行 airhelm pair 生成二维码并注册设备密钥)", "Not paired with a mobile console yet (run `airhelm pair` to generate a QR code)"),
 			Action:  "airhelm pair",
 		})
-		fmt.Fprintf(&rawBuf, "  - 设备配对凭据: ℹ️ 尚未初始化，执行 `airhelm pair` 可生成二维码完成配对\n")
+		fmt.Fprintf(&rawBuf, "  - %s: ℹ️ %s\n", L("设备配对凭据", "Device Credentials"), L("尚未初始化，执行 `airhelm pair` 完成配对", "Not paired; run `airhelm pair`"))
 	}
 	categories = append(categories, cat4)
 
 	// ==========================================
 	// 5. 安全边界与暴露自检
 	// ==========================================
-	cat5, secLog, secWarn := buildSecurityCategoryWithPlugins(cfg, relayURL, installedPlugins)
+	cat5, secLog, secWarn := buildSecurityCategoryWithPlugins(cfg, relayURL, installedPlugins, lang)
 	categories = append(categories, cat5)
 	rawBuf.WriteString(secLog)
 	if secWarn {
@@ -792,13 +759,13 @@ func RunDoctor(appVersion string) *DoctorReport {
 	// 汇总判定
 	// ==========================================
 	overall := StatusOk
-	summary := "🎉 本地研发环境已处于最佳状态！"
+	summary := L("🎉 本地研发环境已处于最佳状态！", "Local environment is healthy and ready.")
 	if hasError {
 		overall = StatusError
-		summary = "❌ 存在关键依赖或网络异常，请参照上方未通过项修复。"
+		summary = L("❌ 存在关键依赖或网络异常，请参照上方未通过项修复。", "Critical issues found. Please resolve the errors below.")
 	} else if hasWarn {
 		overall = StatusWarn
-		summary = "⚠️ 存在部分待配置项目，可根据提示执行对应命令补齐。"
+		summary = L("⚠️ 存在部分待配置项目，可根据提示执行对应命令补齐。", "Some items need attention. Review the warnings below.")
 	}
 
 	fmt.Fprintf(&rawBuf, "==================================================================\n")

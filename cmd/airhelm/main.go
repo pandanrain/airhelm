@@ -89,7 +89,7 @@ func main() {
 			log.Fatal(err)
 		}
 	case "update", "upgrade":
-		handleAgentUpdate()
+		handleAgentUpdate(args[1:])
 	case daemonRestartWorker:
 		if err := restartAgent(); err != nil {
 			log.Fatal(err)
@@ -155,14 +155,16 @@ func main() {
 func handleDoctorCommand(args []string, out io.Writer) (bool, error) {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	var jsonOut bool
+	var lang string
 	fs.BoolVar(&jsonOut, "json", false, "output structured JSON report")
+	fs.StringVar(&lang, "lang", "", "output language (zh or en)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return false, nil
 		}
 		return false, err
 	}
-	rep := doctor.RunDoctor(AppVersion)
+	rep := doctor.RunDoctorWithLang(AppVersion, lang)
 	if jsonOut {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
@@ -222,7 +224,56 @@ func handleInternalCodesignCommand(args []string) error {
 	return nil
 }
 
-func handleAgentUpdate() {
+func handleAgentUpdate(args []string) {
+	fs := flag.NewFlagSet("update", flag.ContinueOnError)
+	var checkOnly bool
+	var jsonOut bool
+	fs.BoolVar(&checkOnly, "check", false, "only check whether a newer release is available")
+	fs.BoolVar(&jsonOut, "json", false, "output check result as JSON")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
+		fmt.Fprintf(os.Stderr, "❌ %v\n", err)
+		os.Exit(1)
+	}
+
+	if checkOnly {
+		cleanCur := strings.TrimSuffix(proto.NormalizeReleaseVersion(AppVersion), "-dirty")
+		curTag := "v" + cleanCur
+		latestTag, err := proto.FetchLatestGitHubReleaseTag(nil)
+		if err != nil {
+			if jsonOut {
+				_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+					"currentVersion": curTag,
+					"error":          err.Error(),
+				})
+			} else {
+				fmt.Fprintf(os.Stderr, "❌ 检查更新失败: %v\n", err)
+			}
+			os.Exit(1)
+		}
+		cleanLatest := proto.NormalizeReleaseVersion(latestTag)
+		if cleanLatest != "" && !strings.HasPrefix(latestTag, "v") && !strings.HasPrefix(latestTag, "V") {
+			latestTag = "v" + cleanLatest
+		}
+		hasUpdate := !proto.IsReleaseVersionAtLeast(cleanCur, latestTag)
+		if jsonOut {
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+				"currentVersion": curTag,
+				"latestVersion":  latestTag,
+				"hasUpdate":      hasUpdate,
+			})
+			return
+		}
+		if hasUpdate {
+			fmt.Printf("发现新版本 %s（当前 %s），可执行 `airhelm update` 更新。\n", latestTag, curTag)
+		} else {
+			fmt.Printf("当前已是最新版本 (%s)。\n", curTag)
+		}
+		return
+	}
+
 	fmt.Println("🤖 正在独立更新本地 airhelm 执行节点...")
 	cfg, _ := config.LoadConfig()
 	relayURL := ""

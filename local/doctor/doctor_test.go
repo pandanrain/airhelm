@@ -82,3 +82,26 @@ func TestTokenExpiryStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestRunDoctorWithLang(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AIRHELM_DIR", "")
+
+	enRep := RunDoctorWithLang("1.4.3", "en")
+	if len(enRep.Categories) != 4 {
+		t.Fatalf("expected 4 categories in en report, got %d", len(enRep.Categories))
+	}
+	if enRep.Categories[3].Title != "Security & Exposure Check" {
+		t.Fatalf("expected English security title, got %q", enRep.Categories[3].Title)
+	}
+	for _, r := range enRep.Summary {
+		if r >= 0x4e00 && r <= 0x9fff {
+			t.Fatalf("unexpected Chinese rune in en summary: %q", enRep.Summary)
+		}
+	}
+
+	zhRep := RunDoctorWithLang("1.4.3", "zh")
+	if zhRep.Categories[3].Title != "安全边界与暴露自检" {
+		t.Fatalf("expected Chinese security title, got %q", zhRep.Categories[3].Title)
+	}
+}

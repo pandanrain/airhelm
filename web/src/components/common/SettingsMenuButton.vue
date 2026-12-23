@@ -1,19 +1,11 @@
 <template>
-  <div
-    ref="menuRef"
-    class="settings-menu-wrap"
-    @mouseenter="handleMouseEnter"
-    @mouseleave="handleMouseLeave"
-  >
+  <div class="settings-menu-wrap">
     <button
       type="button"
       class="btn-settings-gear"
-      :class="{ 'is-open': isOpen }"
       :title="t('nav.settings')"
       :aria-label="t('nav.settings')"
-      aria-haspopup="menu"
-      :aria-expanded="isOpen"
-      @click.stop="toggleMenu"
+      @click="openSettings"
     >
       <svg class="settings-gear-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <circle cx="12" cy="12" r="3" />
@@ -21,136 +13,30 @@
       </svg>
       <span v-if="badgeClass" class="settings-gear-dot" :class="badgeClass" aria-hidden="true"></span>
     </button>
-
-    <transition name="settings-pop">
-      <div v-if="isOpen" class="settings-popover" role="menu" @click.stop>
-        <button
-          type="button"
-          class="settings-item"
-          role="menuitem"
-          @click="handleToggleTheme"
-        >
-          <span class="settings-item-left">
-            <svg v-if="agentTheme === 'dark'" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="4" />
-              <path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4" />
-            </svg>
-            <svg v-else viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M20.9 13.1A9 9 0 0 1 10.9 3a9 9 0 1 0 10 10.1Z" />
-            </svg>
-            <span>{{ t('settings.theme') }}</span>
-          </span>
-          <span class="settings-item-meta">{{ agentTheme === 'dark' ? t('settings.themeDark') : t('settings.themeLight') }}</span>
-        </button>
-
-        <button
-          type="button"
-          class="settings-item"
-          role="menuitem"
-          @click="handleToggleLocale"
-        >
-          <span class="settings-item-left">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="10" />
-              <line x1="2" y1="12" x2="22" y2="12" />
-              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
-            </svg>
-            <span>{{ t('settings.language') }}</span>
-          </span>
-          <span class="settings-item-meta">{{ t('settings.langValue') }}</span>
-        </button>
-
-        <slot :close="closeMenu" />
-      </div>
-    </transition>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
-import { agentTheme, toggleAgentTheme } from '@agent/theme'
-import { t, toggleLocale } from '@agent/i18n'
+import { useRouter } from 'vue-router'
+import { t } from '@agent/i18n'
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   badgeClass?: string
+  tab?: string
 }>(), {
   badgeClass: '',
+  tab: '',
 })
 
-const isOpen = ref(false)
-const menuRef = ref<HTMLElement | null>(null)
-let hoverCloseTimer: ReturnType<typeof setTimeout> | null = null
+const router = useRouter()
 
-function canHoverOpen(): boolean {
-  return typeof window !== 'undefined' && Boolean(window.matchMedia?.('(hover: hover) and (pointer: fine)')?.matches)
-}
-
-function clearHoverTimer() {
-  if (hoverCloseTimer) {
-    clearTimeout(hoverCloseTimer)
-    hoverCloseTimer = null
+function openSettings() {
+  if (props.tab) {
+    void router.push({ path: '/settings', query: { tab: props.tab } })
+  } else {
+    void router.push('/settings')
   }
 }
-
-function handleMouseEnter() {
-  if (!canHoverOpen()) return
-  clearHoverTimer()
-  isOpen.value = true
-}
-
-function handleMouseLeave() {
-  if (!canHoverOpen()) return
-  clearHoverTimer()
-  hoverCloseTimer = setTimeout(() => {
-    isOpen.value = false
-    hoverCloseTimer = null
-  }, 180)
-}
-
-function toggleMenu() {
-  clearHoverTimer()
-  isOpen.value = !isOpen.value
-}
-
-function closeMenu() {
-  clearHoverTimer()
-  isOpen.value = false
-}
-
-function handleToggleTheme() {
-  toggleAgentTheme()
-  closeMenu()
-}
-
-function handleToggleLocale() {
-  toggleLocale()
-  closeMenu()
-}
-
-function handleOutsideClick(e: MouseEvent) {
-  if (!isOpen.value) return
-  const el = menuRef.value
-  if (el && !el.contains(e.target as Node)) {
-    closeMenu()
-  }
-}
-
-function handleKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && isOpen.value) {
-    closeMenu()
-  }
-}
-
-onMounted(() => {
-  document.addEventListener('click', handleOutsideClick)
-  document.addEventListener('keydown', handleKeydown)
-})
-
-onUnmounted(() => {
-  clearHoverTimer()
-  document.removeEventListener('click', handleOutsideClick)
-  document.removeEventListener('keydown', handleKeydown)
-})
 </script>
 
 <style scoped>
@@ -176,8 +62,7 @@ onUnmounted(() => {
   transition: background-color 0.15s ease, color 0.15s ease;
 }
 
-.btn-settings-gear:hover,
-.btn-settings-gear.is-open {
+.btn-settings-gear:hover {
   background: var(--agent-soft, #f3f4f6);
   color: var(--agent-text, #111827);
 }
@@ -208,71 +93,5 @@ onUnmounted(() => {
 
 .settings-gear-dot.is-blocked {
   background: #ef4444;
-}
-
-.settings-popover {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  min-width: 196px;
-  padding: 5px;
-  border-radius: 12px;
-  border: 1px solid var(--agent-border, #e5e7eb);
-  background: var(--agent-surface, #ffffff);
-  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
-  z-index: 160;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.settings-popover :deep(.settings-item) {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  padding: 8px 10px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--agent-text, #111827);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  text-align: left;
-  white-space: nowrap;
-  transition: background-color 0.12s ease;
-}
-
-.settings-popover :deep(.settings-item:hover) {
-  background: var(--agent-soft, #f3f4f6);
-}
-
-.settings-popover :deep(.settings-item-left) {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--agent-text, #111827);
-}
-
-.settings-popover :deep(.settings-item-meta) {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  color: var(--agent-text-muted, #6b7280);
-  font-weight: 400;
-}
-
-.settings-pop-enter-active,
-.settings-pop-leave-active {
-  transition: opacity 0.14s ease, transform 0.14s ease;
-}
-
-.settings-pop-enter-from,
-.settings-pop-leave-to {
-  opacity: 0;
-  transform: translateY(-4px) scale(0.98);
 }
 </style>

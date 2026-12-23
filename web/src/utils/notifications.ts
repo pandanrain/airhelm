@@ -32,11 +32,27 @@ export function isIOSHomeScreenRequired(): boolean {
   return isIOS && !('Notification' in window)
 }
 
+function getDesktopNotifyBridge(): {
+  getNotificationPermission?: () => Promise<{ permission?: string }>
+  requestNotificationPermission?: () => Promise<{ permission?: string }>
+  showNotification?: (title: string, body: string, tag?: string) => Promise<{ ok?: boolean; error?: string }>
+  openNotificationSettings?: () => Promise<{ ok?: boolean }>
+} | null {
+  if (typeof window === 'undefined') return null
+  const bridge = (window as any).airhelmDesktop
+  if (bridge && typeof bridge.requestNotificationPermission === 'function') {
+    return bridge
+  }
+  return null
+}
+
 export function canUseBrowserNotifications(): boolean {
+  if (getDesktopNotifyBridge()) return true
   return typeof window !== 'undefined' && 'Notification' in window
 }
 
 export function canUseWebPush(): boolean {
+  if (getDesktopNotifyBridge()) return false
   return (
     typeof window !== 'undefined' &&
     'serviceWorker' in navigator &&
@@ -46,6 +62,7 @@ export function canUseWebPush(): boolean {
 }
 
 export function getNotificationPermission(): NotificationPermission | 'unsupported' {
+  if (getDesktopNotifyBridge()) return 'default'
   if (!canUseBrowserNotifications()) return 'unsupported'
   return Notification.permission
 }
@@ -192,12 +209,30 @@ export function applyTaskAlertsPref(enabled: boolean): void {
   }
 }
 
-export async function setTaskAlertsEnabled(enabled: boolean): Promise<{ ok: boolean; permission: NotificationPermission | 'unsupported'; webPush?: boolean }> {
+export async function setTaskAlertsEnabled(enabled: boolean): Promise<{ ok: boolean; permission: NotificationPermission | 'unsupported'; webPush?: boolean; desktop?: boolean }> {
+  const desktop = getDesktopNotifyBridge()
   if (!enabled) {
     applyTaskAlertsPref(false)
     syncSessionPrefsPatch({ notifyOnComplete: false })
+    if (desktop) {
+      const st = await desktop.getNotificationPermission?.().catch(() => null)
+      const perm = (st?.permission as NotificationPermission | 'unsupported') || 'default'
+      return { ok: true, permission: perm, webPush: false, desktop: true }
+    }
     await removeWebPushSubscription()
     return { ok: true, permission: getNotificationPermission(), webPush: false }
+  }
+  if (desktop) {
+    const res = await desktop.requestNotificationPermission?.().catch(() => null)
+    const perm = (res?.permission as NotificationPermission | 'unsupported') || 'denied'
+    if (perm !== 'granted') {
+      applyTaskAlertsPref(false)
+      syncSessionPrefsPatch({ notifyOnComplete: false })
+      return { ok: false, permission: perm, webPush: false, desktop: true }
+    }
+    applyTaskAlertsPref(true)
+    syncSessionPrefsPatch({ notifyOnComplete: true })
+    return { ok: true, permission: 'granted', webPush: false, desktop: true }
   }
   if (!canUseBrowserNotifications()) {
     applyTaskAlertsPref(false)
@@ -232,15 +267,22 @@ export function notifyTaskFinished(
   onOpen?: () => void
 ): void {
   if (!taskAlertsEnabled.value) return
-  // When Web Push is active, the service worker handles background delivery to avoid duplicate alerts.
-  if (webPushSubscribed.value) return
-  if (!canUseBrowserNotifications() || Notification.permission !== 'granted') return
-  if (typeof document !== 'undefined' && !document.hidden) return
 
   const rawStatus = (task.status || '').toLowerCase()
   const label = (task.title || task.repoName || t('notify.defaultTaskLabel')).trim()
   const prefix = rawStatus === 'failed' ? t('notify.taskFailed') : rawStatus === 'paused' ? t('notify.taskPaused') : t('notify.taskCompleted')
   const body = task.repoName ? `${task.repoName} · ${label}` : label
+
+  const desktop = getDesktopNotifyBridge()
+  if (desktop?.showNotification) {
+    void desktop.showNotification(prefix, body, `airhelm-task-${task.id}`)
+    return
+  }
+
+  // When Web Push is active, the service worker handles background delivery to avoid duplicate alerts.
+  if (webPushSubscribed.value) return
+  if (!canUseBrowserNotifications() || Notification.permission !== 'granted') return
+  if (typeof document !== 'undefined' && !document.hidden) return
 
   try {
     const n = new Notification(prefix, {

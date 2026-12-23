@@ -25,6 +25,7 @@ export function setStoredAgentSessionToken(token?: string) {
   } catch {}
 }
 
+
 // 独立的 Agent 控制台请求客户端：默认依赖 HttpOnly Cookie (airhelm_session)，
 // 并在跨域或受限环境下自动附加隔离的 Agent 会话令牌，绝不注入治理平台 2FA Token，也不触发 2FA 登录弹窗。
 export const agentApi = axios.create({
@@ -104,29 +105,6 @@ export interface AgentSessionStatusResponse {
   isAdmin?: boolean
   enrollMode?: 'invite' | 'open' | string
   devices: PairedDeviceInfo[]
-}
-
-export interface EnrollTokenInfo {
-  id: string
-  label?: string
-  createdAt: number
-  expiresAt: number
-}
-
-export interface CreateEnrollTokenResponse {
-  token: string
-  info: EnrollTokenInfo
-  expiresIn: number
-}
-
-export interface AdminDeviceInfo {
-  deviceId: string
-  hostname: string
-  online: boolean
-  lastSeen?: number
-  createdAt: number
-  sessionCount: number
-  isSelf?: boolean
 }
 
 export interface PairInfoResponse {
@@ -839,17 +817,3 @@ export const postWebPushUnsubscribe = (endpoint?: string): Promise<{ unsubscribe
 export const postWebPushTest = (): Promise<{ sent: number; total: number }> =>
   agentApi.post('/agent/push/test')
 
-export const getAdminEnrollTokens = (): Promise<{ enrollMode: 'invite' | 'open'; tokens: EnrollTokenInfo[] }> =>
-  agentApi.get('/agent/admin/enroll-tokens')
-
-export const createAdminEnrollToken = (label?: string, ttlMinutes = 10): Promise<CreateEnrollTokenResponse> =>
-  agentApi.post('/agent/admin/enroll-tokens', { label, ttlMinutes })
-
-export const deleteAdminEnrollToken = (id: string): Promise<{ deleted: boolean }> =>
-  agentApi.delete('/agent/admin/enroll-tokens', { params: { id } })
-
-export const getAdminDevices = (): Promise<{ devices: AdminDeviceInfo[] }> =>
-  agentApi.get('/agent/admin/devices')
-
-export const revokeAdminDevice = (deviceId: string): Promise<{ revoked: boolean; deviceId: string }> =>
-  agentApi.post('/agent/admin/devices/revoke', { deviceId })

@@ -32,6 +32,8 @@ func TestAgentFrontendRoutes(t *testing.T) {
 		BasePath + "tasks/codex:example",
 		BasePath + "tasks/folder%2Fexample",
 		BasePath + "about",
+		BasePath + "settings",
+		BasePath + "site",
 		BasePath + "rooms",
 		BasePath + "rooms?join=SLCN-ENET",
 		BasePath + "rooms/room_123",

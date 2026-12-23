@@ -71,7 +71,7 @@
 
           <div class="engine-select-list">
             <div
-              v-for="eng in engineOptions"
+              v-for="eng in visibleEngineOptions"
               :key="eng.value"
               class="engine-card-item"
               :class="{ 'is-active': activeEngine === eng.value }"
@@ -205,6 +205,7 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import type { EngineInfo, EngineModelOption } from '@agent/api/agent'
+import { BUILTIN_PLATFORMS } from '@agent/composables/tasks/useTasksStorage'
 import { t } from '@agent/i18n'
 import {
   buildSelectedModelValue,
@@ -280,6 +281,15 @@ const quotaLinks = computed(() => ({
   deepseek: { href: 'https://platform.deepseek.com/usage', label: t('engine.quotaLinkDeepseek') },
   codebuddy: { href: 'https://www.codebuddy.cn/profile/usage', label: t('engine.quotaLinkCodebuddy') }
 }))
+const visibleEngineOptions = computed(() => {
+  const list = props.engineOptions || []
+  const hasAvailability = list.some(e => typeof e.available === 'boolean')
+  if (!hasAvailability) return list
+  return list.filter(e => {
+    const val = (e.value || '').trim().toLowerCase()
+    return e.available === true || (Boolean(val) && !BUILTIN_PLATFORMS.has(val))
+  })
+})
 const browsingEngineInfo = computed(() => props.engineOptions.find(engine => engine.value === browsingEngine.value))
 const browsingQuotaLink = computed(() => quotaLinks.value[browsingEngine.value as keyof typeof quotaLinks.value])
 

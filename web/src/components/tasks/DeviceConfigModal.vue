@@ -1,22 +1,23 @@
 <template>
-  <transition name="dc-fade">
+  <transition :name="embedded ? '' : 'dc-fade'">
     <div
-      v-if="modelValue"
-      class="dc-mask"
-      @click="!saving && close()"
-      @keydown.esc.prevent="!saving && close()"
+      v-if="isOpen"
+      :class="embedded ? 'dc-embedded-wrap' : 'dc-mask'"
+      @click="!embedded && !saving && close()"
+      @keydown.esc.prevent="!embedded && !saving && close()"
     >
       <section
         class="dc-dialog"
-        role="dialog"
-        aria-modal="true"
+        :class="{ 'is-embedded': embedded }"
+        :role="embedded ? undefined : 'dialog'"
+        :aria-modal="embedded ? undefined : 'true'"
         :aria-label="t('config.title')"
         @click.stop
       >
-        <div class="dc-drag-handle" aria-hidden="true"></div>
+        <div v-if="!embedded" class="dc-drag-handle" aria-hidden="true"></div>
         <header class="dc-header">
           <div class="dc-header-left">
-            <h2 class="dc-title">{{ t('config.title') }}</h2>
+            <h2 class="dc-title">{{ section === 'webhooks' ? t('config.webhooks') : t('config.title') }}</h2>
             <select
               v-if="ownedDevices.length > 1"
               v-model="targetDeviceId"
@@ -36,6 +37,16 @@
           </div>
 
           <button
+            v-if="section === 'webhooks'"
+            type="button"
+            class="dc-mini-btn"
+            :disabled="loading || saving || form.webhooks.length >= 20"
+            @click="addWebhook"
+          >
+            {{ t('config.addWebhook') }}
+          </button>
+          <button
+            v-else-if="!embedded"
             type="button"
             class="dc-close-btn"
             :aria-label="t('config.cancel')"
@@ -57,6 +68,7 @@
           <div class="dc-body">
             <p v-if="loadError" role="alert" class="dc-alert is-error">{{ loadError }}</p>
 
+          <template v-if="section !== 'webhooks'">
           <!-- 1. 工作区扫描目录 -->
           <div class="dc-section">
             <div class="dc-field-head">
@@ -249,9 +261,11 @@
             </div>
           </div>
 
+          </template>
+
           <!-- 4. Webhook 通知 -->
-          <div class="dc-section">
-            <div class="dc-field-head">
+          <div v-if="section !== 'workspace'" class="dc-section">
+            <div v-if="section !== 'webhooks'" class="dc-field-head">
               <span class="dc-label">{{ t('config.webhooks') }}</span>
               <button
                 type="button"
@@ -344,11 +358,11 @@
           <div class="dc-footer-wrap">
             <p v-if="saveError" role="alert" class="dc-alert is-error">{{ saveError }}</p>
             <footer class="dc-footer">
-              <button type="button" class="dc-btn-cancel" :disabled="saving" @click="close">
+              <button v-if="!embedded" type="button" class="dc-btn-cancel" :disabled="saving" @click="close">
                 {{ t('config.cancel') }}
               </button>
-              <button type="submit" class="dc-btn-save" :disabled="saving || !!loadError">
-                {{ saving ? t('config.saving') : t('config.save') }}
+              <button type="submit" class="dc-btn-save" :class="{ 'is-saving': saving }" :disabled="saving || !!loadError">
+                {{ showSavingLabel ? t('config.saving') : t('config.save') }}
               </button>
             </footer>
           </div>
@@ -375,15 +389,22 @@ import { toast } from '@agent/utils/toast'
 import { t } from '@agent/i18n'
 
 const props = withDefaults(defineProps<{
-  modelValue: boolean
+  modelValue?: boolean
   deviceId?: string
   devices?: PairedDeviceInfo[]
   engines?: EngineInfo[]
+  embedded?: boolean
+  section?: 'all' | 'workspace' | 'webhooks'
 }>(), {
+  modelValue: false,
   deviceId: '',
   devices: () => [],
   engines: () => [],
+  embedded: false,
+  section: 'all',
 })
+
+const isOpen = computed(() => props.embedded || props.modelValue)
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: boolean): void
@@ -393,6 +414,7 @@ const emit = defineEmits<{
 const targetDeviceId = ref('')
 const loading = ref(false)
 const saving = ref(false)
+const showSavingLabel = ref(false)
 const loadError = ref('')
 const saveError = ref('')
 
@@ -519,16 +541,17 @@ async function fetchConfig() {
 }
 
 watch(
-  () => props.modelValue,
+  isOpen,
   (open) => {
     if (!open) return
     targetDeviceId.value = props.deviceId || ownedDevices.value[0]?.deviceId || ''
     void fetchConfig()
-  }
+  },
+  { immediate: true }
 )
 
 watch(targetDeviceId, (next, prev) => {
-  if (props.modelValue && next && next !== prev) {
+  if (isOpen.value && next && next !== prev) {
     void fetchConfig()
   }
 })
@@ -609,6 +632,10 @@ function toggleWebhookEvent(wh: DeviceWebhookConfig, ev: string) {
 async function handleSave() {
   if (saving.value) return
   saving.value = true
+  showSavingLabel.value = false
+  const labelTimer = window.setTimeout(() => {
+    if (saving.value) showSavingLabel.value = true
+  }, 150)
   saveError.value = ''
   try {
     const devId = targetDeviceId.value || props.deviceId || undefined
@@ -638,11 +665,15 @@ async function handleSave() {
     }
     toast.success(t('config.savedToast'))
     emit('saved', { deviceId: res?.deviceId || devId || '', config: res?.config || payload })
-    emit('update:modelValue', false)
+    if (!props.embedded) {
+      emit('update:modelValue', false)
+    }
   } catch (err: any) {
     saveError.value = err?.message || t('config.saveError')
   } finally {
+    window.clearTimeout(labelTimer)
     saving.value = false
+    showSavingLabel.value = false
   }
 }
 </script>
@@ -660,6 +691,10 @@ async function handleSave() {
   justify-content: center;
 }
 
+.dc-embedded-wrap {
+  width: 100%;
+}
+
 .dc-dialog {
   width: 100%;
   max-width: 760px;
@@ -675,6 +710,23 @@ async function handleSave() {
   flex-direction: column;
   overflow: hidden;
   box-sizing: border-box;
+}
+
+.dc-dialog.is-embedded {
+  max-width: none;
+  max-height: none;
+  border: 1px solid var(--agent-border, #e5e7eb);
+  border-radius: 14px;
+  box-shadow: none;
+}
+
+.dc-dialog.is-embedded .dc-body {
+  overflow: visible;
+}
+
+.dc-dialog.is-embedded .dc-footer-wrap {
+  padding: 12px 20px;
+  border-radius: 0 0 14px 14px;
 }
 
 .dc-drag-handle {
@@ -1139,9 +1191,21 @@ async function handleSave() {
   color: #ffffff;
   font-size: 13.5px;
   font-weight: 600;
+  min-width: 112px;
+  text-align: center;
   padding: 9px 18px;
   border-radius: 10px;
   cursor: pointer;
+  transition: background-color 0.15s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.dc-btn-save:hover:not(:disabled) {
+  background: #1f2937;
+}
+
+.dc-btn-save:active:not(:disabled) {
+  background: #0f172a;
 }
 
 .dc-btn-save:disabled {
@@ -1149,10 +1213,19 @@ async function handleSave() {
   cursor: not-allowed;
 }
 
+.dc-btn-save.is-saving:disabled {
+  opacity: 0.85;
+  cursor: progress;
+}
+
 :global([data-agent-theme='dark']) .dc-btn-save,
 :global([data-agent-theme='dark']) .dc-mini-btn.is-primary {
   background: #f8fafc;
   color: #0f172a;
+}
+
+:global([data-agent-theme='dark']) .dc-btn-save:hover:not(:disabled) {
+  background: #e2e8f0;
 }
 
 .dc-fade-enter-active,

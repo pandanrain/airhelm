@@ -1,5 +1,5 @@
 <template>
-  <div class="agent-pair-card" :class="{ 'is-modal': modalMode }">
+  <div class="agent-pair-card" :class="{ 'is-modal': modalMode, 'is-desktop-onboarding': showDesktopOnboarding }">
     <div v-if="modalMode" class="pair-modal-head">
       <span class="pair-modal-title">{{ t('pair.modalTitle') }}</span>
       <button type="button" class="btn-pair-close" :aria-label="t('common.close')" @click="handleClose">✕</button>
@@ -8,23 +8,110 @@
     <div v-else class="pair-header">
       <div class="pair-logo-mark" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
-          <line x1="8" y1="21" x2="16" y2="21" />
-          <line x1="12" y1="17" x2="12" y2="21" />
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v4M12 18v4M2 12h4M18 12h4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M19.07 4.93l-2.83 2.83M7.76 16.24l-2.83 2.83" />
         </svg>
       </div>
-      <h2 class="pair-title">{{ t('pair.title') }}</h2>
+      <h2 class="pair-title">{{ showDesktopOnboarding ? t('pair.desktopTitle') : t('pair.title') }}</h2>
+      <p class="pair-subtitle">
+        {{ showDesktopOnboarding
+          ? t('pair.desktopSubtitle')
+          : (isMobileDevice ? t('pair.subtitleMobile') : t('pair.subtitleDesktop')) }}
+      </p>
     </div>
 
-    <button type="button" class="pair-cmd-chip font-mono" :title="t('pair.copyCmdTitle')" @click="copyCmd">
-      <span class="cmd-left">
-        <span class="cmd-dollar">$</span>
-        <span>airhelm pair</span>
-      </span>
-      <span class="cmd-copy-state">{{ copied ? t('common.copied') : t('common.copy') }}</span>
-    </button>
+    <!-- Desktop App First-Launch Onboarding -->
+    <template v-if="showDesktopOnboarding">
+      <div v-if="desktopBusy" class="pair-state-box is-loading">
+        <span class="pair-spinner"></span>
+        <span>{{ desktopStatusText || t('pair.desktopAutoPairing') }}</span>
+      </div>
 
-    <div v-if="scanning" class="qr-scanner-panel">
+      <template v-else>
+        <div class="desktop-mode-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            class="desktop-mode-tab"
+            :class="{ 'is-active': desktopTab === 'local' }"
+            :aria-selected="desktopTab === 'local'"
+            @click="selectDesktopTab('local')"
+          >
+            {{ t('pair.desktopTabLocal') }}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="desktop-mode-tab"
+            :class="{ 'is-active': desktopTab === 'remote' }"
+            :aria-selected="desktopTab === 'remote'"
+            @click="selectDesktopTab('remote')"
+          >
+            {{ t('pair.desktopTabRemote') }}
+          </button>
+        </div>
+
+        <div v-if="desktopTab === 'local'" class="desktop-setup-panel">
+          <p class="desktop-setup-desc">{{ t('pair.desktopLocalDesc') }}</p>
+          <p v-if="desktopError" role="alert" class="pair-error-box">{{ desktopError }}</p>
+          <button
+            type="button"
+            class="btn-primary-action"
+            :disabled="desktopBusy"
+            @click="handleDesktopLocalPair"
+          >
+            {{ t('pair.desktopLocalBtn') }}
+          </button>
+        </div>
+
+        <form v-else class="desktop-setup-panel" @submit.prevent="handleDesktopRemoteConnect">
+          <div class="desktop-field">
+            <label class="desktop-field-label" for="onboarding-server-url">{{ t('pair.desktopRemoteUrlLabel') }}</label>
+            <input
+              id="onboarding-server-url"
+              v-model="remoteServerUrl"
+              type="text"
+              class="pair-input font-mono"
+              :placeholder="t('pair.desktopRemoteUrlPlaceholder')"
+              autocomplete="off"
+              spellcheck="false"
+              @input="desktopError = ''"
+            />
+          </div>
+          <div class="desktop-field">
+            <label class="desktop-field-label" for="onboarding-enroll-token">{{ t('pair.desktopRemoteTokenLabel') }}</label>
+            <input
+              id="onboarding-enroll-token"
+              v-model="remoteEnrollToken"
+              type="text"
+              class="pair-input font-mono"
+              :placeholder="t('pair.desktopRemoteTokenPlaceholder')"
+              autocomplete="off"
+              spellcheck="false"
+              @input="desktopError = ''"
+            />
+          </div>
+          <p v-if="desktopError" role="alert" class="pair-error-box">{{ desktopError }}</p>
+          <button
+            type="submit"
+            class="btn-primary-action"
+            :disabled="desktopBusy || !remoteServerUrl.trim()"
+          >
+            {{ isSameRemoteTarget ? t('pair.desktopRemotePairCurrentBtn') : t('pair.desktopRemoteConnectBtn') }}
+          </button>
+        </form>
+
+        <button
+          type="button"
+          class="desktop-secondary-link"
+          @click="desktopManualMode = true"
+        >
+          {{ t('pair.desktopManualToggle') }}
+        </button>
+      </template>
+    </template>
+
+    <div v-else-if="scanning" class="qr-scanner-panel">
       <div class="scanner-viewport">
         <video ref="videoRef" class="scanner-video" playsinline muted autoplay></video>
         <div class="scanner-reticle" aria-hidden="true">
@@ -36,11 +123,9 @@
         </div>
         <div v-if="scannerError" class="scanner-error-overlay">
           <p>{{ scannerError }}</p>
-          <button type="button" class="btn-scanner-album" @click="triggerFileScan">{{ t('pair.chooseQrImg') }}</button>
         </div>
       </div>
       <div class="scanner-toolbar">
-        <button type="button" class="btn-scanner-secondary" @click="triggerFileScan">{{ t('pair.fromPhotos') }}</button>
         <button type="button" class="btn-scanner-secondary is-cancel" @click="stopScanner">{{ t('common.cancel') }}</button>
       </div>
     </div>
@@ -85,7 +170,6 @@
           {{ agentAuth.pairPreview.kind === 'sync'
             ? t('pair.syncUsed')
             : t('pair.pairUsed') }}
-          <code v-if="agentAuth.pairPreview.kind !== 'sync'">airhelm pair</code>
         </div>
         <template v-else>
           <input
@@ -113,7 +197,7 @@
       </div>
 
       <template v-if="!agentAuth.pairPreview || agentAuth.pairPreview.confirmed">
-        <button type="button" class="btn-scan-primary" @click="startScanner">
+        <button v-if="isMobileDevice" type="button" class="btn-scan-primary" @click="startScanner">
           <svg class="scan-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M3 7V5a2 2 0 0 1 2-2h2" />
             <path d="M17 3h2a2 2 0 0 1 2 2v2" />
@@ -124,11 +208,7 @@
           <span>{{ t('pair.scanQr') }}</span>
         </button>
 
-        <div class="pair-divider">
-          <span>{{ t('pair.orEnterCode') }}</span>
-        </div>
-
-        <div class="pair-code-row">
+        <div v-else class="pair-code-row">
           <input
             v-model="manualCode"
             type="text"
@@ -148,31 +228,62 @@
             {{ submitting ? '...' : t('pair.pairBtn') }}
           </button>
         </div>
+
+        <button
+          v-if="!modalMode && isDesktopApp && desktopManualMode"
+          type="button"
+          class="desktop-secondary-link"
+          @click="desktopManualMode = false"
+        >
+          {{ t('pair.desktopBackToSetup') }}
+        </button>
       </template>
-
-      <div v-if="!modalMode" class="pair-footer">
-        <router-link :to="{ name: 'agent-landing' }" class="pair-footer-link">{{ t('pair.cliGuide') }}</router-link>
-        <span class="footer-sep">·</span>
-        <button type="button" class="pair-footer-btn" @click="triggerFileScan">{{ t('pair.scanFromImage') }}</button>
-      </div>
     </template>
-
-    <input
-      ref="fileInputRef"
-      type="file"
-      accept="image/*"
-      capture="environment"
-      class="sr-only-input"
-      @change="handleFileSelected"
-    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, watch, nextTick, onUnmounted } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { useAgentAuthStore } from '@agent/stores/agentAuth'
 import { toast } from '@agent/utils/toast'
 import { t } from '@agent/i18n'
+
+interface DesktopBridgeState {
+  mode: 'local' | 'remote'
+  serverUrl: string
+  version?: string
+  platform?: string
+}
+
+interface DesktopBridgePairResult {
+  ok: boolean
+  error?: string
+  shortCode?: string
+  pairUrl?: string
+  hostname?: string
+}
+
+interface DesktopBridgeServerResult {
+  ok: boolean
+  error?: string
+  mode?: 'local' | 'remote'
+  serverUrl?: string
+}
+
+interface AirhelmDesktopBridge {
+  getState: () => Promise<DesktopBridgeState>
+  probeAndSaveServer: (serverUrl: string, enrollToken: string, redirectPath?: string) => Promise<DesktopBridgeServerResult>
+  requestPairCode: () => Promise<DesktopBridgePairResult>
+}
+
+function getDesktopBridge(): AirhelmDesktopBridge | null {
+  if (typeof window === 'undefined') return null
+  const bridge = (window as any).airhelmDesktop
+  if (bridge && typeof bridge.getState === 'function' && typeof bridge.requestPairCode === 'function') {
+    return bridge as AirhelmDesktopBridge
+  }
+  return null
+}
 
 const props = defineProps<{
   pairCode?: string
@@ -188,12 +299,163 @@ const agentAuth = useAgentAuthStore()
 const manualCode = ref('')
 const deviceLabel = ref('')
 const submitting = ref(false)
-const copied = ref(false)
 
 const scanning = ref(false)
 const scannerError = ref('')
 const videoRef = ref<HTMLVideoElement | null>(null)
-const fileInputRef = ref<HTMLInputElement | null>(null)
+
+// Desktop App onboarding state
+const isDesktopApp = computed(() => Boolean(getDesktopBridge()))
+const desktopManualMode = ref(false)
+const desktopTab = ref<'local' | 'remote'>('local')
+const desktopServerMode = ref<'local' | 'remote'>('local')
+const desktopCurrentServerUrl = ref('')
+const remoteServerUrl = ref('')
+const remoteEnrollToken = ref('')
+const desktopBusy = ref(false)
+const desktopStatusText = ref('')
+const desktopError = ref('')
+
+const showDesktopOnboarding = computed(() => {
+  return !props.modalMode && !props.pairCode && isDesktopApp.value && !desktopManualMode.value && !agentAuth.pairPreview
+})
+
+const isSameRemoteTarget = computed(() => {
+  if (desktopServerMode.value !== 'remote') return false
+  const cur = desktopCurrentServerUrl.value.trim().replace(/\/+$/, '')
+  const next = remoteServerUrl.value.trim().replace(/\/+$/, '')
+  return Boolean(cur) && cur === next && remoteEnrollToken.value.trim() === ''
+})
+
+function selectDesktopTab(tab: 'local' | 'remote') {
+  desktopTab.value = tab
+  desktopError.value = ''
+}
+
+function sleep(ms: number) {
+  return new Promise((resolve) => window.setTimeout(resolve, ms))
+}
+
+async function performDesktopAutoPair(maxAttempts = 3) {
+  const bridge = getDesktopBridge()
+  if (!bridge || desktopBusy.value) return
+  desktopBusy.value = true
+  desktopStatusText.value = t('pair.desktopAutoPairing')
+  desktopError.value = ''
+  try {
+    let lastError = ''
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const pairRes = await bridge.requestPairCode()
+      if (pairRes?.ok && pairRes.shortCode) {
+        const confirmRes = await agentAuth.confirmPair(pairRes.shortCode, t('pair.labelDesktopApp'))
+        toast.success(
+          t('pair.pairedToast', {
+            name: confirmRes.device?.hostname || confirmRes.device?.deviceId || t('pair.pairedFallbackDevice')
+          })
+        )
+        emit('paired')
+        return
+      }
+      lastError = pairRes?.error || ''
+      if (attempt < maxAttempts - 1) {
+        await sleep(900)
+      }
+    }
+    desktopError.value = lastError || t('pair.desktopAutoPairFailed')
+  } catch (err: any) {
+    desktopError.value = err?.message || t('pair.desktopAutoPairFailed')
+  } finally {
+    desktopBusy.value = false
+    desktopStatusText.value = ''
+  }
+}
+
+async function handleDesktopLocalPair() {
+  const bridge = getDesktopBridge()
+  if (!bridge || desktopBusy.value) return
+  if (desktopServerMode.value === 'remote') {
+    desktopBusy.value = true
+    desktopStatusText.value = t('pair.desktopSwitchingLocal')
+    desktopError.value = ''
+    try {
+      const res = await bridge.probeAndSaveServer('', '', '/?desktop_autopair=1')
+      if (!res?.ok) {
+        desktopError.value = res?.error || t('common.networkError')
+        desktopBusy.value = false
+        desktopStatusText.value = ''
+      }
+      // On success, the native desktop wrapper reloads the WebView to /?desktop_autopair=1.
+    } catch (err: any) {
+      desktopError.value = err?.message || t('common.networkError')
+      desktopBusy.value = false
+      desktopStatusText.value = ''
+    }
+    return
+  }
+  await performDesktopAutoPair(3)
+}
+
+async function handleDesktopRemoteConnect() {
+  const bridge = getDesktopBridge()
+  if (!bridge || desktopBusy.value) return
+  const targetUrl = remoteServerUrl.value.trim()
+  if (!targetUrl) return
+
+  if (isSameRemoteTarget.value) {
+    await performDesktopAutoPair(3)
+    return
+  }
+
+  desktopBusy.value = true
+  desktopStatusText.value = t('pair.desktopRemoteConnecting')
+  desktopError.value = ''
+  try {
+    const res = await bridge.probeAndSaveServer(targetUrl, remoteEnrollToken.value.trim(), '/?desktop_autopair=1')
+    if (!res?.ok) {
+      desktopError.value = res?.error || t('common.networkError')
+      desktopBusy.value = false
+      desktopStatusText.value = ''
+    }
+    // On success, the native desktop wrapper reloads the WebView to the remote server at /?desktop_autopair=1.
+  } catch (err: any) {
+    desktopError.value = err?.message || t('common.networkError')
+    desktopBusy.value = false
+    desktopStatusText.value = ''
+  }
+}
+
+async function initDesktopOnboarding() {
+  const bridge = getDesktopBridge()
+  if (!bridge || props.modalMode || props.pairCode) return
+  try {
+    const st = await bridge.getState()
+    desktopServerMode.value = st.mode === 'remote' ? 'remote' : 'local'
+    desktopCurrentServerUrl.value = st.serverUrl || ''
+    remoteServerUrl.value = st.serverUrl || ''
+    desktopTab.value = desktopServerMode.value
+  } catch {
+    // ignore
+  }
+
+  if (typeof window !== 'undefined') {
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('desktop_autopair') === '1') {
+      params.delete('desktop_autopair')
+      const cleanQuery = params.toString()
+      const cleanUrl = window.location.pathname + (cleanQuery ? `?${cleanQuery}` : '') + window.location.hash
+      window.history.replaceState({}, '', cleanUrl)
+      await performDesktopAutoPair(4)
+    }
+  }
+}
+
+const isMobileDevice = computed(() => {
+  if (typeof navigator === 'undefined') return false
+  const ua = navigator.userAgent || ''
+  const mobileUA = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua)
+  const iPadOS = navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1
+  return mobileUA || iPadOS
+})
 
 let mediaStream: MediaStream | null = null
 let scanTimer: number | null = null
@@ -254,16 +516,6 @@ async function submitCode(raw: string) {
 
 function handleManualConfirm() {
   void submitCode(manualCode.value)
-}
-
-function copyCmd() {
-  navigator.clipboard?.writeText('airhelm pair').then(() => {
-    copied.value = true
-    toast.success(t('pair.copiedToast'))
-    setTimeout(() => {
-      copied.value = false
-    }, 1800)
-  }).catch(() => {})
 }
 
 function handleDecodedQR(raw: string) {
@@ -361,52 +613,14 @@ function stopScanner() {
   scannerError.value = ''
 }
 
-function triggerFileScan() {
-  fileInputRef.value?.click()
-}
-
-function handleFileSelected(e: Event) {
-  const input = e.target as HTMLInputElement
-  const file = input.files?.[0]
-  input.value = ''
-  if (!file) return
-
-  const img = new Image()
-  const objectUrl = URL.createObjectURL(file)
-  img.onload = async () => {
-    try {
-      const canvas = document.createElement('canvas')
-      canvas.width = img.width
-      canvas.height = img.height
-      const ctx = canvas.getContext('2d')
-      if (!ctx) {
-        toast.error(t('pair.qrParseError'))
-        return
-      }
-      ctx.drawImage(img, 0, 0)
-      const data = ctx.getImageData(0, 0, canvas.width, canvas.height)
-      const decodeQR = await loadJsQR()
-      const res = decodeQR(data.data, canvas.width, canvas.height, { inversionAttempts: 'attemptBoth' })
-      if (res && res.data) {
-        handleDecodedQR(res.data)
-      } else {
-        toast.warning(t('pair.qrNotFound'))
-      }
-    } finally {
-      URL.revokeObjectURL(objectUrl)
-    }
-  }
-  img.onerror = () => {
-    URL.revokeObjectURL(objectUrl)
-    toast.error(t('pair.qrReadError'))
-  }
-  img.src = objectUrl
-}
-
 function handleClose() {
   stopScanner()
   emit('close')
 }
+
+onMounted(() => {
+  void initDesktopOnboarding()
+})
 
 onUnmounted(() => {
   stopScanner()
@@ -416,17 +630,21 @@ onUnmounted(() => {
 <style scoped>
 .agent-pair-card {
   width: 100%;
-  max-width: 400px;
+  max-width: 380px;
   margin: 0 auto;
   background: var(--agent-surface, #ffffff);
   border: 1px solid var(--agent-border, #e5e7eb);
   border-radius: 20px;
-  padding: 24px 20px 20px;
+  padding: 28px 22px 24px;
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.04);
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 18px;
   box-sizing: border-box;
+}
+
+.agent-pair-card.is-desktop-onboarding {
+  max-width: 420px;
 }
 
 .agent-pair-card.is-modal {
@@ -462,7 +680,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   text-align: center;
 }
 
@@ -475,6 +693,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
+  margin-bottom: 2px;
 }
 
 .pair-logo-mark svg {
@@ -484,48 +703,90 @@ onUnmounted(() => {
 
 .pair-title {
   margin: 0;
-  font-size: 18px;
-  font-weight: 600;
+  font-size: 19px;
+  font-weight: 650;
   color: var(--agent-text, #111827);
-  letter-spacing: -0.01em;
+  letter-spacing: -0.02em;
 }
 
-.pair-cmd-chip {
-  width: 100%;
-  height: 42px;
-  box-sizing: border-box;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 14px;
-  border-radius: 11px;
-  border: 1px solid var(--agent-border, #e5e7eb);
-  background: var(--agent-canvas, #f9fafb);
-  color: var(--agent-text, #111827);
+.pair-subtitle {
+  margin: 0;
   font-size: 13px;
-  cursor: pointer;
-  transition: background 0.15s ease;
-}
-
-.pair-cmd-chip:active {
-  background: var(--agent-soft, #f3f4f6);
-}
-
-.cmd-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.cmd-dollar {
-  color: var(--agent-text-quiet, #9ca3af);
-}
-
-.cmd-copy-state {
-  font-size: 12px;
   color: var(--agent-text-muted, #6b7280);
-  padding-left: 10px;
-  border-left: 1px solid var(--agent-border, #e5e7eb);
+  line-height: 1.45;
+}
+
+.desktop-mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--agent-soft, #f3f4f6);
+  border: 1px solid var(--agent-border, #e5e7eb);
+}
+
+.desktop-mode-tab {
+  height: 34px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--agent-text-muted, #6b7280);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.desktop-mode-tab.is-active {
+  background: var(--agent-surface, #ffffff);
+  color: var(--agent-text, #111827);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.desktop-setup-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.desktop-setup-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--agent-text-muted, #6b7280);
+  background: var(--agent-canvas, #f9fafb);
+  border: 1px solid var(--agent-border, #e5e7eb);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.desktop-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.desktop-field-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--agent-text-secondary, #374151);
+}
+
+.desktop-secondary-link {
+  align-self: center;
+  border: none;
+  background: transparent;
+  color: var(--agent-text-muted, #6b7280);
+  font-size: 12.5px;
+  cursor: pointer;
+  padding: 2px 6px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.desktop-secondary-link:hover {
+  color: var(--agent-text, #111827);
 }
 
 .btn-scan-primary {
@@ -554,29 +815,6 @@ onUnmounted(() => {
   height: 18px;
 }
 
-.pair-divider {
-  position: relative;
-  text-align: center;
-  font-size: 12px;
-  color: var(--agent-text-quiet, #9ca3af);
-}
-
-.pair-divider::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 50%;
-  height: 1px;
-  background: var(--agent-soft, #f3f4f6);
-}
-
-.pair-divider span {
-  position: relative;
-  background: var(--agent-surface, #ffffff);
-  padding: 0 10px;
-}
-
 .pair-code-row {
   display: flex;
   gap: 8px;
@@ -585,7 +823,7 @@ onUnmounted(() => {
 .pair-code-input {
   flex: 1;
   min-width: 0;
-  height: 42px;
+  height: 44px;
   border: 1px solid var(--agent-border, #e5e7eb);
   border-radius: 11px;
   padding: 0 12px;
@@ -604,8 +842,8 @@ onUnmounted(() => {
 
 .btn-code-submit {
   flex-shrink: 0;
-  height: 42px;
-  padding: 0 18px;
+  height: 44px;
+  padding: 0 20px;
   border: 1px solid var(--agent-border, #e5e7eb);
   border-radius: 11px;
   background: #111827;
@@ -735,6 +973,7 @@ onUnmounted(() => {
 }
 
 .pair-error-box {
+  margin: 0;
   font-size: 12.5px;
   color: var(--agent-red-text, #dc2626);
   background: var(--agent-red-surface, #fef2f2);
@@ -815,17 +1054,6 @@ onUnmounted(() => {
   font-size: 13px;
 }
 
-.btn-scanner-album {
-  border: none;
-  border-radius: 999px;
-  background: var(--agent-surface, #ffffff);
-  color: var(--agent-text, #111827);
-  padding: 8px 16px;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
 .scanner-toolbar {
   display: flex;
   gap: 8px;
@@ -845,41 +1073,6 @@ onUnmounted(() => {
 
 .btn-scanner-secondary.is-cancel {
   color: var(--agent-text-muted, #6b7280);
-}
-
-.pair-footer {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--agent-text-quiet, #9ca3af);
-}
-
-.pair-footer-link {
-  color: var(--agent-text-muted, #6b7280);
-  text-decoration: none;
-}
-
-.pair-footer-btn {
-  border: none;
-  background: transparent;
-  padding: 0;
-  color: var(--agent-text-muted, #6b7280);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.footer-sep {
-  color: #d1d5db;
-}
-
-.sr-only-input {
-  position: absolute;
-  width: 0;
-  height: 0;
-  opacity: 0;
-  pointer-events: none;
 }
 
 .pair-share-grant-box {

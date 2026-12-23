@@ -11,7 +11,7 @@
         </button>
         <h1 class="rooms-title">{{ t('rooms.title') }}</h1>
         <div class="rooms-header-tools">
-          <SettingsMenuButton />
+          <SettingsMenuButton v-if="agentAuth.authenticated" />
         </div>
       </div>
     </header>

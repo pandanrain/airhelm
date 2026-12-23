@@ -11,6 +11,7 @@
       <component :is="Component" />
     </keep-alive>
   </router-view>
+  <PwaInstallPrompt />
   <div v-if="agentToastList.length > 0" class="agent-toast-stack" role="status" aria-live="polite">
     <div
       v-for="item in agentToastList"
@@ -28,6 +29,7 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { agentToastList, removeAgentToast } from '@agent/utils/toast'
 import { t } from '@agent/i18n'
+import PwaInstallPrompt from '@agent/components/common/PwaInstallPrompt.vue'
 
 const swUpdateAvailable = ref(false)
 

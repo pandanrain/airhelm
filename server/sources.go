@@ -457,8 +457,14 @@ func (s *Server) HandleInstallScript(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// RegisterRoutes 在指定的 ServeMux 上挂载全部 Agent 控制台与配对路由
+// RegisterRoutes 在指定的 ServeMux 上挂载全部 Agent 控制台、配对与内置管理路由
 func (s *Server) RegisterRoutes(mux *http.ServeMux) {
+	s.RegisterCoreRoutes(mux)
+	s.RegisterAdminRoutes(mux)
+}
+
+// RegisterCoreRoutes 仅挂载非管理类的核心 Agent/Session/Room/Asset 路由
+func (s *Server) RegisterCoreRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/install.sh", s.HandleInstallScript)
 	mux.HandleFunc("/downloads/airhelm", s.HandleAirhelmBinary)
 	for _, platform := range []string{"darwin-arm64", "darwin-amd64", "linux-arm64", "linux-amd64"} {
@@ -522,7 +528,10 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/agent/rooms/leave", s.HandleRoomLeave)
 	mux.HandleFunc("/api/agent/rooms/dissolve", s.HandleRoomDissolve)
 	mux.HandleFunc("/api/agent/rooms/callback", s.HandleRoomCallback)
+}
 
+// RegisterAdminRoutes 挂载基础的开源管理员路由
+func (s *Server) RegisterAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/agent/admin/enroll-tokens", s.HandleAdminEnrollTokens)
 	mux.HandleFunc("/api/agent/admin/devices", s.HandleAdminDevices)
 	mux.HandleFunc("/api/agent/admin/devices/revoke", s.HandleAdminRevokeDevice)

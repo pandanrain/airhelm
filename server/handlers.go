@@ -3659,13 +3659,8 @@ func (s *Server) HandleAdminEnrollTokens(w http.ResponseWriter, r *http.Request)
 	switch r.Method {
 	case http.MethodGet:
 		writeSuccess(w, map[string]any{
-			"enrollMode": func() string {
-				if s.pairing.IsInviteOnly() {
-					return "invite"
-				}
-				return "open"
-			}(),
-			"tokens": s.pairing.ListEnrollTokens(),
+			"enrollMode": s.currentEnrollMode(),
+			"tokens":     s.pairing.ListEnrollTokens(),
 		})
 	case http.MethodPost:
 		var req proto.CreateEnrollTokenRequest
@@ -3735,7 +3730,7 @@ func (s *Server) HandleAdminRevokeDevice(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "缺少 deviceId")
 		return
 	}
-	revoked, deletedSessions, err := s.pairing.AdminRevokeDevice(devID)
+	revoked, err := s.RevokeDevice(devID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -3743,6 +3738,61 @@ func (s *Server) HandleAdminRevokeDevice(w http.ResponseWriter, r *http.Request)
 	if !revoked {
 		writeError(w, http.StatusNotFound, "未找到该设备")
 		return
+	}
+	writeSuccess(w, map[string]any{"revoked": true, "deviceId": devID})
+}
+
+// ServerStats 返回当前节点的轻量运行统计，供外部嵌入方读取
+func (s *Server) ServerStats() ServerStats {
+	devCount, sessCount, tokCount := s.pairing.AdminCounts()
+	return ServerStats{
+		EnrollMode:        s.currentEnrollMode(),
+		DeviceCount:       devCount,
+		OnlineDeviceCount: s.broker.OnlineDeviceCount(),
+		SessionCount:      sessCount,
+		PendingTokenCount: tokCount,
+		ActiveSSECount:    s.broker.ActiveSSECount(),
+	}
+}
+
+// ListDevices 返回当前已注册设备的状态与会话统计快照
+func (s *Server) ListDevices() []DeviceSummary {
+	return s.pairing.ListDeviceSummaries(s.broker.DeviceStatus)
+}
+
+// CreateEnrollToken 生成一次性设备准入码
+func (s *Server) CreateEnrollToken(label string, ttl time.Duration) (string, proto.EnrollTokenInfo, error) {
+	return s.pairing.CreateEnrollToken(label, ttl)
+}
+
+// ListEnrollTokens 列出尚未过期的一次性准入码
+func (s *Server) ListEnrollTokens() []proto.EnrollTokenInfo {
+	return s.pairing.ListEnrollTokens()
+}
+
+// DeleteEnrollToken 删除指定 ID 的准入码
+func (s *Server) DeleteEnrollToken(id string) (bool, error) {
+	return s.pairing.DeleteEnrollToken(id)
+}
+
+// DisconnectDevice 立即断开指定设备的所有活跃 SSE 订阅
+func (s *Server) DisconnectDevice(deviceID string) {
+	devID := strings.TrimSpace(deviceID)
+	if devID == "" {
+		return
+	}
+	s.broker.RevokeSubscriptions("", devID)
+}
+
+// RevokeDevice 彻底吊销设备凭据并清理其会话、缓存与房间绑定
+func (s *Server) RevokeDevice(deviceID string) (bool, error) {
+	devID := strings.TrimSpace(deviceID)
+	if devID == "" {
+		return false, nil
+	}
+	revoked, deletedSessions, err := s.pairing.AdminRevokeDevice(devID)
+	if err != nil || !revoked {
+		return revoked, err
 	}
 	b := s.broker
 	b.mu.Lock()
@@ -3763,5 +3813,5 @@ func (s *Server) HandleAdminRevokeDevice(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
-	writeSuccess(w, map[string]any{"revoked": true, "deviceId": devID})
+	return true, nil
 }

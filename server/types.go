@@ -41,6 +41,7 @@ type Config struct {
 	EnrollMode        string
 	AdminDeviceIDs    []string
 	AdminSessionIDs   []string
+	Hooks             *Hooks
 }
 
 // FileConfig 定义独立运行 airhelm-server 的 YAML 配置文件结构
@@ -267,4 +268,19 @@ func (s *LocalAssetStore) DeleteAssetKey(_ context.Context, key string) error {
 		return nil
 	}
 	return err
+}
+
+func (s *LocalAssetStore) KeySizeBytes(key string) int64 {
+	if !s.IsAvailable() || strings.TrimSpace(key) == "" {
+		return 0
+	}
+	fullPath, err := s.safePathForKey(key)
+	if err != nil {
+		return 0
+	}
+	info, err := os.Stat(fullPath)
+	if err != nil || info.IsDir() {
+		return 0
+	}
+	return info.Size()
 }

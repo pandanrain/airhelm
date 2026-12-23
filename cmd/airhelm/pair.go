@@ -245,7 +245,7 @@ func promptEnrollTokenInteractive(out io.Writer, serverURL string, attempt int) 
 	}
 	if attempt == 1 {
 		fmt.Fprintf(out, "\n🔐 服务器 %s 开启了邀请制准入（invite），首次接入需输入管理员签发的一次性 Enroll Token。\n", serverURL)
-		fmt.Fprintln(out, "   （可联系管理员在控制台「管理设备 → 准入码」生成，留空直接回车可取消）")
+		fmt.Fprintln(out, "   （可联系管理员在服务端执行 airhelm-server invite，或在 Pro 版 /admin 页面生成；留空直接回车可取消）")
 	} else {
 		fmt.Fprintln(out, "⚠️  Enroll Token 无效或已过期，请重新输入（留空直接回车取消）：")
 	}
@@ -322,6 +322,7 @@ func printPairUsage() {
   --engines <e1,e2>                [配合 --share] 限定允许使用的引擎，留空表示不限
   --mode <read-only|ask|auto>      [配合 --share] 最高执行权限：read-only(默认只读)、ask(写入需确认) 或 auto(授权项目内自动执行)
   --ttl <duration>                 [配合 --share] 授权有效期（如 30m、4h、7d），留空表示长期有效
+  --json                           以 JSON 格式输出配对链接与短码后立即返回（适合桌面端/脚本集成）
 `)
 }
 
@@ -330,6 +331,7 @@ type pairCLIOptions struct {
 	EnrollTokenOverride string
 	ShareMode           bool
 	ShareGrant          *proto.DeviceGrant
+	JSONOutput          bool
 	ShowHelp            bool
 	Rest                []string
 }
@@ -393,6 +395,8 @@ func parsePairArgs(args []string, now time.Time) (*pairCLIOptions, error) {
 		switch {
 		case arg == "-h" || arg == "--help" || arg == "help":
 			opts.ShowHelp = true
+		case arg == "--json" || arg == "-json":
+			opts.JSONOutput = true
 		case arg == "--server" || arg == "--url" || arg == "-server" || arg == "-url":
 			v, err := consumeVal(arg, &i)
 			if err != nil {
@@ -627,6 +631,30 @@ func handleAgentPair(args []string) error {
 		}
 	}
 	pairURL := fmt.Sprintf("%s/?pair=%s", displayURL, url.QueryEscape(startResp.Data.Code))
+	if opts.JSONOutput {
+		payload := struct {
+			PairURL    string `json:"pairUrl"`
+			ShortCode  string `json:"shortCode"`
+			Code       string `json:"code"`
+			ExpiresSec int    `json:"expiresSec"`
+			ExpiresAt  int64  `json:"expiresAt"`
+			Hostname   string `json:"hostname"`
+			DeviceID   string `json:"deviceId"`
+			ServerURL  string `json:"serverUrl"`
+		}{
+			PairURL:    pairURL,
+			ShortCode:  startResp.Data.ShortCode,
+			Code:       startResp.Data.Code,
+			ExpiresSec: startResp.Data.ExpiresSec,
+			ExpiresAt:  startResp.Data.ExpiresAt,
+			Hostname:   dc.Hostname,
+			DeviceID:   dc.DeviceID,
+			ServerURL:  displayURL,
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetEscapeHTML(false)
+		return enc.Encode(payload)
+	}
 	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 	if opts.ShareGrant != nil {
 		fmt.Printf("🔐 即将生成【受限分享】配对码: %s (%s)\n", dc.Hostname, dc.DeviceID)

@@ -198,6 +198,9 @@ export const useAgentAuthStore = defineStore('agentAuth', () => {
     void ensureSession(true)
     pairPreview.value = null
     pairError.value = ''
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('airhelm-paired-success'))
+    }
     return res
   }
 

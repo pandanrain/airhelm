@@ -2,9 +2,9 @@
 
 # Airhelm
 
-**不用守在电脑前干等 Claude Code 和 Codex 跑完。**
+**本地优先的 AI 编码 Agent 工作台，离开工位用手机无缝接管。**
 
-开源自托管的移动端 / Web PWA 控制台：随时随地通过手机指挥、审批高危操作、审查 Diff 与回滚、查看用量周报 —— **代码与凭据全程不出本机**。
+支持 Claude Code、Codex、Antigravity、DeepSeek 与 CodeBuddy：电脑端提供**桌面客户端**与 **CLI 守护节点**两种入口，随时用**手机扫码配对**审批、看 Diff 与回滚 —— **代码与凭据全程不出本机**。
 
 [![CI](https://github.com/pandanrain/airhelm/actions/workflows/ci.yml/badge.svg)](https://github.com/pandanrain/airhelm/actions/workflows/ci.yml)
 [![Release](https://github.com/pandanrain/airhelm/actions/workflows/release.yml/badge.svg)](https://github.com/pandanrain/airhelm/actions/workflows/release.yml)
@@ -12,21 +12,34 @@
 
 [English](README.md) | **简体中文**
 
-[2 分钟快速上手](#快速开始2-分钟零服务器上手) · [为什么选 Airhelm](#为什么选-airhelm对比手机-ssh--tmux) · [核心能力](#核心能力) · [安全边界](#安全边界与信任模型) · [支持引擎](#支持引擎与能力矩阵) · [进阶文档](#进阶部署与参考文档)
+**[下载桌面客户端（macOS / Windows）](https://github.com/pandanrain/airhelm/releases)** · [2 分钟快速上手](#快速开始2-分钟上手) · [为什么选 Airhelm](#为什么选-airhelm对比手机-ssh--tmux) · [核心能力](#核心能力) · [安全边界](#安全边界与信任模型) · [支持引擎](#支持引擎与能力矩阵) · [进阶文档](#进阶部署与参考文档)
 
 </div>
 
 ---
 
-## 移动端流程演示
+## 手机伴侣演示
 
 https://github.com/user-attachments/assets/c6cd5a76-5ef3-4184-b602-6e39d590deae
 
 ---
 
-## 快速开始（2 分钟零服务器上手）
+## 快速开始（2 分钟上手）
 
-无需云服务器、无需 Docker、无需配置公网端口转发，macOS / Linux 一条命令安装并启动：
+Airhelm 分为两层：**在电脑或服务器启动主机端**（桌面客户端 / CLI 二选一），然后按需**用手机扫码配对**作为随身遥控伴侣。
+
+### 第一步：启动本机端（二选一）
+
+#### 方式 A：桌面客户端 *（推荐 · macOS / Windows，免终端配置）*
+开箱即用，内置本地中继服务、菜单栏 / 系统托盘常驻与桌面原生通知。前往 [GitHub Releases](https://github.com/pandanrain/airhelm/releases) 下载对应安装包：
+- **macOS（Apple 芯片 M1–M4）**：`Airhelm-darwin-arm64.dmg`
+- **macOS（Intel 芯片）**：`Airhelm-darwin-amd64.dmg`
+- **Windows（x64）**：`airhelm-desktop-windows-amd64.zip`
+
+下载双击即可打开：首次启动默认进入本地模式并一键自动配对（也支持随时切换远程中继），自动发现本地 Git 仓库与已安装的编码 CLI（`claude`、`codex`、`agy`、`deepseek`、`codebuddy` 及 `~/.airhelm/engines/*`）。
+
+#### 方式 B：CLI / 后台守护 *（macOS / Linux / SSH 远程主机）*
+无需云服务器、Docker 或端口转发，一行命令安装并启动：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/pandanrain/airhelm/main/scripts/install.sh | sh
@@ -38,12 +51,15 @@ airhelm up
 airhelm up -d --tunnel=tailscale
 ```
 
-**`airhelm up` 会自动完成全部准备：**
-1. 自动扫描本地 Git 仓库与已安装的编码 CLI（`claude`、`codex`、`agy`、`deepseek`、`codebuddy` 及 `~/.airhelm/engines/*`），默认开启 `ask` 安全审批门控。
-2. 在单进程内同时拉起嵌入式 Web/PWA 控制台（`0.0.0.0:6790`）与本地执行守护节点，无需额外部署中继。
-3. 终端直接打印访问链接、二维码和 8 位配对码，手机扫码即可使用；随时执行 `airhelm down` 停止并清理自启。
+`airhelm up` 会在单进程内同时拉起嵌入式 Web/PWA 控制台（`0.0.0.0:6790`）与本地守护节点，默认开启 `ask` 写前审批保护；随时执行 `airhelm down` 停止并清理自启。
 
-> 需要 Docker 镜像、独立中继部署、Homebrew 或源码编译？见下方 [进阶部署与参考文档](#进阶部署与参考文档)。
+### 第二步：手机扫码配对 *（随身伴侣 · 可选）*
+
+无论电脑跑的是**桌面客户端**还是 **CLI**，手机端都无需安装 App Store 应用：
+1. 在桌面端打开 **设置 → 手机配对** 生成二维码（或在终端查看 `airhelm up` / `airhelm pair` 输出的二维码与 8 位短码）。
+2. 手机扫码打开并**添加到主屏幕（PWA）**，即可随时随地审批写操作、查看 Diff、回滚并接收 Web Push 提醒。
+
+> 需要 Docker 部署、团队共享中继（`airhelm-server`）、Homebrew 或源码编译？见下方 [进阶部署与参考文档](#进阶部署与参考文档)。
 
 ---
 
@@ -229,7 +245,7 @@ notifications:
 | `airhelm up [-d]` | **一键启动**：自动初始化配置 + 内置中继控制台 + 输出二维码配对（`-d` 自动注册开机自启；支持 `--tunnel`、`--addr`、`--server`、`--engine`、`--mode`、`--local-only`）。 |
 | `airhelm down` | 安全停止后台服务并移除开机自启托管。 |
 | `airhelm [status]` | 查看运行状态、Local/Remote 地址、PID 与活跃任务。 |
-| `airhelm pair` | 生成绑定二维码/短码（`--server <url>`）、`--share` 受限分享（`--repos`、`--engines`、`--ceiling`）、`pair list`、`pair revoke [id]`。 |
+| `airhelm pair` | 生成绑定二维码/短码（`--server <url>`）、`--share` 受限分享（`--repos`、`--engines`、`--mode read-only\|ask\|auto`、`--ttl`）、`pair list`、`pair revoke [id]`。 |
 | `airhelm logs` | 实时查看守护节点日志。 |
 | `airhelm restart` | 平滑重启后台服务。 |
 | `airhelm update` | 更新 `airhelm` 二进制并平滑重启。 |
@@ -291,8 +307,14 @@ web_dir: ""                      # 可选：外部前端构建目录（覆盖内
 vapid_subject: ""                # 可选：PWA Web Push VAPID 联系地址（mailto: 或 https://）
 bootstrap_secret: ""             # 可选：首次 TOFU 注册密钥（支持 AGENT_BOOTSTRAP_SECRET 环境变量）
 enroll_mode: "open"              # "open"（开放 TOFU）| "invite"（邀请制，需一次性准入码）
-admin_devices: []                # 具备服务端管理员权限的设备 ID 列表
-admin_sessions: []               # 具备服务端管理员权限的会话 ID 列表
+```
+
+开启 `enroll_mode: "invite"` 后，可直接在服务端宿主机签发和管理一次性准入码（热生效，无需重启）：
+
+```bash
+airhelm-server invite "alice" -ttl 30m   # 签发一次性准入码
+airhelm-server invite ls                  # 查看当前有效准入码
+airhelm-server invite rm <id>             # 删除指定准入码
 ```
 
 </details>

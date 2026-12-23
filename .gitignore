@@ -1,4 +1,6 @@
 # Build & runtime outputs
+/airhelm
+/airhelm-server
 bin/
 dist/
 web/dist/

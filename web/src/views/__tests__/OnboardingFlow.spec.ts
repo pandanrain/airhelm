@@ -21,6 +21,7 @@ function makeRouter(initialPath: string) {
     routes: [
       { path: '/', name: 'agent-tasks', component: { template: '<div />' } },
       { path: '/about', name: 'agent-landing', component: LandingView },
+      { path: '/site', name: 'agent-site', component: { template: '<div />' } },
       { path: '/rooms', name: 'agent-rooms', component: RoomsView },
     ],
   })
@@ -48,6 +49,7 @@ describe('Room invite & install onboarding flow', () => {
     await flushPromises()
 
     expect(wrapper.find('.rooms-invite-banner').text()).toContain('SLCN-ENET')
+    expect(wrapper.find('.btn-settings-gear').exists()).toBe(false)
     expect(wrapper.find('.rooms-install-card').text()).toContain('Airhelm not installed on your computer yet?')
     expect(wrapper.find('.install-invite-tag').exists()).toBe(true)
     expect(sessionStorage.getItem('airhelm_pending_room_join')).toBe('SLCN-ENET')
@@ -77,13 +79,13 @@ describe('Room invite & install onboarding flow', () => {
     await flushPromises()
 
     expect(wrapper.find('.pending-room-banner').text()).toContain('SLCN-ENET')
-    expect(wrapper.find('.term-invite-badge').exists()).toBe(true)
+    expect(wrapper.find('.invite-inline-label').exists()).toBe(true)
 
     const cmdBefore = wrapper.find('.term-command').text()
     expect(cmdBefore).toContain('curl -fsSL')
     expect(cmdBefore).not.toContain('agent_bin')
 
-    await wrapper.find('.invite-token-input').setValue('TOK-ABC-123')
+    await wrapper.find('.invite-inline-input').setValue('TOK-ABC-123')
     expect(wrapper.find('.term-command').text()).toContain('--enroll-token TOK-ABC-123')
   })
 })

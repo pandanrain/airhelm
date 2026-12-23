@@ -605,10 +605,30 @@ const selectedEngine = ref(
 
 watch(engineOptions, (list) => {
   if (list.length === 0) return
-  if (!list.some(e => e.value === selectedEngine.value)) {
-    const preferred = list.find(e => e.available !== false) || list[0]
+  const hasAvailability = list.some(e => typeof e.available === 'boolean')
+  const isVisibleEngine = (e: EngineInfo) => {
+    const val = (e.value || '').trim().toLowerCase()
+    return e.available === true || (Boolean(val) && !BUILTIN_PLATFORMS.has(val))
+  }
+  const supported = hasAvailability ? list.filter(e => e.available === true) : list
+  const visible = hasAvailability ? list.filter(isVisibleEngine) : list
+  const pool = supported.length > 0 ? supported : list
+  if (!visible.some(e => e.value === selectedEngine.value)) {
+    const preferred = pool[0]
     if (preferred?.value) {
       selectedEngine.value = preferred.value
+    }
+  }
+  if (hasAvailability && visible.length > 0) {
+    const visiblePlatforms = new Set(visible.map(e => mapEngineToPlatform(e.value)))
+    if (!visiblePlatforms.has(platformFilter.value)) {
+      const nextPlatform = mapEngineToPlatform((supported[0] || visible[0]).value)
+      if (nextPlatform) {
+        platformFilter.value = nextPlatform
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('airhelm_platform_filter', nextPlatform)
+        }
+      }
     }
   }
 }, { immediate: true })
@@ -763,17 +783,28 @@ const platformOptions = computed<PlatformOption[]>(() => {
     deepseek: 'tasks.platformDeepseekDesc',
     codebuddy: 'tasks.platformCodebuddyDesc',
   }
-  const opts: PlatformOption[] = PLATFORM_OPTIONS.map(o => ({
-    ...o,
-    desc: builtinDescKey[o.value] ? t(builtinDescKey[o.value]) : o.desc,
-  }))
-  for (const eng of engineOptions.value || []) {
+  const list = engineOptions.value || []
+  const hasAvailability = list.some(e => typeof e.available === 'boolean')
+  const supportedEngines = hasAvailability ? list.filter(e => e.available === true) : list
+  const supportedKeys = new Set(supportedEngines.map(e => (e.value || '').trim().toLowerCase()).filter(Boolean))
+
+  const opts: PlatformOption[] = []
+  for (const o of PLATFORM_OPTIONS) {
+    if (!supportedKeys.has(o.value)) continue
+    opts.push({
+      ...o,
+      desc: builtinDescKey[o.value] ? t(builtinDescKey[o.value]) : o.desc,
+    })
+  }
+  // 已显式安装的外部引擎插件（如 gemini-app）即使当前探测未就绪也保留显示，便于查看状态与历史会话
+  for (const eng of list) {
     const val = (eng.value || '').trim().toLowerCase()
     if (!val || BUILTIN_PLATFORMS.has(val) || opts.some(o => o.value === val)) continue
+    const baseDesc = eng.desc || `External engine plugin (${val})`
     opts.push({
       value: val,
       label: eng.label || val,
-      desc: eng.desc || `External engine plugin (${val})`,
+      desc: eng.available === false && eng.balance ? `${eng.balance} · ${baseDesc}` : baseDesc,
       icon: eng.icon,
     })
   }
@@ -898,6 +929,9 @@ function startChatGlobal() {
 }
 
 const showPlatformSheet = ref(false)
+watch(showPlatformSheet, (visible) => {
+  if (visible) void loadEngines()
+})
 const showPlusActionMenu = ref(false)
 
 function onSelectPlatform(platform: PlatformFilterType) {

@@ -1,88 +1,17 @@
 <template>
-  <div class="platform-sheet-mask" @click.self="close" @keydown.esc.prevent="close">
-    <section class="platform-sheet-content device-manager" role="dialog" aria-modal="true" aria-labelledby="device-manager-title">
-      <div class="sheet-indicator-bar"></div>
+  <div :class="embedded ? 'device-manager-embedded' : 'platform-sheet-mask'" @click.self="!embedded && close()" @keydown.esc.prevent="handleEsc">
+    <section :class="embedded ? 'device-manager is-embedded' : 'platform-sheet-content device-manager'" :role="embedded ? undefined : 'dialog'" :aria-modal="embedded ? undefined : 'true'" aria-labelledby="device-manager-title">
+      <div v-if="!embedded" class="sheet-indicator-bar"></div>
       <header class="sheet-header">
         <h2 id="device-manager-title" ref="heading" tabindex="-1" class="sheet-title">
           {{ editor ? editorTitles[editor.action] : t('devices.title') }}
         </h2>
         <div v-if="!editor" class="device-manager-header-actions">
-          <button v-if="agentAuth.isAdmin" type="button" class="device-manager-action" :title="t('devices.serverInviteTitle')" @click="openEnroll">{{ t('devices.serverInviteBtn') }}</button>
-          <button v-if="agentAuth.hasOwnedDevice" type="button" class="device-manager-action" :title="t('devices.syncTitleAttr')" @click="openSync">{{ t('devices.syncBtn') }}</button>
           <button type="button" class="device-manager-action" :title="t('devices.bindCodeTitle')" @click="emit('pair')">{{ t('devices.bindCodeBtn') }}</button>
         </div>
       </header>
-      <div v-if="editor?.action === 'enroll'" class="device-editor">
-        <p class="device-sync-desc">
-          {{ t('devices.enrollDesc', { mode: enrollMode === 'invite' ? t('devices.enrollGateInvite') : t('devices.enrollGateOpen') }) }}
-        </p>
-        <div class="device-enroll-form">
-          <input v-model="enrollLabel" :placeholder="t('devices.enrollNotePlaceholder')" :disabled="enrollLoading" />
-          <button type="button" class="device-manager-action is-primary" :disabled="enrollLoading" @click="generateEnrollToken">
-            {{ enrollLoading ? t('devices.generating') : t('devices.generateToken') }}
-          </button>
-        </div>
-        <div v-if="enrollResult" class="device-sync-panel">
-          <div class="device-sync-code-box">
-            <span class="device-sync-code-label">{{ t('devices.enrollInstallExpires', { time: enrollRemainingText }) }}</span>
-            <button type="button" class="device-sync-code-btn font-mono" @click="copyText(enrollInstallCommand, t('devices.installCmdCopied'))">
-              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:340px;">{{ enrollResult.token }}</span>
-              <span class="device-sync-copy-tag">{{ t('devices.copyInstall') }}</span>
-            </button>
-          </div>
-          <pre class="device-enroll-cmd font-mono">{{ enrollInstallCommand }}</pre>
-          <div class="device-sync-code-box" style="margin-top: 6px;">
-            <span class="device-sync-code-label">{{ t('devices.alreadyInstalled') }}</span>
-            <button type="button" class="device-manager-action" @click="copyText(enrollCommand, t('devices.runCmdCopied'))">{{ t('devices.copyRunCmd') }}</button>
-          </div>
-          <pre class="device-enroll-cmd font-mono">{{ enrollCommand }}</pre>
-        </div>
-        <div v-if="enrollTokens.length > 0" class="device-enroll-list">
-          <div class="device-sync-code-label">{{ t('devices.pendingTokens', { count: enrollTokens.length }) }}</div>
-          <div v-for="tok in enrollTokens" :key="tok.id" class="session-peer-row">
-            <div class="session-peer-info">
-              <div class="session-peer-title">{{ tok.label || tok.id }}</div>
-              <div class="session-peer-meta font-mono">{{ t('devices.expiresIn', { sec: Math.max(0, tok.expiresAt - nowSec) }) }}</div>
-            </div>
-            <button type="button" class="device-manager-action danger" @click="revokePendingEnrollToken(tok.id)">{{ t('devices.revoke') }}</button>
-          </div>
-        </div>
-        <p v-if="error" role="alert" class="device-manager-error">{{ error }}</p>
-        <div class="device-editor-actions">
-          <button type="button" class="device-manager-action" @click="close">{{ t('common.back') }}</button>
-        </div>
-      </div>
-      <div v-else-if="editor?.action === 'sync'" class="device-editor">
-        <p class="device-sync-desc">
-          {{ t('devices.syncDesc', { count: syncInfo?.deviceCount || agentAuth.devices.length }) }}
-        </p>
-        <div v-if="syncLoading" class="device-sync-loading">{{ t('devices.generatingSync') }}</div>
-        <div v-else-if="syncInfo" class="device-sync-panel">
-          <img v-if="syncInfo.qrDataUrl" :src="syncInfo.qrDataUrl" alt="Browser sync QR code" class="device-sync-qr" />
-          <div class="device-sync-code-box">
-            <span class="device-sync-code-label">{{ t('devices.oneTimeSyncCode', { time: syncRemainingText }) }}</span>
-            <button type="button" class="device-sync-code-btn font-mono" @click="copyText(syncInfo.shortCode, t('devices.syncCodeCopied'))">
-              <span>{{ syncInfo.shortCode }}</span>
-              <span class="device-sync-copy-tag">{{ t('common.copy') }}</span>
-            </button>
-          </div>
-          <div v-if="syncInfo.deviceNames?.length" class="device-sync-devices">
-            {{ t('devices.devicesPrefix', { names: syncInfo.deviceNames.join(' · ') }) }}
-          </div>
-          <div class="device-editor-actions">
-            <button type="button" class="device-manager-action" @click="close">{{ t('common.close') }}</button>
-            <button type="button" class="device-manager-action" @click="generateSyncCode">{{ t('common.refresh') }}</button>
-            <button
-              v-if="syncInfo.syncUrl"
-              type="button"
-              class="device-manager-action is-primary"
-              @click="copyText(syncInfo.syncUrl, t('devices.syncLinkCopied'))"
-            >{{ t('devices.copyLink') }}</button>
-          </div>
-        </div>
-        <p v-if="error" role="alert" class="device-manager-error">{{ error }}</p>
-      </div>
-      <form v-else-if="editor" class="device-editor" @submit.prevent="submit">
+
+      <form v-if="editor" class="device-editor" @submit.prevent="submit">
         <template v-if="editor.action === 'rename'">
           <label for="device-name-input">{{ t('devices.displayNameLabel') }}</label>
           <input id="device-name-input" ref="nameInput" v-model="name" :placeholder="editor.device.hostname" :disabled="saving" />
@@ -210,6 +139,7 @@
           </button>
         </div>
       </form>
+
       <div v-else class="sheet-options-list">
         <div v-for="device in agentAuth.devices" :key="device.deviceId" class="device-option">
           <button
@@ -237,20 +167,60 @@
               <polyline points="20 6 9 17 4 12" />
             </svg>
           </button>
+
           <div class="device-option-actions">
-            <button v-if="agentAuth.isDeviceOwner(device.deviceId)" type="button" class="device-manager-action" @click="edit({ action: 'share', device })">{{ t('devices.shareBadge') }}</button>
             <button
               v-if="agentAuth.isDeviceOwner(device.deviceId)"
               type="button"
               class="device-manager-action"
-              :class="{ 'has-update': device.updateAvailable }"
+              @click="edit({ action: 'share', device })"
+            >{{ t('devices.shareBadge') }}</button>
+            <button
+              v-if="agentAuth.isDeviceOwner(device.deviceId) && device.updateAvailable"
+              type="button"
+              class="device-manager-action has-update"
               @click="edit({ action: 'update', device })"
             >
-              <span v-if="device.updateAvailable" class="update-dot" aria-hidden="true"></span>
-              <span>{{ device.updateAvailable ? t('devices.updateAvailable') : t('devices.updateBtnLabel') }}</span>
+              <span class="update-dot" aria-hidden="true"></span>
+              <span>{{ t('devices.updateAvailable') }}</span>
             </button>
-            <button v-if="agentAuth.isDeviceOwner(device.deviceId)" type="button" class="device-manager-action" @click="edit({ action: 'rename', device })">{{ t('devices.renameBtnLabel') }}</button>
-            <button type="button" class="device-manager-action danger" @click="edit({ action: 'unbind', device })">{{ t('devices.unbindBtnLabel') }}</button>
+            <div class="device-more-wrap" @click.stop>
+              <button
+                type="button"
+                class="device-manager-action device-more-btn"
+                :aria-label="t('devices.moreActions')"
+                :title="t('devices.moreActions')"
+                aria-haspopup="menu"
+                :aria-expanded="moreMenuDeviceId === device.deviceId"
+                @click="toggleMoreMenu(device.deviceId)"
+              >···</button>
+              <div
+                v-if="moreMenuDeviceId === device.deviceId"
+                class="device-more-menu"
+                role="menu"
+              >
+                <button
+                  v-if="agentAuth.isDeviceOwner(device.deviceId)"
+                  type="button"
+                  class="device-more-item"
+                  role="menuitem"
+                  @click="chooseMoreAction({ action: 'rename', device })"
+                >{{ t('devices.renameBtnLabel') }}</button>
+                <button
+                  v-if="agentAuth.isDeviceOwner(device.deviceId) && !device.updateAvailable"
+                  type="button"
+                  class="device-more-item"
+                  role="menuitem"
+                  @click="chooseMoreAction({ action: 'update', device })"
+                >{{ t('devices.checkUpdateMenu') }}</button>
+                <button
+                  type="button"
+                  class="device-more-item is-danger"
+                  role="menuitem"
+                  @click="chooseMoreAction({ action: 'unbind', device })"
+                >{{ t('devices.unbindBtnLabel') }}</button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -297,33 +267,6 @@
             </div>
           </div>
         </div>
-
-        <div v-if="agentAuth.isAdmin" class="authorized-sessions-section">
-          <div class="authorized-sessions-head">
-            <span class="authorized-sessions-title">{{ t('devices.enrolledDevices', { count: adminDevices.length }) }}</span>
-            <button type="button" class="btn-sessions-refresh" :disabled="adminDevicesLoading" @click="loadAdminDevices">
-              {{ adminDevicesLoading ? t('common.loading') : t('common.refresh') }}
-            </button>
-          </div>
-          <div v-for="dev in adminDevices" :key="dev.deviceId" class="session-peer-row">
-            <div class="session-peer-info">
-              <div class="session-peer-title">
-                <span>{{ dev.hostname || dev.deviceId }}</span>
-                <span v-if="dev.isSelf" class="session-current-badge">{{ t('devices.mineBadge') }}</span>
-              </div>
-              <div class="session-peer-meta font-mono">
-                {{ dev.online ? t('common.online') : t('common.offline') }} · {{ t('devices.sessionCount', { count: dev.sessionCount }) }} · {{ dev.deviceId }}
-              </div>
-            </div>
-            <button
-              v-if="!dev.isSelf"
-              type="button"
-              class="device-manager-action danger"
-              :disabled="adminDevicesLoading"
-              @click="kickAdminDevice(dev)"
-            >{{ t('devices.kickBtn') }}</button>
-          </div>
-        </div>
       </div>
     </section>
   </div>
@@ -332,36 +275,29 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
-  createAdminEnrollToken,
-  deleteAdminEnrollToken,
-  getAdminDevices,
-  getAdminEnrollTokens,
   getAgentPairSessions,
   getAgentUpdateStatus,
   requestAgentUpdate,
-  revokeAdminDevice,
   revokeAgentPair,
   startAgentDeviceShare,
-  startAgentPairSync,
   updateAgentPairGrant,
-  type AdminDeviceInfo,
   type AgentUpdateStatus,
-  type CreateEnrollTokenResponse,
   type DeviceGrant,
-  type EnrollTokenInfo,
   type PairedDeviceInfo,
   type PairedSessionSummary,
-  type PairStartResponse,
-  type PairSyncStartResponse
+  type PairStartResponse
 } from '@agent/api/agent'
 import { deviceDisplayName, useAgentAuthStore } from '@agent/stores/agentAuth'
 import { toast } from '@agent/utils/toast'
 import { t } from '@agent/i18n'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   availableRepos?: string[]
   availableEngines?: string[]
-}>()
+  embedded?: boolean
+}>(), {
+  embedded: false,
+})
 
 const emit = defineEmits<{
   close: []
@@ -372,15 +308,38 @@ const emit = defineEmits<{
 const agentAuth = useAgentAuthStore()
 const heading = ref<HTMLHeadingElement>()
 const nameInput = ref<HTMLInputElement>()
+const moreMenuDeviceId = ref<string | null>(null)
+
+function toggleMoreMenu(deviceId: string) {
+  moreMenuDeviceId.value = moreMenuDeviceId.value === deviceId ? null : deviceId
+}
+
+function closeMoreMenu() {
+  moreMenuDeviceId.value = null
+}
+
+function chooseMoreAction(item: DeviceEditor) {
+  moreMenuDeviceId.value = null
+  void edit(item)
+}
+
+function handleEsc() {
+  if (moreMenuDeviceId.value) {
+    moreMenuDeviceId.value = null
+    return
+  }
+  if (!props.embedded) {
+    void close()
+  }
+}
+
 const editorTitles = computed(() => ({
   rename: t('devices.renameTitle'),
   unbind: t('devices.unbindTitle'),
   update: t('devices.updateTitle'),
   share: t('devices.shareTitle'),
-  sync: t('devices.syncTitle'),
   revokeBrowser: t('devices.revokeBrowserTitle'),
   editGrant: t('devices.editGrantTitle'),
-  enroll: t('devices.enrollTitle')
 }))
 const editorSubmitLabels = computed(() => ({
   rename: t('devices.saveBtn'),
@@ -388,13 +347,13 @@ const editorSubmitLabels = computed(() => ({
   update: t('devices.updateBtn'),
   share: t('devices.shareBtn'),
   revokeBrowser: t('devices.revokeBtn'),
-  editGrant: t('devices.saveScopeBtn')
+  editGrant: t('devices.saveScopeBtn'),
 }))
 type DeviceEditor =
   | { action: 'rename' | 'unbind' | 'update' | 'share'; device: PairedDeviceInfo }
   | { action: 'revokeBrowser'; session: PairedSessionSummary }
   | { action: 'editGrant'; session: PairedSessionSummary; deviceId: string }
-const editor = ref<DeviceEditor | { action: 'sync' } | { action: 'enroll' }>()
+const editor = ref<DeviceEditor>()
 const name = ref('')
 const grantCeiling = ref<'read-only' | 'ask' | 'auto'>('read-only')
 const approvalCeilingOptions = computed<Array<{ value: 'read-only' | 'ask' | 'auto'; label: string; hint: string }>>(() => [
@@ -465,39 +424,10 @@ const saving = ref(false)
 const error = ref('')
 let editTrigger: HTMLElement | null = null
 const updateStatus = ref<AgentUpdateStatus>()
-const syncInfo = ref<PairSyncStartResponse | null>(null)
-const syncLoading = ref(false)
 const peerSessions = ref<PairedSessionSummary[]>([])
 const sessionsLoading = ref(false)
-const enrollMode = ref<'invite' | 'open'>('open')
-const enrollTokens = ref<EnrollTokenInfo[]>([])
-const enrollLabel = ref('')
-const enrollLoading = ref(false)
-const enrollResult = ref<CreateEnrollTokenResponse | null>(null)
-const adminDevices = ref<AdminDeviceInfo[]>([])
-const adminDevicesLoading = ref(false)
 const nowSec = ref(Math.floor(Date.now() / 1000))
-let syncClock: number | null = null
-const syncRemainingText = computed(() => {
-  if (!syncInfo.value?.expiresAt) return ''
-  const left = Math.max(0, syncInfo.value.expiresAt - nowSec.value)
-  return left > 0 ? t('devices.expiresInSec', { sec: left }) : t('devices.expired')
-})
-const enrollRemainingText = computed(() => {
-  if (!enrollResult.value?.info?.expiresAt) return ''
-  const left = Math.max(0, enrollResult.value.info.expiresAt - nowSec.value)
-  return left > 0 ? `${left}s` : t('devices.expired')
-})
-const enrollCommand = computed(() => {
-  if (!enrollResult.value?.token) return ''
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://your-server'
-  return `airhelm up --server ${origin} --enroll-token ${enrollResult.value.token}`
-})
-const enrollInstallCommand = computed(() => {
-  if (!enrollResult.value?.token) return ''
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://your-server'
-  return `curl -fsSL ${origin}/install.sh | sh -s -- --enroll-token ${enrollResult.value.token}`
-})
+let shareClock: number | null = null
 const updateInProgress = computed(() => ['queued', 'updating', 'restarting'].includes(updateStatus.value?.status || ''))
 const canUpdate = computed(() => Boolean(
   updateStatus.value?.online && updateStatus.value.supported && !updateInProgress.value &&
@@ -522,84 +452,8 @@ const updateMessage = computed(() => {
 onMounted(() => {
   heading.value?.focus()
   void loadPeerSessions()
-  if (agentAuth.isAdmin) {
-    void loadAdminDevices()
-  }
+  document.addEventListener('click', closeMoreMenu)
 })
-
-async function loadAdminDevices() {
-  if (!agentAuth.isAdmin) return
-  adminDevicesLoading.value = true
-  try {
-    const res = await getAdminDevices()
-    adminDevices.value = Array.isArray(res?.devices) ? res.devices : []
-  } catch {
-  } finally {
-    adminDevicesLoading.value = false
-  }
-}
-
-async function kickAdminDevice(dev: AdminDeviceInfo) {
-  adminDevicesLoading.value = true
-  try {
-    await revokeAdminDevice(dev.deviceId)
-    adminDevices.value = adminDevices.value.filter((d) => d.deviceId !== dev.deviceId)
-    toast.success(t('devices.kickedToast', { name: dev.hostname || dev.deviceId }))
-  } catch (err: any) {
-    toast.error(err?.message || t('devices.kickFailed'))
-  } finally {
-    adminDevicesLoading.value = false
-  }
-}
-
-async function loadEnrollTokens() {
-  try {
-    const res = await getAdminEnrollTokens()
-    enrollMode.value = res.enrollMode
-    enrollTokens.value = Array.isArray(res.tokens) ? res.tokens : []
-  } catch {}
-}
-
-async function openEnroll() {
-  editTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  editor.value = { action: 'enroll' }
-  enrollResult.value = null
-  error.value = ''
-  nowSec.value = Math.floor(Date.now() / 1000)
-  if (syncClock === null) {
-    syncClock = window.setInterval(() => {
-      nowSec.value = Math.floor(Date.now() / 1000)
-    }, 1000)
-  }
-  await nextTick()
-  heading.value?.focus()
-  await loadEnrollTokens()
-}
-
-async function generateEnrollToken() {
-  enrollLoading.value = true
-  error.value = ''
-  try {
-    enrollResult.value = await createAdminEnrollToken(enrollLabel.value.trim() || undefined, 10)
-    enrollLabel.value = ''
-    nowSec.value = Math.floor(Date.now() / 1000)
-    await loadEnrollTokens()
-  } catch (err: any) {
-    error.value = err?.message || t('devices.enrollGenFailed')
-  } finally {
-    enrollLoading.value = false
-  }
-}
-
-async function revokePendingEnrollToken(id: string) {
-  try {
-    await deleteAdminEnrollToken(id)
-    enrollTokens.value = enrollTokens.value.filter((t) => t.id !== id)
-    toast.success(t('devices.tokenRevoked'))
-  } catch (err: any) {
-    toast.error(err?.message || t('devices.revokeTokenFailed'))
-  }
-}
 
 async function loadPeerSessions() {
   sessionsLoading.value = true
@@ -667,37 +521,12 @@ watch(editor, (item, _, onCleanup) => {
 })
 
 onUnmounted(() => {
-  if (syncClock !== null) {
-    window.clearInterval(syncClock)
-    syncClock = null
+  document.removeEventListener('click', closeMoreMenu)
+  if (shareClock !== null) {
+    window.clearInterval(shareClock)
+    shareClock = null
   }
 })
-
-async function generateSyncCode() {
-  syncLoading.value = true
-  error.value = ''
-  try {
-    syncInfo.value = await startAgentPairSync()
-    nowSec.value = Math.floor(Date.now() / 1000)
-    if (syncClock === null) {
-      syncClock = window.setInterval(() => {
-        nowSec.value = Math.floor(Date.now() / 1000)
-      }, 1000)
-    }
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : t('devices.syncGenFailed')
-  } finally {
-    syncLoading.value = false
-  }
-}
-
-async function openSync() {
-  editTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  editor.value = { action: 'sync' }
-  await nextTick()
-  heading.value?.focus()
-  await generateSyncCode()
-}
 
 function copyText(text: string, okMsg: string) {
   navigator.clipboard?.writeText(text).then(() => {
@@ -767,15 +596,14 @@ async function edit(item: DeviceEditor) {
 async function close() {
   if (saving.value) return
   if (!editor.value) {
-    emit('close')
+    if (!props.embedded) emit('close')
     return
   }
   editor.value = undefined
-  syncInfo.value = null
   shareResult.value = null
-  if (syncClock !== null) {
-    window.clearInterval(syncClock)
-    syncClock = null
+  if (shareClock !== null) {
+    window.clearInterval(shareClock)
+    shareClock = null
   }
   await nextTick()
   if (editTrigger?.isConnected) editTrigger.focus()
@@ -784,7 +612,7 @@ async function close() {
 
 async function submit() {
   const item = editor.value
-  if (!item || item.action === 'sync' || item.action === 'enroll' || saving.value) return
+  if (!item || saving.value) return
   const { action } = item
   if (action === 'update' && !canUpdate.value) return
   const cleanName = name.value.trim()
@@ -833,8 +661,8 @@ async function submit() {
         }
       })
       nowSec.value = Math.floor(Date.now() / 1000)
-      if (syncClock === null) {
-        syncClock = window.setInterval(() => {
+      if (shareClock === null) {
+        shareClock = window.setInterval(() => {
           nowSec.value = Math.floor(Date.now() / 1000)
         }, 1000)
       }
@@ -869,3 +697,83 @@ async function submit() {
   }
 }
 </script>
+
+<style scoped>
+.device-manager-embedded {
+  width: 100%;
+}
+
+.device-manager.is-embedded {
+  width: 100%;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+
+.device-manager.is-embedded .sheet-header {
+  padding: 0 0 12px;
+}
+
+.device-manager.is-embedded .sheet-options-list {
+  max-height: none;
+  overflow: visible;
+  padding: 0;
+}
+
+.device-more-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.device-more-btn {
+  min-width: 32px;
+  padding: 0 8px !important;
+  letter-spacing: 0.08em;
+}
+
+.device-more-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  min-width: 148px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--agent-surface, #ffffff);
+  border: 1px solid var(--agent-border, #e5e7eb);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.device-more-item {
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--agent-text, #111827);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.device-more-item:hover {
+  background: var(--agent-soft, #f3f4f6);
+}
+
+.device-more-item.is-danger {
+  color: var(--agent-red-text, #dc2626);
+}
+
+.device-more-item.is-danger:hover {
+  background: rgba(239, 68, 68, 0.08);
+}
+</style>

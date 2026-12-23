@@ -124,6 +124,28 @@ func (s *Server) HandlePostAssetUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	targetDevID := devID
+	if targetDevID == "" && taskID != "" {
+		targetDevID = s.broker.GetTaskDevice(taskID)
+	}
+	if targetDevID == "" && sess != nil {
+		if active := sess.ActiveDeviceIDs(); len(active) > 0 {
+			targetDevID = active[0]
+		}
+	}
+	if s.cfg.Hooks != nil && s.cfg.Hooks.AllowAssetUpload != nil && targetDevID != "" {
+		var used int64
+		if sizer, ok := s.cfg.AssetStore.(interface{ KeySizeBytes(string) int64 }); ok {
+			for _, k := range s.broker.DeviceAssetKeys(targetDevID) {
+				used += sizer.KeySizeBytes(k)
+			}
+		}
+		if err := s.cfg.Hooks.AllowAssetUpload(targetDevID, used, int64(len(data))); err != nil {
+			writeError(w, http.StatusRequestEntityTooLarge, err.Error())
+			return
+		}
+	}
+
 	key, viewURL, err := s.cfg.AssetStore.UploadDirect(r.Context(), taskID, header.Filename, data, contentType)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -134,7 +156,7 @@ func (s *Server) HandlePostAssetUpload(w http.ResponseWriter, r *http.Request) {
 	if sess != nil {
 		sessID = sess.SessionID
 	}
-	s.broker.RegisterAsset(key, devID, sessID, taskID)
+	s.broker.RegisterAsset(key, targetDevID, sessID, taskID)
 
 	writeSuccess(w, map[string]any{
 		"key":        key,

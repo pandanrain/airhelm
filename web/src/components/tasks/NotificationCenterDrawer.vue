@@ -1,19 +1,20 @@
 <template>
   <transition name="nd-fade">
     <div
-      v-if="modelValue"
-      class="nd-mask"
-      @click="close"
-      @keydown.esc.prevent="close"
+      v-if="isOpen"
+      :class="embedded ? 'nd-embedded-wrap' : 'nd-mask'"
+      @click="!embedded && close()"
+      @keydown.esc.prevent="!embedded && close()"
     >
       <section
         class="nd-sheet"
-        role="dialog"
-        aria-modal="true"
+        :class="{ 'is-embedded': embedded }"
+        :role="embedded ? undefined : 'dialog'"
+        :aria-modal="embedded ? undefined : 'true'"
         :aria-label="t('notifyDrawer.title')"
         @click.stop
       >
-        <div class="nd-drag-handle" aria-hidden="true"></div>
+        <div v-if="!embedded" class="nd-drag-handle" aria-hidden="true"></div>
 
         <header class="nd-header">
           <div class="nd-header-left">
@@ -28,6 +29,7 @@
           </div>
 
           <button
+            v-if="!embedded"
             type="button"
             class="nd-close-btn"
             :aria-label="t('common.close')"
@@ -41,16 +43,16 @@
         </header>
 
         <div class="nd-body">
-          <!-- 1. 浏览器与后台推送配置 -->
+          <!-- 1. 通知推送配置 -->
           <section class="nd-card">
             <div class="nd-card-head">
               <div class="nd-card-info">
-                <h3 class="nd-section-title">{{ t('notifyDrawer.sectionPush') }}</h3>
+                <h3 class="nd-section-title">{{ isDesktopApp ? t('notifyDrawer.sectionDesktopPush') : t('notifyDrawer.sectionPush') }}</h3>
                 <p class="nd-status-desc">{{ alertsStatusText }}</p>
               </div>
               <div v-if="alertsSupported" class="nd-card-actions">
                 <button
-                  v-if="alertsEffectiveOn && webPushSubscribed"
+                  v-if="alertsEffectiveOn && (isDesktopApp || webPushSubscribed)"
                   type="button"
                   class="nd-btn"
                   :disabled="testingPush"
@@ -59,7 +61,7 @@
                   {{ testingPush ? t('devices.sendingTest') : t('devices.testBtn') }}
                 </button>
                 <button
-                  v-else-if="alertsEffectiveOn"
+                  v-else-if="alertsEffectiveOn && !isDesktopApp"
                   type="button"
                   class="nd-btn is-primary"
                   :disabled="retryingPush"
@@ -78,12 +80,12 @@
               </div>
             </div>
 
-            <div v-if="alertsEffectiveOn && !webPushSubscribed && webPushError" class="nd-alert is-warn">
+            <div v-if="!isDesktopApp && alertsEffectiveOn && !webPushSubscribed && webPushError" class="nd-alert is-warn">
               {{ webPushError }}
             </div>
 
             <!-- 权限 / iOS 引导卡片 -->
-            <div v-if="iosHomeScreenRequired" class="nd-guide">
+            <div v-if="!isDesktopApp && iosHomeScreenRequired" class="nd-guide">
               <div class="nd-guide-title">{{ t('notifyDrawer.guideIosTitle') }}</div>
               <ol class="nd-guide-steps">
                 <li>{{ t('notifyDrawer.guideIosStep1') }}</li>
@@ -92,11 +94,24 @@
               </ol>
             </div>
 
+            <div v-else-if="alertPermission === 'denied' && isDesktopApp" class="nd-guide is-blocked">
+              <div class="nd-guide-title">{{ t('notifyDrawer.guideDesktopBlockedTitle') }}</div>
+              <p class="nd-guide-desc">{{ t('notifyDrawer.guideDesktopBlockedStep') }}</p>
+              <div style="margin-top: 8px;">
+                <button type="button" class="nd-btn" @click="openDesktopNotificationSettings">
+                  {{ t('notifyDrawer.openSystemSettings') }}
+                </button>
+              </div>
+            </div>
+
             <div v-else-if="alertPermission === 'denied'" class="nd-guide is-blocked">
               <div class="nd-guide-title">{{ t('notifyDrawer.guideBlockedTitle') }}</div>
               <p class="nd-guide-desc">{{ t('notifyDrawer.guideBlockedStep') }}</p>
             </div>
           </section>
+
+          <!-- 可选插槽：嵌入 Webhook 等其他通知渠道配置（位于最近任务提醒列表上方） -->
+          <slot name="after-push"></slot>
 
           <!-- 2. 最近任务提醒（待审批 + 未读） -->
           <section class="nd-recent-section">
@@ -192,13 +207,18 @@ import { toast } from '@agent/utils/toast'
 import { formatRelativeTime, t } from '@agent/i18n'
 
 const props = withDefaults(defineProps<{
-  modelValue: boolean
+  modelValue?: boolean
   tasks?: AgentTask[]
   isTaskUnread?: (task: AgentTask) => boolean
   formatTaskTitle?: (task: AgentTask) => string
+  embedded?: boolean
 }>(), {
+  modelValue: false,
   tasks: () => [],
+  embedded: false,
 })
+
+const isOpen = computed(() => props.embedded || props.modelValue)
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: boolean): void
@@ -232,10 +252,18 @@ function getAlertVersion(task: AgentTask): string {
   return `${String(task.updatedAt || task.createdAt || '')}|${String(task.status || '').toUpperCase()}|${task.pendingApproval ? '1' : '0'}`
 }
 
+function getDesktopNotifyBridge() {
+  if (typeof window === 'undefined') return null
+  const bridge = (window as any).airhelmDesktop
+  if (bridge && typeof bridge.getNotificationPermission === 'function') return bridge
+  return null
+}
+
+const isDesktopApp = Boolean(getDesktopNotifyBridge())
 const dismissedAlerts = ref<Record<string, string>>(loadDismissedAlerts())
-const alertsSupported = canUseBrowserNotifications()
-const iosHomeScreenRequired = isIOSHomeScreenRequired()
-const alertPermission = ref(getNotificationPermission())
+const alertsSupported = isDesktopApp || canUseBrowserNotifications()
+const iosHomeScreenRequired = !isDesktopApp && isIOSHomeScreenRequired()
+const alertPermission = ref(isDesktopApp ? 'default' : getNotificationPermission())
 const testingPush = ref(false)
 const retryingPush = ref(false)
 
@@ -251,7 +279,7 @@ const statusBadge = computed(() => {
     return { cls: 'is-blocked', label: t('notifyDrawer.statusBlocked') }
   }
   if (alertsEffectiveOn.value) {
-    return webPushSubscribed.value
+    return (isDesktopApp || webPushSubscribed.value)
       ? { cls: 'is-ok', label: t('notifyDrawer.statusActive') }
       : { cls: 'is-warn', label: t('notifyDrawer.statusWarn') }
   }
@@ -259,6 +287,11 @@ const statusBadge = computed(() => {
 })
 
 const alertsStatusText = computed(() => {
+  if (isDesktopApp) {
+    if (alertPermission.value === 'denied') return t('notifyDrawer.desktopBlockedDesc')
+    if (alertsEffectiveOn.value) return t('notifyDrawer.desktopActiveDesc')
+    return t('notifyDrawer.desktopDefaultDesc')
+  }
   if (iosHomeScreenRequired) return t('devices.alertsIosTip')
   if (!alertsSupported) return t('devices.alertsUnsupported')
   if (alertPermission.value === 'denied') return t('devices.alertsBlocked')
@@ -372,15 +405,36 @@ const groupedAlertSections = computed<AlertGroupSection[]>(() => {
     .map((def) => ({ ...def, items: buckets[def.key] }))
 })
 
+async function refreshDesktopPermission() {
+  const bridge = getDesktopNotifyBridge()
+  if (!bridge) return
+  try {
+    const res = await bridge.getNotificationPermission()
+    if (res?.permission) {
+      alertPermission.value = res.permission
+    }
+  } catch {}
+}
+
+function openDesktopNotificationSettings() {
+  const bridge = getDesktopNotifyBridge()
+  bridge?.openNotificationSettings?.()
+}
+
 watch(
-  () => props.modelValue,
+  isOpen,
   (open) => {
     if (!open) return
+    if (isDesktopApp) {
+      void refreshDesktopPermission()
+      return
+    }
     alertPermission.value = getNotificationPermission()
     if (alertsEffectiveOn.value && !webPushSubscribed.value) {
       void ensureWebPushSubscription()
     }
-  }
+  },
+  { immediate: true }
 )
 
 function close() {
@@ -389,7 +443,9 @@ function close() {
 
 function handleOpenTask(task: AgentTask) {
   emit('open-task', task)
-  close()
+  if (!props.embedded) {
+    close()
+  }
 }
 
 function handleDismissAlert(task: AgentTask) {
@@ -430,6 +486,20 @@ async function sendTestPush() {
   if (testingPush.value) return
   testingPush.value = true
   try {
+    if (isDesktopApp) {
+      const bridge = getDesktopNotifyBridge()
+      const res = await bridge?.showNotification?.(
+        t('notifyDrawer.desktopTestTitle'),
+        t('notifyDrawer.desktopTestBody'),
+        'airhelm-test'
+      )
+      if (res?.ok) {
+        toast.success(t('notifyDrawer.desktopTestSent'))
+      } else {
+        toast.error(res?.error || t('devices.testPushFailed'))
+      }
+      return
+    }
     const res = await postWebPushTest()
     toast.success(t('devices.testPushSent', { sent: res.sent, total: res.total }))
   } catch (err: any) {
@@ -446,13 +516,13 @@ async function toggleAlerts() {
   if (res.ok) {
     if (!next) {
       toast.success(t('devices.alertsDisabledToast'))
-    } else if (res.webPush) {
+    } else if (isDesktopApp || res.webPush) {
       toast.success(t('devices.alertsEnabledToast'))
     } else {
       toast.warning(webPushError.value || t('devices.alertsEnabledWarnToast'))
     }
   } else if (res.permission === 'denied') {
-    toast.warning(t('devices.alertsBlockedToast'))
+    toast.warning(isDesktopApp ? t('notifyDrawer.desktopBlockedDesc') : t('devices.alertsBlockedToast'))
   } else if (res.permission === 'unsupported') {
     toast.warning(t('devices.alertsUnsupportedToast'))
   }
@@ -472,6 +542,10 @@ async function toggleAlerts() {
   align-items: flex-end;
 }
 
+.nd-embedded-wrap {
+  width: 100%;
+}
+
 .nd-sheet {
   width: 100%;
   max-width: 760px;
@@ -487,6 +561,19 @@ async function toggleAlerts() {
   flex-direction: column;
   overflow: hidden;
   box-sizing: border-box;
+}
+
+.nd-sheet.is-embedded {
+  max-width: none;
+  max-height: none;
+  border: 1px solid var(--agent-border, #e5e7eb);
+  border-radius: 14px;
+  box-shadow: none;
+}
+
+.nd-sheet.is-embedded .nd-body {
+  overflow: visible;
+  padding-bottom: 18px;
 }
 
 .nd-drag-handle {

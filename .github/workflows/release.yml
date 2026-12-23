@@ -63,6 +63,7 @@ jobs:
             rm -rf "$stage"
           done
           (cd dist && sha256sum *.tar.gz > checksums.txt)
+          OUT_DIR="$(pwd)/dist" VERSION="${VERSION}" COMMIT="${COMMIT}" bash scripts/build-windows-desktop.sh
           bash scripts/generate-homebrew-formula.sh "${GITHUB_REF_NAME}" dist "${GITHUB_REPOSITORY}"
 
       - name: Create GitHub Release
@@ -90,6 +91,45 @@ jobs:
             git commit -m "airhelm ${GITHUB_REF_NAME}"
             git push
           fi
+
+  desktop-macos:
+    needs: release
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build web console
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+
+      - name: Build macOS desktop menu bar apps (arm64 & amd64)
+        env:
+          VERSION: ${{ github.ref_name }}
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          APPLE_NOTARY_PROFILE: ${{ secrets.APPLE_NOTARY_PROFILE }}
+        run: |
+          CLEAN_VER="${VERSION#v}"
+          mkdir -p dist-desktop
+          VERSION="${CLEAN_VER}" ARCH="arm64" OUT_DIR="$(pwd)/dist-desktop" bash scripts/build-macos-app.sh
+          VERSION="${CLEAN_VER}" ARCH="x86_64" OUT_DIR="$(pwd)/dist-desktop" bash scripts/build-macos-app.sh
+
+      - name: Attach macOS desktop installers to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist-desktop/Airhelm-darwin-*.dmg
+            dist-desktop/Airhelm-darwin-*.zip
 
   docker:
     needs: release

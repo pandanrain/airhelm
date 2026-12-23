@@ -2,9 +2,9 @@
 
 # Airhelm
 
-**Stop babysitting Claude Code & Codex at your desk.**
+**Local-first control plane for Claude Code, Codex & coding agents — with a pocket mobile companion.**
 
-Steer, approve, review diffs, and ship from your phone — self-hosted, mobile-first PWA control plane where **your code never leaves your machine**.
+Run on your computer as a **Desktop App** or **CLI daemon**, then pair your **phone** anytime to steer sessions, approve risky writes, review diffs, and ship — **your code never leaves your machine**.
 
 [![CI](https://github.com/pandanrain/airhelm/actions/workflows/ci.yml/badge.svg)](https://github.com/pandanrain/airhelm/actions/workflows/ci.yml)
 [![Release](https://github.com/pandanrain/airhelm/actions/workflows/release.yml/badge.svg)](https://github.com/pandanrain/airhelm/actions/workflows/release.yml)
@@ -12,21 +12,34 @@ Steer, approve, review diffs, and ship from your phone — self-hosted, mobile-f
 
 **English** | [简体中文](README.zh-CN.md)
 
-[Quick Start](#quick-start-2-minutes-zero-server) · [Why Airhelm](#why-airhelm-vs-mobile-ssh--tmux) · [Core Features](#core-features) · [Security](#security--trust-model) · [Engines](#supported-engines) · [Docs](#advanced-deployment--reference)
+**[Download Desktop App (macOS & Windows)](https://github.com/pandanrain/airhelm/releases)** · [Quick Start](#quick-start-2-minutes) · [Why Airhelm](#why-airhelm-vs-mobile-ssh--tmux) · [Core Features](#core-features) · [Security](#security--trust-model) · [Engines](#supported-engines) · [Docs](#advanced-deployment--reference)
 
 </div>
 
 ---
 
-## Mobile Workflow Preview
+## Mobile Companion Preview
 
 https://github.com/user-attachments/assets/c6cd5a76-5ef3-4184-b602-6e39d590deae
 
 ---
 
-## Quick Start (2 Minutes, Zero Server)
+## Quick Start (2 Minutes)
 
-No VPS, no Docker, and no port forwarding required. Install the static binary (macOS & Linux) and launch in one command:
+Airhelm has two layers: **run it on your computer** (Desktop App or CLI daemon) and **optionally pair your phone** as a zero-install mobile companion.
+
+### Step 1 — Start Airhelm on Your Machine (Choose One)
+
+#### Option A: Desktop App *(Recommended · macOS & Windows)*
+Zero terminal setup. Includes the built-in local relay, menu bar / tray icon, and native desktop notifications. Download from [GitHub Releases](https://github.com/pandanrain/airhelm/releases):
+- **macOS (Apple Silicon M1–M4)**: `Airhelm-darwin-arm64.dmg`
+- **macOS (Intel)**: `Airhelm-darwin-amd64.dmg`
+- **Windows (x64)**: `airhelm-desktop-windows-amd64.zip`
+
+Double-click to launch — first run defaults to Local Mode with 1-click auto-pair (or switch to a remote relay anytime) and auto-discovers your local Git repos and installed coding CLIs (`claude`, `codex`, `agy`, `deepseek`, `codebuddy`, plus `~/.airhelm/engines/*`).
+
+#### Option B: CLI / Headless Daemon *(macOS, Linux & SSH Servers)*
+No VPS, Docker, or port forwarding required. Install the static binary and launch in one command:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/pandanrain/airhelm/main/scripts/install.sh | sh
@@ -38,12 +51,15 @@ airhelm up
 airhelm up -d --tunnel=tailscale
 ```
 
-**What `airhelm up` does automatically:**
-1. Discovers your local Git repos and installed CLIs (`claude`, `codex`, `agy`, `deepseek`, `codebuddy`, plus `~/.airhelm/engines/*`) with `ask` approval safety enabled by default.
-2. Starts the embedded Web/PWA console & relay (`0.0.0.0:6790`) together with the local daemon in a single process.
-3. Prints your URL, QR code, and 8-character pairing code — scan with your phone and start steering immediately. Run `airhelm down` anytime to stop.
+`airhelm up` starts the embedded Web/PWA console & relay (`0.0.0.0:6790`) together with the local daemon in a single process, with `ask` approval safety enabled by default. Run `airhelm down` anytime to stop.
 
-> Prefer Docker, Homebrew, or building from source? See [Deployment Options](#advanced-deployment--reference) below.
+### Step 2 — Pair Your Phone *(Mobile Companion · Optional)*
+
+Whether you run the **Desktop App** or **CLI**, your phone connects as a zero-install PWA companion:
+1. Open **Settings → Phone Pairing** in the Desktop App (or check the QR code / 8-character code printed by `airhelm up` / `airhelm pair`).
+2. Scan the QR code on your phone and tap **Add to Home Screen** for native-like mobile UX and Web Push alerts.
+
+> Need Docker, a shared team relay (`airhelm-server`), Homebrew, or building from source? See [Advanced Deployment & Reference](#advanced-deployment--reference) below.
 
 ---
 
@@ -229,7 +245,7 @@ notifications:
 | `airhelm up [-d]` | **One-command start**: auto-configures workspace/engines, starts built-in relay + daemon, prints pairing QR/code (`-d` registers OS auto-start; supports `--tunnel`, `--addr`, `--server`, `--engine`, `--mode`, `--local-only`). |
 | `airhelm down` | Gracefully stop Airhelm and remove background auto-start service. |
 | `airhelm [status]` | Show daemon status, Local/Remote URLs, PID, and active tasks. |
-| `airhelm pair` | Show QR/short code (`--server <url>`), `--share` scoped/revocable sharing (`--repos`, `--engines`, `--ceiling`), `pair list`, `pair revoke [id]`. |
+| `airhelm pair` | Show QR/short code (`--server <url>`), `--share` scoped/revocable sharing (`--repos`, `--engines`, `--mode read-only\|ask\|auto`, `--ttl`), `pair list`, `pair revoke [id]`. |
 | `airhelm logs` | Tail live daemon logs (`tail -f`). |
 | `airhelm restart` | Restart background service smoothly. |
 | `airhelm update` | Self-update `airhelm` binary and restart cleanly. |
@@ -291,8 +307,14 @@ web_dir: ""                      # Optional built frontend dir overriding the em
 vapid_subject: ""                # Optional mailto:/https:// subject for PWA Web Push VAPID
 bootstrap_secret: ""             # Optional X-Agent-Bootstrap-Token (or AGENT_BOOTSTRAP_SECRET env)
 enroll_mode: "open"              # "open" (TOFU) | "invite" (requires one-time enroll tokens)
-admin_devices: []                # Device IDs granted server admin capabilities
-admin_sessions: []               # Session IDs granted server admin capabilities
+```
+
+When `enroll_mode: "invite"` is enabled, issue and manage one-time tokens directly on the server host (hot-loaded, no restart required):
+
+```bash
+airhelm-server invite "alice" -ttl 30m   # mint a one-time enroll token
+airhelm-server invite ls                  # list active tokens
+airhelm-server invite rm <id>             # revoke a token
 ```
 
 </details>

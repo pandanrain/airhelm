@@ -1,4 +1,4 @@
-.PHONY: all help build build-all build-web test clean install up-remote deploy codesign-setup
+.PHONY: all help build build-all build-web desktop-macos desktop-windows test clean install up-remote deploy codesign-setup
 
 REMOTE_DIR       ?= $(HOME)/.airhelm-public
 VERSION          ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo dev)
@@ -8,7 +8,7 @@ LDFLAGS          := -s -w -X main.buildVersion=$(VERSION) -X main.buildCommit=$(
 all: build
 
 help: ## 显示常用命令
-	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  make %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  make %-15s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 # ── Build & Test ──────────────────────────────────────────────────────────
 build: build-web ## 构建前端与 bin/airhelm、bin/airhelm-server
@@ -16,6 +16,12 @@ build: build-web ## 构建前端与 bin/airhelm、bin/airhelm-server
 	@CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o bin/airhelm ./cmd/airhelm
 	@CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o bin/airhelm-server ./cmd/airhelm-server
 	@echo "✓ Built bin/airhelm and bin/airhelm-server ($(VERSION))"
+
+desktop-macos: build-web ## 构建 macOS 菜单栏桌面版 (Airhelm.app + DMG/ZIP)
+	@VERSION="$(VERSION)" bash scripts/build-macos-app.sh
+
+desktop-windows: ## 构建 Windows 托盘桌面版 (AirhelmDesktop.exe + ZIP)
+	@VERSION="$(VERSION)" COMMIT="$(COMMIT)" bash scripts/build-windows-desktop.sh
 
 build-all: build-web ## 交叉编译四平台产物至 bin/dist/
 	@mkdir -p bin/dist

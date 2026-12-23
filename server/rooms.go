@@ -102,10 +102,12 @@ func (b *Broker) SubscribeRoom(roomID, sessionID string) (<-chan roomEvent, <-ch
 	sub := &roomSubscription{
 		roomID:    roomID,
 		sessionID: sessionID,
+		createdAt: time.Now(),
 		ch:        ch,
 		revoked:   make(chan struct{}),
 	}
 	b.subscribersMu.Lock()
+	b.enforceSessionSSELimitLocked(sessionID)
 	if b.roomSubscribers[roomID] == nil {
 		b.roomSubscribers[roomID] = make(map[*roomSubscription]bool)
 	}

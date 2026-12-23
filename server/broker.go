@@ -40,6 +40,7 @@ type sessionDeviceKey struct {
 
 type subscription struct {
 	sessionID      string
+	createdAt      time.Time
 	ch             chan *proto.Task
 	allowedDevices map[string]bool
 	revoked        chan struct{}
@@ -60,6 +61,7 @@ type roomEvent struct {
 type roomSubscription struct {
 	roomID     string
 	sessionID  string
+	createdAt  time.Time
 	ch         chan roomEvent
 	revoked    chan struct{}
 	revokeOnce sync.Once
@@ -78,6 +80,7 @@ type homeEvent struct {
 
 type homeSubscription struct {
 	sessionID      string
+	createdAt      time.Time
 	ch             chan homeEvent
 	allowedDevices map[string]bool
 	revoked        chan struct{}
@@ -132,6 +135,7 @@ type Broker struct {
 	persistClosed      bool
 
 	subscribersMu           sync.RWMutex
+	maxSSEPerSessionFn      func(string) int
 	subscribers             map[string]map[*subscription]bool     // taskId -> subscribers
 	homeSubscribers         map[*homeSubscription]bool            // active home page SSE streams
 	roomSubscribers         map[string]map[*roomSubscription]bool // roomId -> subscribers
@@ -194,6 +198,7 @@ func New(cfg Config) *Server {
 		deletedTasks:            make(map[string]time.Time),
 		deletionStatePath:       filepath.Join(dataDir, deletionStateFileName),
 		lastPersistAt:           make(map[string]time.Time),
+		maxSSEPerSessionFn:      func() func(string) int { if cfg.Hooks != nil { return cfg.Hooks.MaxSSEPerSession }; return nil }(),
 		subscribers:             make(map[string]map[*subscription]bool),
 		homeSubscribers:         make(map[*homeSubscription]bool),
 		roomSubscribers:         make(map[string]map[*roomSubscription]bool),
@@ -226,6 +231,7 @@ func New(cfg Config) *Server {
 
 	ps := NewPairingStore(dataDir)
 	ps.ConfigureAccess(cfg.EnrollMode, cfg.BootstrapSecret, cfg.AdminDeviceIDs, cfg.AdminSessionIDs)
+	ps.SetHooks(cfg.Hooks)
 
 	return &Server{
 		cfg:     cfg,
@@ -656,9 +662,168 @@ func (b *Broker) SubscribeTask(taskID string, allowedDevices []string) (chan *pr
 	return ch, unsub
 }
 
+// enforceSessionSSELimitLocked evicts oldest SSE streams for sessionID when MaxSSEPerSession hook returns a positive cap.
+// Caller must hold b.subscribersMu.Lock().
+func (b *Broker) enforceSessionSSELimitLocked(sessionID string) {
+	if sessionID == "" || b.maxSSEPerSessionFn == nil {
+		return
+	}
+	limit := b.maxSSEPerSessionFn(sessionID)
+	if limit <= 0 {
+		return
+	}
+	for {
+		count := 0
+		var oldestKind string
+		var oldestTime time.Time
+		var oldestTaskID string
+		var oldestTaskSub *subscription
+		var oldestHomeSub *homeSubscription
+		var oldestRoomID string
+		var oldestRoomSub *roomSubscription
+
+		for tid, subs := range b.subscribers {
+			for sub := range subs {
+				if sub.sessionID != sessionID {
+					continue
+				}
+				count++
+				if oldestKind == "" || sub.createdAt.Before(oldestTime) {
+					oldestKind = "task"
+					oldestTime = sub.createdAt
+					oldestTaskID = tid
+					oldestTaskSub = sub
+				}
+			}
+		}
+		for sub := range b.homeSubscribers {
+			if sub.sessionID != sessionID {
+				continue
+			}
+			count++
+			if oldestKind == "" || sub.createdAt.Before(oldestTime) {
+				oldestKind = "home"
+				oldestTime = sub.createdAt
+				oldestHomeSub = sub
+			}
+		}
+		for rid, subs := range b.roomSubscribers {
+			for sub := range subs {
+				if sub.sessionID != sessionID {
+					continue
+				}
+				count++
+				if oldestKind == "" || sub.createdAt.Before(oldestTime) {
+					oldestKind = "room"
+					oldestTime = sub.createdAt
+					oldestRoomID = rid
+					oldestRoomSub = sub
+				}
+			}
+		}
+		if count < limit || oldestKind == "" {
+			return
+		}
+		switch oldestKind {
+		case "task":
+			if subs := b.subscribers[oldestTaskID]; subs != nil {
+				delete(subs, oldestTaskSub)
+				if len(subs) == 0 {
+					delete(b.subscribers, oldestTaskID)
+				}
+			}
+			oldestTaskSub.revoke()
+		case "home":
+			delete(b.homeSubscribers, oldestHomeSub)
+			oldestHomeSub.revoke()
+		case "room":
+			if subs := b.roomSubscribers[oldestRoomID]; subs != nil {
+				delete(subs, oldestRoomSub)
+				if len(subs) == 0 {
+					delete(b.roomSubscribers, oldestRoomID)
+				}
+			}
+			oldestRoomSub.revoke()
+		}
+	}
+}
+
+func (b *Broker) ActiveSSECount() int {
+	if b == nil {
+		return 0
+	}
+	b.subscribersMu.RLock()
+	defer b.subscribersMu.RUnlock()
+	n := len(b.homeSubscribers)
+	for _, subs := range b.subscribers {
+		n += len(subs)
+	}
+	for _, subs := range b.roomSubscribers {
+		n += len(subs)
+	}
+	return n
+}
+
+func (b *Broker) OnlineDeviceCount() int {
+	if b == nil {
+		return 0
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	n := 0
+	for _, t := range b.lastHeartbeat {
+		if !t.IsZero() && time.Since(t) < 35*time.Second {
+			n++
+		}
+	}
+	return n
+}
+
+func (b *Broker) DeviceAssetKeys(deviceID string) []string {
+	if b == nil || deviceID == "" {
+		return nil
+	}
+	seen := make(map[string]bool)
+	b.subscribersMu.RLock()
+	for k, did := range b.assetDevices {
+		if did == deviceID && k != "" {
+			seen[k] = true
+		}
+	}
+	b.subscribersMu.RUnlock()
+
+	b.mu.RLock()
+	for _, t := range b.clientTasks[deviceID] {
+		if t == nil {
+			continue
+		}
+		for _, att := range t.Attachments {
+			if att.Key != "" {
+				seen[att.Key] = true
+			}
+		}
+		for _, msg := range t.ChatHistory {
+			for _, att := range msg.Attachments {
+				if att.Key != "" {
+					seen[att.Key] = true
+				}
+			}
+		}
+	}
+	b.mu.RUnlock()
+
+	out := make([]string, 0, len(seen))
+	for k := range seen {
+		out = append(out, k)
+	}
+	return out
+}
+
 func (b *Broker) SubscribeTaskSession(taskID, sessionID string, allowedDevices []string) (chan *proto.Task, <-chan struct{}, func()) {
 	b.subscribersMu.Lock()
 	defer b.subscribersMu.Unlock()
+
+	b.enforceSessionSSELimitLocked(sessionID)
 
 	ch := make(chan *proto.Task, 32)
 	revoked := make(chan struct{})
@@ -670,6 +835,7 @@ func (b *Broker) SubscribeTaskSession(taskID, sessionID string, allowedDevices [
 	}
 	sub := &subscription{
 		sessionID:      sessionID,
+		createdAt:      time.Now(),
 		ch:             ch,
 		allowedDevices: allowed,
 		revoked:        revoked,
@@ -705,6 +871,8 @@ func (b *Broker) SubscribeHomeSession(sessionID string, allowedDevices []string)
 	b.subscribersMu.Lock()
 	defer b.subscribersMu.Unlock()
 
+	b.enforceSessionSSELimitLocked(sessionID)
+
 	ch := make(chan homeEvent, 8)
 	revoked := make(chan struct{})
 	allowed := make(map[string]bool, len(allowedDevices))
@@ -715,6 +883,7 @@ func (b *Broker) SubscribeHomeSession(sessionID string, allowedDevices []string)
 	}
 	sub := &homeSubscription{
 		sessionID:      sessionID,
+		createdAt:      time.Now(),
 		ch:             ch,
 		allowedDevices: allowed,
 		revoked:        revoked,

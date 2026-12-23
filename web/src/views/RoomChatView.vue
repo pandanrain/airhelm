@@ -34,7 +34,7 @@
           >
             {{ t('roomChat.manageBtn', { members: snapshot?.members.length || 0, agents: snapshot?.agents.length || 0 }) }}
           </button>
-          <SettingsMenuButton />
+          <SettingsMenuButton v-if="agentAuth.authenticated" />
         </div>
       </div>
 
@@ -153,7 +153,7 @@
 
       <div v-if="hasUnreadNewMessages" class="rc-new-msg-bar">
         <button type="button" class="rc-new-msg-pill" @click="jumpToLatestMessages">
-          ↓ 有新消息
+          {{ t('roomChat.newMessagesPill') }}
         </button>
       </div>
 
