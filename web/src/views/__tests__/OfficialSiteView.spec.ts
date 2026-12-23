@@ -84,11 +84,11 @@ describe('OfficialSiteView', () => {
       },
     })
 
-    expect(wrapper.findAll('.pricing-card')).toHaveLength(3)
+    expect(wrapper.findAll('.pricing-card')).toHaveLength(2)
     expect(wrapper.find('.modal-card').exists()).toBe(false)
-    expect(wrapper.findAll('.wechat-contact-box')).toHaveLength(2)
-    expect(wrapper.findAll('.wechat-qr-img')).toHaveLength(2)
-    expect(wrapper.text()).toContain('微信联系 · 预约早鸟')
+    expect(wrapper.findAll('.wechat-contact-box')).toHaveLength(1)
+    expect(wrapper.findAll('.wechat-qr-img')).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('预约早鸟')
     expect(wrapper.text()).toContain('微信联系 · 插件定制')
   })
 })

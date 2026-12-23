@@ -988,33 +988,6 @@
             </div>
           </article>
 
-          <article class="pricing-card featured">
-            <div class="plan-top">
-              <span class="plan-badge featured">{{ t('site.plan2Badge') }}</span>
-              <h3 class="plan-name">{{ t('site.plan2Name') }}</h3>
-              <div class="plan-price">{{ t('site.plan2Price') }}</div>
-              <p class="plan-price-sub">{{ t('site.plan2PriceSub') }}</p>
-            </div>
-            <p class="plan-desc">{{ t('site.plan2Desc') }}</p>
-            <ul class="plan-list">
-              <li>{{ t('site.plan2F1') }}</li>
-              <li>{{ t('site.plan2F2') }}</li>
-              <li>{{ t('site.plan2F3') }}</li>
-              <li>{{ t('site.plan2F4') }}</li>
-            </ul>
-            <div class="plan-actions">
-              <div class="wechat-contact-box">
-                <div class="wechat-qr-wrap">
-                  <img :src="wechatQrImg" :alt="t('site.wechatQrAlt')" class="wechat-qr-img" />
-                </div>
-                <div class="wechat-contact-copy">
-                  <strong class="wechat-contact-title"><i class="wechat-dot" aria-hidden="true" />{{ t('site.plan2Cta') }}</strong>
-                  <p class="wechat-contact-hint">{{ t('site.plan2ContactHint') }}</p>
-                </div>
-              </div>
-            </div>
-          </article>
-
           <article class="pricing-card">
             <div class="plan-top">
               <span class="plan-badge">{{ t('site.plan3Badge') }}</span>
@@ -1681,7 +1654,7 @@ function scrollToTop() {
 .col-muted { color: var(--ink-secondary); }
 .col-airhelm-val { display: flex; align-items: flex-start; gap: 8px; font-weight: 550; }
 .cmp-check { color: var(--emerald); font-weight: 700; flex-shrink: 0; }
-.pricing-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; align-items: stretch; }
+.pricing-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: stretch; max-width: 820px; margin: 0 auto; }
 .pricing-card { display: flex; flex-direction: column; height: 100%; padding: 28px 24px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); }
 .pricing-card.featured { border-color: var(--ink); box-shadow: 0 18px 40px -24px rgba(0, 0, 0, 0.25); }
 .plan-top { display: flex; flex-direction: column; align-items: flex-start; }

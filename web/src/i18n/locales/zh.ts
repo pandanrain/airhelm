@@ -1507,7 +1507,7 @@ const zh: Record<string, string> = {
 
   'site.editionsKicker': 'EDITIONS & SERVICES',
   'site.editionsTitle': '选择适合你的部署与合作方式',
-  'site.editionsSub': '核心开源可随时免费自托管；需要免运维团队中继或内网工单插件定制，欢迎直接预约对接。',
+  'site.editionsSub': '核心开源可随时免费自托管；需要内网工单插件定制或私有化部署支持，欢迎直接联系对接。',
   'site.plan1Badge': 'AGPL-3.0 开源',
   'site.plan1Name': '开源自托管版',
   'site.plan1Price': '免费',
@@ -1519,18 +1519,6 @@ const zh: Record<string, string> = {
   'site.plan1F4': '本机 Worktree 清理面板与 7d / 30d Token 用量周报',
   'site.plan1CtaConsole': '下载桌面端 / 安装指南',
   'site.plan1CtaGuide': '进入控制台',
-
-  'site.plan2Badge': '早鸟预约中',
-  'site.plan2Name': 'Team Cloud 托管中继',
-  'site.plan2Price': 'Early Access',
-  'site.plan2PriceSub': '免自建服务器 · 面向 3–20 人研发小团队',
-  'site.plan2Desc': '不想维护公网域名、HTTPS 证书、Web Push 推送与邀请制网关？直接接入托管中继节点。',
-  'site.plan2F1': '开箱即用的高可用 HTTPS 中继与 iOS / Android Web Push 后台推送',
-  'site.plan2F2': '独立 /admin 管理后台、Invite-only 一次性准入码与一键吊销设备',
-  'site.plan2F3': '节点级设备 / 会话 / SSE / 附件配额与设备到期自动断连 / 续期',
-  'site.plan2F4': '优先响应支持，协助完成团队首批开发机接入与安全策略配置',
-  'site.plan2Cta': '微信联系 · 预约早鸟',
-  'site.plan2ContactHint': '微信扫码添加，备注「Team Cloud」预约试用',
 
   'site.plan3Badge': '企业与研发效能',
   'site.plan3Name': '私有插件定制接入',
@@ -1559,7 +1547,7 @@ const zh: Record<string, string> = {
   'site.sec4Desc': '静态资源与第三方数据源插件 UI 均运行在严格 CSP 与隔离上下文中，结合 Git Worktree 保护主分支安全。',
 
   'site.closingTitle': '准备好把本地编码 Agent 装进口袋了吗？',
-  'site.closingSub': '下载桌面客户端开箱即用，通过 CLI 接入 Linux / 远程主机，或预约团队托管中继与插件定制。',
+  'site.closingSub': '下载桌面客户端开箱即用，通过 CLI 接入 Linux / 远程主机，或联系定制私有插件与私有化部署。',
   'site.closingPrimaryCta': '获取 Airhelm（桌面端 / CLI）',
 
   'site.footerTagline': 'Airhelm — 本地 AI 编码 Agent 工作台与手机伴侣',

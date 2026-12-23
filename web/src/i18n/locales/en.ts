@@ -1507,7 +1507,7 @@ const en: Record<string, string> = {
 
   'site.editionsKicker': 'EDITIONS & SERVICES',
   'site.editionsTitle': 'Editions & Services',
-  'site.editionsSub': 'Self-host the open-source stack for free today, or reach out for managed Team Cloud relay and custom intranet plugins.',
+  'site.editionsSub': 'Self-host the open-source stack for free today, or reach out for private deployment support and custom intranet plugins.',
   'site.plan1Badge': 'AGPL-3.0 Open Source',
   'site.plan1Name': 'Self-Hosted Open Source',
   'site.plan1Price': 'Free',
@@ -1519,18 +1519,6 @@ const en: Record<string, string> = {
   'site.plan1F4': 'Local Worktree cleanup panel and 7d / 30d usage reports',
   'site.plan1CtaConsole': 'Download Desktop / Setup Guide',
   'site.plan1CtaGuide': 'Open Console',
-
-  'site.plan2Badge': 'Early Access',
-  'site.plan2Name': 'Team Cloud Hosted Relay',
-  'site.plan2Price': 'Early Access',
-  'site.plan2PriceSub': 'Zero server ops · Built for teams of 3–20 engineers',
-  'site.plan2Desc': 'Skip TLS domains, Web Push VAPID setup, and relay maintenance with a managed team control plane.',
-  'site.plan2F1': 'Managed HTTPS relay with ready-to-use iOS & Android Web Push alerts',
-  'site.plan2F2': 'Independent /admin console, invite-only Enroll Tokens, and one-click device revocation',
-  'site.plan2F3': 'Per-node device, session, SSE & asset quotas with automatic device expiry and renewal',
-  'site.plan2F4': 'Direct onboarding support for your team\'s first workstations and safety policies',
-  'site.plan2Cta': 'Contact via WeChat',
-  'site.plan2ContactHint': 'Scan on WeChat with note "Team Cloud" for early access',
 
   'site.plan3Badge': 'Custom Engineering',
   'site.plan3Name': 'Custom Plugin Integration',
@@ -1559,7 +1547,7 @@ const en: Record<string, string> = {
   'site.sec4Desc': 'Console assets and third-party plugin UIs run under strict Content Security Policies, paired with Git Worktree isolation.',
 
   'site.closingTitle': 'Ready to put your local coding agents in your pocket?',
-  'site.closingSub': 'Download the Desktop App for zero-terminal setup, install the CLI on Linux or SSH hosts, or reach out for managed Team Cloud and custom plugins.',
+  'site.closingSub': 'Download the Desktop App for zero-terminal setup, install the CLI on Linux or SSH hosts, or reach out for private deployment and custom plugins.',
   'site.closingPrimaryCta': 'Get Airhelm (Desktop / CLI)',
 
   'site.footerTagline': 'Airhelm — Local Coding Agent Workstation & Mobile Companion',
