@@ -24,6 +24,7 @@ struct UpRuntimeState: Decodable {
     let webUrl: String
     let mobileUrl: String?
     let tunnelMode: String?
+    let tunnelNote: String?
     let updatedAt: String?
 }
 
@@ -1172,6 +1173,7 @@ final class AirhelmDesktopDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
             let cfToken = readRemoteControlField("cloudflared_token")
             let publicUrl = readRemoteControlField("public_url")
             let allowInsecureHttp = readRemoteControlField("allow_insecure_http").lowercased() == "true"
+            let runtimeState = loadRuntimeState()
             reply([
                 "mode": isRemote ? "remote" : "local",
                 "serverUrl": isRemote ? configured : "",
@@ -1179,6 +1181,8 @@ final class AirhelmDesktopDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
                 "hasCloudflaredToken": !cfToken.isEmpty,
                 "cloudflaredToken": cfToken,
                 "publicUrl": publicUrl,
+                "mobileUrl": runtimeState?.mobileUrl ?? "",
+                "tunnelNote": runtimeState?.tunnelNote ?? "",
                 "allowInsecureHttp": allowInsecureHttp,
                 "version": appBundleVersion(),
                 "platform": "macos"
@@ -1349,8 +1353,14 @@ final class AirhelmDesktopDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
             self.runAirhelm(upArgs) { code, output in
                 self.isBusy = false
                 self.refreshStatusAsync { running in
+                    let st = self.loadRuntimeState()
                     if code == 0 || running {
-                        reply(["ok": true, "tunnelMode": normalizedMode])
+                        reply([
+                            "ok": true,
+                            "tunnelMode": normalizedMode,
+                            "mobileUrl": st?.mobileUrl ?? "",
+                            "tunnelNote": st?.tunnelNote ?? ""
+                        ])
                     } else {
                         reply([
                             "ok": false,

@@ -31,7 +31,19 @@ import (
 	"github.com/pandanrain/airhelm/proto"
 )
 
-const AppVersion = proto.Version
+var (
+	buildVersion = ""
+	buildCommit  = ""
+	AppVersion   = proto.Version
+)
+
+func init() {
+	if v := strings.TrimPrefix(strings.TrimSpace(buildVersion), "v"); v != "" {
+		AppVersion = v
+		proto.Version = v
+	}
+}
+
 const daemonRestartWorker = "_restart-worker"
 
 func printAgentUsage() {

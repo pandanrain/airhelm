@@ -530,6 +530,8 @@ interface DesktopState {
   tunnelMode?: string
   cloudflaredToken?: string
   publicUrl?: string
+  mobileUrl?: string
+  tunnelNote?: string
   allowInsecureHttp?: boolean
   version: string
   platform?: string
@@ -552,10 +554,18 @@ interface DesktopServerResult {
   serverUrl?: string
 }
 
+interface DesktopTunnelResult {
+  ok: boolean
+  error?: string
+  tunnelMode?: string
+  mobileUrl?: string
+  tunnelNote?: string
+}
+
 interface AirhelmDesktopBridge {
   getState: () => Promise<DesktopState>
   probeAndSaveServer: (serverUrl: string, enrollToken: string, redirectPath?: string, allowInsecureHttp?: boolean) => Promise<DesktopServerResult>
-  saveTunnelConfig?: (tunnelMode: string, cloudflaredToken: string, publicUrl: string) => Promise<{ ok: boolean; error?: string }>
+  saveTunnelConfig?: (tunnelMode: string, cloudflaredToken: string, publicUrl: string) => Promise<DesktopTunnelResult>
   requestPairCode: () => Promise<DesktopPairResult>
   syncLocale?: (lang: string) => void
 }
@@ -703,6 +713,12 @@ async function loadDesktopState() {
     tunnelModeInput.value = tm === 'tailscale' || tm === 'cloudflared' ? tm : ''
     cloudflaredTokenInput.value = st.cloudflaredToken || ''
     tunnelPublicUrlInput.value = st.publicUrl || ''
+    if (st.tunnelNote && tm) {
+      tunnelError.value = t('settingsPage.tunnelStartFailed', { err: st.tunnelNote })
+      tunnelSuccess.value = ''
+    } else if (st.mobileUrl && tm && !tunnelError.value) {
+      tunnelSuccess.value = t('settingsPage.tunnelSavedWithUrl', { url: st.mobileUrl })
+    }
   } catch {
     // ignore
   }
@@ -758,24 +774,69 @@ function copyPhonePairCode() {
   })
 }
 
+function normalizeCfTokenInput(raw: string): string {
+  let token = raw.trim().replace(/^["']|["']$/g, '').trim()
+  const idx = token.indexOf('--token')
+  if (idx >= 0) {
+    const rest = token.slice(idx + '--token'.length).trim().replace(/^=\s*/, '')
+    const first = rest.split(/\s+/)[0] || ''
+    token = first.replace(/^["']|["']$/g, '')
+  }
+  return token
+}
+
 async function handleSaveTunnelConfig() {
   const bridge = getDesktopBridge()
   if (!bridge?.saveTunnelConfig || tunnelSaving.value) return
-  tunnelSaving.value = true
   tunnelError.value = ''
   tunnelSuccess.value = ''
+
+  let normalizedToken = cloudflaredTokenInput.value.trim()
+  const normalizedPublicUrl = tunnelPublicUrlInput.value.trim()
+  if (tunnelModeInput.value === 'cloudflared') {
+    if (normalizedToken) {
+      normalizedToken = normalizeCfTokenInput(normalizedToken)
+      if (!normalizedToken.startsWith('eyJ') || /\s/.test(normalizedToken) || normalizedToken.length < 80) {
+        tunnelError.value = t('settingsPage.tunnelCfTokenInvalid')
+        return
+      }
+      cloudflaredTokenInput.value = normalizedToken
+    }
+    if (normalizedPublicUrl) {
+      try {
+        const u = new URL(normalizedPublicUrl)
+        if (u.protocol !== 'https:' && u.protocol !== 'http:') {
+          tunnelError.value = t('settingsPage.tunnelPublicUrlInvalid')
+          return
+        }
+      } catch {
+        tunnelError.value = t('settingsPage.tunnelPublicUrlInvalid')
+        return
+      }
+    }
+  }
+
+  tunnelSaving.value = true
   try {
     const res = await bridge.saveTunnelConfig(
       tunnelModeInput.value,
-      cloudflaredTokenInput.value.trim(),
-      tunnelPublicUrlInput.value.trim()
+      normalizedToken,
+      normalizedPublicUrl
     )
     if (!res?.ok) {
       tunnelError.value = t('settingsPage.tunnelSaveFailed', { err: res?.error || t('common.networkError') })
       return
     }
-    tunnelSuccess.value = t('settingsPage.tunnelSaved')
-    toast.success(tunnelSuccess.value)
+    if (res.tunnelNote && tunnelModeInput.value) {
+      tunnelError.value = t('settingsPage.tunnelStartFailed', { err: res.tunnelNote })
+      toast.error(tunnelError.value)
+    } else if (res.mobileUrl && tunnelModeInput.value) {
+      tunnelSuccess.value = t('settingsPage.tunnelSavedWithUrl', { url: res.mobileUrl })
+      toast.success(tunnelSuccess.value)
+    } else {
+      tunnelSuccess.value = t('settingsPage.tunnelSaved')
+      toast.success(tunnelSuccess.value)
+    }
     await loadDesktopState()
   } catch (err: any) {
     tunnelError.value = t('settingsPage.tunnelSaveFailed', { err: err?.message || t('common.networkError') })

@@ -1,4 +1,4 @@
-.PHONY: all help build build-all build-web desktop-macos desktop-windows test clean install deploy codesign-setup
+.PHONY: all help build build-all build-web desktop-macos desktop-windows test clean install uninstall deploy codesign-setup
 VERSION          ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo dev)
 COMMIT           ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 LDFLAGS          := -s -w -X main.buildVersion=$(VERSION) -X main.buildCommit=$(COMMIT)
@@ -50,6 +50,24 @@ install: build ## 安装 /usr/local/bin/airhelm 与 airhelm-server
 	@cp bin/airhelm-server /usr/local/bin/.airhelm-server.tmp && chmod 755 /usr/local/bin/.airhelm-server.tmp
 	@mv -f /usr/local/bin/.airhelm-server.tmp /usr/local/bin/airhelm-server
 	@echo "✓ Installed /usr/local/bin/airhelm and airhelm-server"
+
+uninstall: ## 卸载 /usr/local/bin 下命令并清理后台保活服务 (launchctl / systemd)
+	@if [ "$$(uname -s)" = "Darwin" ]; then \
+		for p in "$$HOME"/Library/LaunchAgents/io.airhelm.agent*.plist; do \
+			[ -f "$$p" ] || continue; \
+			launchctl bootout "gui/$$(id -u)" "$$p" 2>/dev/null || true; \
+			rm -f "$$p"; \
+			echo "✓ Removed $$p"; \
+		done; \
+	elif [ "$$(uname -s)" = "Linux" ]; then \
+		systemctl --user disable --now airhelm.service 2>/dev/null || true; \
+		rm -f "$$HOME/.config/systemd/user/airhelm.service"; \
+		systemctl --user daemon-reload 2>/dev/null || true; \
+	fi
+	@command -v airhelm >/dev/null 2>&1 && airhelm down 2>/dev/null || true
+	@rm -f /usr/local/bin/airhelm /usr/local/bin/airhelm-server /usr/local/bin/airhelm-pub
+	@rm -rf "$$HOME/.airhelm/run"
+	@echo "✓ Uninstalled airhelm binaries and background service (kept ~/.airhelm config/creds/plugins)"
 
 deploy: build-web ## 部署 airhelm-server 到远端 (用法: make deploy DEPLOY_HOST=<ssh-host>)
 	@DEPLOY_HOST="$(DEPLOY_HOST)" bash scripts/deploy-server.sh

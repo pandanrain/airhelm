@@ -186,19 +186,140 @@ ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "$ZIP_PATH"
 
 echo "▸ Packaging DMG ($DMG_PATH)..."
 DMG_STAGE="$(mktemp -d "$OUT_DIR/.tmp/dmg.XXXXXX")"
+DMG_RW_PATH="$OUT_DIR/.tmp/Airhelm-rw.dmg"
+DMG_BG_PATH="$DMG_STAGE/.background/dmg-bg.png"
+mkdir -p "$DMG_STAGE/.background"
 cp -R "$APP_DIR" "$DMG_STAGE/Airhelm.app"
 ln -s /Applications "$DMG_STAGE/Applications"
-rm -f "$DMG_PATH"
-if hdiutil create -volname "Airhelm" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null 2>&1; then
-  if [ -n "${APPLE_SIGN_IDENTITY:-}" ]; then
-    codesign --force --timestamp --sign "$APPLE_SIGN_IDENTITY" "$DMG_PATH"
-    if [ -n "${APPLE_NOTARY_PROFILE:-}" ]; then
-      echo "▸ Submitting DMG for Apple notarization..."
-      xcrun notarytool submit "$DMG_PATH" --keychain-profile "$APPLE_NOTARY_PROFILE" --wait
-      xcrun stapler staple "$DMG_PATH"
+
+swift - "$DMG_BG_PATH" <<'SWIFT'
+import AppKit
+import Foundation
+
+let outPath = CommandLine.arguments[1]
+let width: CGFloat = 620
+let height: CGFloat = 380
+let scale: CGFloat = 2
+let pxW = Int(width * scale)
+let pxH = Int(height * scale)
+
+let rep = NSBitmapImageRep(
+    bitmapDataPlanes: nil,
+    pixelsWide: pxW,
+    pixelsHigh: pxH,
+    bitsPerSample: 8,
+    samplesPerPixel: 4,
+    hasAlpha: true,
+    isPlanar: false,
+    colorSpaceName: .deviceRGB,
+    bytesPerRow: 0,
+    bitsPerPixel: 0
+)!
+rep.size = NSSize(width: width, height: height)
+
+NSGraphicsContext.saveGraphicsState()
+let ctx = NSGraphicsContext(bitmapImageRep: rep)!
+NSGraphicsContext.current = ctx
+let cg = ctx.cgContext
+
+// Subtle vertical light background gradient
+let colors = [
+    NSColor(calibratedRed: 0.945, green: 0.957, blue: 0.973, alpha: 1.0).cgColor,
+    NSColor(calibratedRed: 0.985, green: 0.988, blue: 0.996, alpha: 1.0).cgColor
+] as CFArray
+if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0.0, 1.0]) {
+    cg.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 0, y: height), options: [])
+}
+
+// Header text (AppKit origin is bottom-left)
+let titleStyle = NSMutableParagraphStyle()
+titleStyle.alignment = .center
+let titleAttrs: [NSAttributedString.Key: Any] = [
+    .font: NSFont.systemFont(ofSize: 22, weight: .semibold),
+    .foregroundColor: NSColor(calibratedRed: 0.059, green: 0.090, blue: 0.165, alpha: 1.0),
+    .paragraphStyle: titleStyle
+]
+("Install Airhelm" as NSString).draw(in: NSRect(x: 0, y: 314, width: width, height: 32), withAttributes: titleAttrs)
+
+let subAttrs: [NSAttributedString.Key: Any] = [
+    .font: NSFont.systemFont(ofSize: 13, weight: .regular),
+    .foregroundColor: NSColor(calibratedRed: 0.392, green: 0.455, blue: 0.545, alpha: 1.0),
+    .paragraphStyle: titleStyle
+]
+("Drag Airhelm to Applications" as NSString).draw(in: NSRect(x: 0, y: 288, width: width, height: 22), withAttributes: subAttrs)
+
+// Center directional arrow between icon slots (Finder y=195 -> AppKit y=185)
+let arrowY: CGFloat = 188
+let arrowPath = NSBezierPath()
+arrowPath.lineWidth = 2.6
+arrowPath.lineCapStyle = .round
+arrowPath.lineJoinStyle = .round
+arrowPath.move(to: NSPoint(x: 268, y: arrowY))
+arrowPath.line(to: NSPoint(x: 350, y: arrowY))
+arrowPath.move(to: NSPoint(x: 339, y: arrowY + 10))
+arrowPath.line(to: NSPoint(x: 351, y: arrowY))
+arrowPath.line(to: NSPoint(x: 339, y: arrowY - 10))
+NSColor(calibratedRed: 0.580, green: 0.639, blue: 0.722, alpha: 1.0).setStroke()
+arrowPath.stroke()
+
+// Footer hint
+let footerAttrs: [NSAttributedString.Key: Any] = [
+    .font: NSFont.systemFont(ofSize: 11.5, weight: .regular),
+    .foregroundColor: NSColor(calibratedRed: 0.580, green: 0.639, blue: 0.722, alpha: 1.0),
+    .paragraphStyle: titleStyle
+]
+("Then open Airhelm from Applications to get started." as NSString).draw(in: NSRect(x: 0, y: 40, width: width, height: 20), withAttributes: footerAttrs)
+
+NSGraphicsContext.restoreGraphicsState()
+try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: outPath))
+SWIFT
+
+rm -f "$DMG_PATH" "$DMG_RW_PATH"
+if hdiutil create -volname "Airhelm" -srcfolder "$DMG_STAGE" -ov -format UDRW -fs HFS+ "$DMG_RW_PATH" >/dev/null 2>&1; then
+  MOUNT_DIR="$(hdiutil attach -readwrite -noverify -noautoopen "$DMG_RW_PATH" 2>/dev/null | awk -F'\t' '/\/Volumes\//{print $NF; exit}')"
+  if [ -n "$MOUNT_DIR" ] && command -v osascript >/dev/null 2>&1; then
+    if ! osascript <<APPLESCRIPT >/dev/null 2>&1
+tell application "Finder"
+  tell disk "Airhelm"
+    open
+    set current view of container window to icon view
+    set toolbar visible of container window to false
+    set statusbar visible of container window to false
+    set the bounds of container window to {200, 120, 820, 500}
+    set viewOptions to the icon view options of container window
+    set arrangement of viewOptions to not arranged
+    set icon size of viewOptions to 108
+    set text size of viewOptions to 13
+    set background picture of viewOptions to file ".background:dmg-bg.png"
+    set position of item "Airhelm.app" of container window to {185, 195}
+    set position of item "Applications" of container window to {435, 195}
+    close
+    open
+    update without registering applications
+    delay 1
+  end tell
+end tell
+APPLESCRIPT
+    then
+      echo "⚠️  Skipped Finder layout styling (headless session); DMG contents remain valid"
     fi
+    sync
+    hdiutil detach "$MOUNT_DIR" >/dev/null 2>&1 || hdiutil detach -force "$MOUNT_DIR" >/dev/null 2>&1 || true
   fi
-  echo "✓ Built macOS installer:   $DMG_PATH"
+  if hdiutil convert "$DMG_RW_PATH" -format UDZO -imagekey zlib-level=9 -o "$DMG_PATH" >/dev/null 2>&1; then
+    if [ -n "${APPLE_SIGN_IDENTITY:-}" ]; then
+      codesign --force --timestamp --sign "$APPLE_SIGN_IDENTITY" "$DMG_PATH"
+      if [ -n "${APPLE_NOTARY_PROFILE:-}" ]; then
+        echo "▸ Submitting DMG for Apple notarization..."
+        xcrun notarytool submit "$DMG_PATH" --keychain-profile "$APPLE_NOTARY_PROFILE" --wait
+        xcrun stapler staple "$DMG_PATH"
+      fi
+    fi
+    echo "✓ Built macOS installer:   $DMG_PATH"
+  else
+    echo "⚠️  Skipped DMG compression; use $ZIP_PATH or $APP_DIR"
+  fi
+  rm -f "$DMG_RW_PATH"
 else
   echo "⚠️  Skipped DMG packaging (hdiutil unavailable in this environment); use $ZIP_PATH or $APP_DIR"
 fi

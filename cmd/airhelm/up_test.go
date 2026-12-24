@@ -170,8 +170,9 @@ func TestBuildCloudflaredArgsAndPublicURL(t *testing.T) {
 	}
 
 	// Token-based Cloudflare tunnel passes TUNNEL_TOKEN via env, never on the command line.
+	sampleToken := "eyJhIjoiMTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIiLCJ0IjoiYWJjZGVmMDEtMjM0NS02Nzg5LWFiY2QtZWYwMTIzNDU2Nzg5IiwicyI6ImR1bW15c2VjcmV0In0="
 	args, extraEnv, fixedURL, err = buildCloudflaredArgs("http://127.0.0.1:6790", config.RemoteControlConfig{
-		CloudflaredToken: "cf-secret-token",
+		CloudflaredToken: "cloudflared tunnel run --token=" + sampleToken,
 		PublicURL:        "https://airhelm.example.com/",
 	})
 	if err != nil {
@@ -183,8 +184,16 @@ func TestBuildCloudflaredArgsAndPublicURL(t *testing.T) {
 	if len(args) != 3 || args[0] != "tunnel" || args[1] != "--no-autoupdate" || args[2] != "run" {
 		t.Fatalf("unexpected token tunnel args: %v", args)
 	}
-	if len(extraEnv) != 1 || extraEnv[0] != "TUNNEL_TOKEN=cf-secret-token" {
+	if len(extraEnv) != 1 || extraEnv[0] != "TUNNEL_TOKEN="+sampleToken {
 		t.Fatalf("unexpected token tunnel env: %v", extraEnv)
+	}
+
+	// Reject malformed Cloudflare token (e.g. Cloudflare API token instead of Tunnel JWT token).
+	if _, _, _, err := buildCloudflaredArgs("http://127.0.0.1:6790", config.RemoteControlConfig{
+		CloudflaredToken: "cf-secret-api-token-only-53-chars",
+		PublicURL:        "https://airhelm.example.com/",
+	}); err == nil {
+		t.Fatal("expected error for invalid cloudflared_token format")
 	}
 
 	// Named tunnel requires public_url.

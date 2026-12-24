@@ -510,8 +510,35 @@ func normalizePublicURL(raw string) string {
 	return strings.TrimRight(u.String(), "/")
 }
 
+func normalizeCloudflaredToken(raw string) string {
+	token := strings.TrimSpace(raw)
+	token = strings.Trim(token, `"'`)
+	token = strings.TrimSpace(token)
+	if idx := strings.Index(token, "--token"); idx >= 0 {
+		rest := strings.TrimSpace(token[idx+len("--token"):])
+		rest = strings.TrimSpace(strings.TrimPrefix(rest, "="))
+		if fields := strings.Fields(rest); len(fields) > 0 {
+			token = strings.Trim(fields[0], `"'`)
+		}
+	}
+	return token
+}
+
+func validateCloudflaredToken(token string) error {
+	if token == "" {
+		return nil
+	}
+	if strings.ContainsAny(token, " \t\r\n") || !strings.HasPrefix(token, "eyJ") || len(token) < 80 {
+		return fmt.Errorf("invalid cloudflared_token format: expected the base64 JWT Tunnel Token starting with 'eyJ' from Cloudflare Zero Trust (not an API token or Tunnel ID)")
+	}
+	return nil
+}
+
 func buildCloudflaredArgs(localURL string, rcCfg config.RemoteControlConfig) (args []string, extraEnv []string, fixedURL string, err error) {
-	if token := strings.TrimSpace(rcCfg.CloudflaredToken); token != "" {
+	if token := normalizeCloudflaredToken(rcCfg.CloudflaredToken); token != "" {
+		if err := validateCloudflaredToken(token); err != nil {
+			return nil, nil, "", err
+		}
 		return []string{"tunnel", "--no-autoupdate", "run"}, []string{"TUNNEL_TOKEN=" + token}, normalizePublicURL(rcCfg.PublicURL), nil
 	}
 	namedTunnel := strings.TrimSpace(rcCfg.CloudflaredTunnel)
@@ -626,7 +653,16 @@ func startTunnel(mode, localURL string, rcCfg config.RemoteControlConfig) (strin
 			}
 			waitErr := cmd.Wait()
 			if waitErr != nil && len(tailLines) > 0 {
-				waitErr = fmt.Errorf("%w: %s", waitErr, tailLines[len(tailLines)-1])
+				detail := tailLines[len(tailLines)-1]
+				for i := len(tailLines) - 1; i >= 0; i-- {
+					line := strings.TrimSpace(tailLines[i])
+					if line == "" || strings.HasPrefix(line, "See '") {
+						continue
+					}
+					detail = line
+					break
+				}
+				waitErr = fmt.Errorf("%w: %s", waitErr, detail)
 			}
 			exitCh <- waitErr
 		})
