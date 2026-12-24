@@ -82,6 +82,7 @@ const zh: Record<string, string> = {
   'settingsPage.modeLabel': '运行模式',
   'settingsPage.modeLocal': '本机模式',
   'settingsPage.modeRemote': '远程服务端模式',
+  'settingsPage.openSite': '查看产品主页',
   'settingsPage.openGuide': '查看安装与使用指南',
   'settingsPage.notPairedHint': '当前浏览器尚未配对设备，请先返回控制台完成配对。',
   'settingsPage.goPair': '前往配对',

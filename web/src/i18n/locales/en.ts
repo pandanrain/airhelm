@@ -82,6 +82,7 @@ const en: Record<string, string> = {
   'settingsPage.modeLabel': 'Mode',
   'settingsPage.modeLocal': 'Local Mode',
   'settingsPage.modeRemote': 'Remote Server Mode',
+  'settingsPage.openSite': 'View Product Page',
   'settingsPage.openGuide': 'View Setup & CLI Guide',
   'settingsPage.notPairedHint': 'No device is paired with this browser yet. Return to the console to pair first.',
   'settingsPage.goPair': 'Go to Pairing',

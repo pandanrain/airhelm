@@ -115,6 +115,9 @@
             </div>
 
             <div class="settings-card-actions">
+              <button type="button" class="settings-btn" @click="router.push('/site')">
+                {{ t('settingsPage.openSite') }}
+              </button>
               <button type="button" class="settings-btn" @click="router.push('/about')">
                 {{ t('settingsPage.openGuide') }}
               </button>
@@ -1343,6 +1346,8 @@ onUnmounted(() => {
 .settings-card-actions {
   display: flex;
   justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
   padding-top: 4px;
 }
 

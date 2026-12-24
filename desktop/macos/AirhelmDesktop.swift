@@ -1486,13 +1486,26 @@ final class AirhelmDesktopDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
 
     @objc private func handleAbout() {
         let displayVer = appBundleVersion().trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
-        showAlert(
-            title: "Airhelm",
-            message: L(
-                "版本 \(displayVer)\n\n随时随地从桌面或手机远程操控本机 AI 编程助手。",
-                "Version \(displayVer)\n\nRemote console for your local AI coding agents — across desktop and mobile."
-            )
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Airhelm"
+        alert.informativeText = L(
+            "版本 \(displayVer)\n\n随时随地从桌面或手机远程操控本机 AI 编程助手。",
+            "Version \(displayVer)\n\nRemote console for your local AI coding agents — across desktop and mobile."
         )
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: L("好的", "OK"))
+        alert.addButton(withTitle: L("产品主页", "Product Page"))
+        if alert.runModal() == .alertSecondButtonReturn {
+            refreshStatusAsync { [weak self] running in
+                guard let self = self else { return }
+                if !running {
+                    self.startDaemon(openWindowAfter: true, pathAfter: "/site")
+                } else {
+                    self.openConsoleWindow(path: "/site")
+                }
+            }
+        }
     }
 
     private func performAirhelmUpdate(targetVersion: String) {
