@@ -1,4 +1,4 @@
-.PHONY: all help build build-all build-web desktop-macos desktop-windows test clean install uninstall deploy codesign-setup
+.PHONY: all help build build-all build-web desktop-macos desktop-windows test clean install uninstall deploy deploy-stop codesign-setup
 VERSION          ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo dev)
 COMMIT           ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 LDFLAGS          := -s -w -X main.buildVersion=$(VERSION) -X main.buildCommit=$(COMMIT)
@@ -71,6 +71,12 @@ uninstall: ## 卸载 /usr/local/bin 下命令并清理后台保活服务 (launch
 
 deploy: build-web ## 部署 airhelm-server 到远端 (用法: make deploy DEPLOY_HOST=<ssh-host>)
 	@DEPLOY_HOST="$(DEPLOY_HOST)" bash scripts/deploy-server.sh
+
+deploy-stop: ## 停止并禁用远端 systemd 服务 (用法: make deploy-stop DEPLOY_HOST=<ssh-host>)
+	@if [ -z "$(DEPLOY_HOST)" ]; then echo "Usage: make deploy-stop DEPLOY_HOST=<ssh-host> [DEPLOY_SERVICE=airhelm-server]" >&2; exit 1; fi
+	@svc="$${DEPLOY_SERVICE:-airhelm-server}"; \
+	echo "▶ Stopping and disabling $$svc on $(DEPLOY_HOST)..."; \
+	ssh -o ConnectTimeout=8 "$(DEPLOY_HOST)" "sudo systemctl stop '$$svc' 2>/dev/null || true; sudo systemctl disable '$$svc' 2>/dev/null || true; echo \"✓ Service $$svc: \$$(systemctl is-active '$$svc' 2>/dev/null || echo inactive)\""
 
 # ── Internal Helpers ──────────────────────────────────────────────────────
 build-web:
