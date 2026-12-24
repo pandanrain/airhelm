@@ -58,6 +58,9 @@ jobs:
             CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
               -ldflags="-s -w -X main.buildVersion=${VERSION} -X main.buildCommit=${COMMIT}" \
               -o "${stage}/airhelm-server" ./cmd/airhelm-server
+            cp scripts/archive-install.sh "${stage}/install.sh"
+            chmod 755 "${stage}/install.sh"
+            cp scripts/archive-README.txt "${stage}/README.txt"
             tar -czf "dist/${stage}.tar.gz" "$stage"
             cp "dist/${stage}.tar.gz" "dist/airhelm-${os}-${arch}.tar.gz"
             rm -rf "$stage"
