@@ -450,7 +450,7 @@ const updateMessage = computed(() => {
 })
 
 onMounted(() => {
-  heading.value?.focus()
+  if (!props.embedded) heading.value?.focus()
   void loadPeerSessions()
   document.addEventListener('click', closeMoreMenu)
 })

@@ -260,8 +260,8 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, WKUID
             probeAndSaveServer: function(serverUrl, enrollToken, redirectPath, allowInsecureHttp) {
               return invoke('probeAndSaveServer', { serverUrl: serverUrl || '', enrollToken: enrollToken || '', redirectPath: redirectPath || '', allowInsecureHttp: Boolean(allowInsecureHttp) });
             },
-            saveTunnelConfig: function(tunnelMode, cloudflaredToken, publicUrl) {
-              return invoke('saveTunnelConfig', { tunnelMode: tunnelMode || '', cloudflaredToken: cloudflaredToken || '', publicUrl: publicUrl || '' });
+            saveTunnelConfig: function(tunnelMode, cloudflaredToken, publicUrl, cloudflaredTunnel) {
+              return invoke('saveTunnelConfig', { tunnelMode: tunnelMode || '', cloudflaredToken: cloudflaredToken || '', publicUrl: publicUrl || '', cloudflaredTunnel: cloudflaredTunnel || '' });
             },
             requestPairCode: function() { return invoke('requestPairCode'); },
             syncLocale: function(lang) { invoke('syncLocale', { lang: lang || '' }); },
@@ -1171,6 +1171,7 @@ final class AirhelmDesktopDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
             let isRemote = !configured.isEmpty && !isLoopbackAddress(configured)
             let tunnelMode = readRemoteControlField("tunnel_mode")
             let cfToken = readRemoteControlField("cloudflared_token")
+            let cfTunnel = readRemoteControlField("cloudflared_tunnel")
             let publicUrl = readRemoteControlField("public_url")
             let allowInsecureHttp = readRemoteControlField("allow_insecure_http").lowercased() == "true"
             let runtimeState = loadRuntimeState()
@@ -1180,6 +1181,7 @@ final class AirhelmDesktopDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
                 "tunnelMode": tunnelMode,
                 "hasCloudflaredToken": !cfToken.isEmpty,
                 "cloudflaredToken": cfToken,
+                "cloudflaredTunnel": cfTunnel,
                 "publicUrl": publicUrl,
                 "mobileUrl": runtimeState?.mobileUrl ?? "",
                 "tunnelNote": runtimeState?.tunnelNote ?? "",
@@ -1238,8 +1240,9 @@ final class AirhelmDesktopDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
         case "saveTunnelConfig":
             let tunnelMode = (payload["tunnelMode"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let cfToken = (payload["cloudflaredToken"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let cfTunnel = (payload["cloudflaredTunnel"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let publicUrl = (payload["publicUrl"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            handleSaveTunnelConfig(tunnelMode: tunnelMode, cloudflaredToken: cfToken, publicUrl: publicUrl, reply: reply)
+            handleSaveTunnelConfig(tunnelMode: tunnelMode, cloudflaredToken: cfToken, cloudflaredTunnel: cfTunnel, publicUrl: publicUrl, reply: reply)
 
         case "getNotificationPermission":
             guard Bundle.main.bundleIdentifier != nil else {
@@ -1329,11 +1332,12 @@ final class AirhelmDesktopDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
         completionHandler()
     }
 
-    private func handleSaveTunnelConfig(tunnelMode: String, cloudflaredToken: String, publicUrl: String, reply: @escaping ([String: Any]) -> Void) {
+    private func handleSaveTunnelConfig(tunnelMode: String, cloudflaredToken: String, cloudflaredTunnel: String, publicUrl: String, reply: @escaping ([String: Any]) -> Void) {
         let normalizedMode = (tunnelMode == "tailscale" || tunnelMode == "cloudflared") ? tunnelMode : ""
         setRemoteControlFields([
             "tunnel_mode": normalizedMode,
             "cloudflared_token": cloudflaredToken,
+            "cloudflared_tunnel": cloudflaredTunnel,
             "public_url": publicUrl
         ])
         let configured = readConfiguredServerURL()

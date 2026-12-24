@@ -176,6 +176,9 @@
                 <div class="desktop-pair-countdown">
                   {{ phonePairRemaining > 0 ? t('settingsPage.phonePairExpires', { time: formatCountdown(phonePairRemaining) }) : t('settingsPage.phonePairExpired') }}
                 </div>
+                <div v-if="phonePairResult.pairUrl" class="desktop-pair-url font-mono">
+                  {{ phonePairResult.pairUrl }}
+                </div>
                 <div class="desktop-pair-actions">
                   <button
                     type="button"
@@ -184,6 +187,14 @@
                     @click="copyPhonePairCode"
                   >
                     {{ t('settingsPage.phonePairCopyCode') }}
+                  </button>
+                  <button
+                    v-if="phonePairResult.pairUrl"
+                    type="button"
+                    class="settings-btn"
+                    @click="copyPhonePairUrl"
+                  >
+                    {{ t('settingsPage.phonePairCopyUrl') }}
                   </button>
                 </div>
               </div>
@@ -343,32 +354,100 @@
               </p>
 
               <template v-else-if="tunnelModeInput === 'cloudflared'">
-                <div class="server-field">
-                  <label class="server-label" for="desktop-cf-token">{{ t('settingsPage.tunnelCfTokenLabel') }}</label>
-                  <input
-                    id="desktop-cf-token"
-                    v-model="cloudflaredTokenInput"
-                    type="password"
-                    class="server-input font-mono"
-                    :placeholder="t('settingsPage.tunnelCfTokenPlaceholder')"
-                    autocomplete="off"
-                    spellcheck="false"
-                    :disabled="tunnelSaving"
-                  />
+                <div class="settings-segmented" role="group" :aria-label="t('settingsPage.tunnelCfSubmodeAria')">
+                  <button
+                    type="button"
+                    class="settings-seg-btn"
+                    :class="{ 'is-active': cfAuthMode === 'quick' }"
+                    @click="cfAuthMode = 'quick'; tunnelError = ''; tunnelSuccess = ''"
+                  >
+                    {{ t('settingsPage.tunnelCfSubmodeQuick') }}
+                  </button>
+                  <button
+                    type="button"
+                    class="settings-seg-btn"
+                    :class="{ 'is-active': cfAuthMode === 'named' }"
+                    @click="cfAuthMode = 'named'; tunnelError = ''; tunnelSuccess = ''"
+                  >
+                    {{ t('settingsPage.tunnelCfSubmodeNamed') }}
+                  </button>
+                  <button
+                    type="button"
+                    class="settings-seg-btn"
+                    :class="{ 'is-active': cfAuthMode === 'token' }"
+                    @click="cfAuthMode = 'token'; tunnelError = ''; tunnelSuccess = ''"
+                  >
+                    {{ t('settingsPage.tunnelCfSubmodeToken') }}
+                  </button>
                 </div>
-                <div class="server-field">
-                  <label class="server-label" for="desktop-tunnel-public-url">{{ t('settingsPage.tunnelPublicUrlLabel') }}</label>
-                  <input
-                    id="desktop-tunnel-public-url"
-                    v-model="tunnelPublicUrlInput"
-                    type="text"
-                    class="server-input font-mono"
-                    :placeholder="t('settingsPage.tunnelPublicUrlPlaceholder')"
-                    autocomplete="off"
-                    spellcheck="false"
-                    :disabled="tunnelSaving"
-                  />
-                </div>
+
+                <p v-if="cfAuthMode === 'quick'" class="settings-card-desc">
+                  {{ t('settingsPage.tunnelCfQuickHint') }}
+                </p>
+
+                <template v-else-if="cfAuthMode === 'named'">
+                  <p class="settings-card-desc">
+                    {{ t('settingsPage.tunnelCfNamedHint') }}
+                  </p>
+                  <div class="server-field">
+                    <label class="server-label" for="desktop-cf-tunnel-name">{{ t('settingsPage.tunnelCfNameLabel') }}</label>
+                    <input
+                      id="desktop-cf-tunnel-name"
+                      v-model="cloudflaredTunnelInput"
+                      type="text"
+                      class="server-input font-mono"
+                      :placeholder="t('settingsPage.tunnelCfNamePlaceholder')"
+                      autocomplete="off"
+                      spellcheck="false"
+                      :disabled="tunnelSaving"
+                    />
+                  </div>
+                  <div class="server-field">
+                    <label class="server-label" for="desktop-tunnel-public-url">{{ t('settingsPage.tunnelPublicUrlRequiredLabel') }}</label>
+                    <input
+                      id="desktop-tunnel-public-url"
+                      v-model="tunnelPublicUrlInput"
+                      type="text"
+                      class="server-input font-mono"
+                      :placeholder="t('settingsPage.tunnelPublicUrlPlaceholder')"
+                      autocomplete="off"
+                      spellcheck="false"
+                      :disabled="tunnelSaving"
+                    />
+                  </div>
+                </template>
+
+                <template v-else>
+                  <p class="settings-card-desc">
+                    {{ t('settingsPage.tunnelCfTokenHint') }}
+                  </p>
+                  <div class="server-field">
+                    <label class="server-label" for="desktop-cf-token">{{ t('settingsPage.tunnelCfTokenLabel') }}</label>
+                    <input
+                      id="desktop-cf-token"
+                      v-model="cloudflaredTokenInput"
+                      type="password"
+                      class="server-input font-mono"
+                      :placeholder="t('settingsPage.tunnelCfTokenPlaceholder')"
+                      autocomplete="off"
+                      spellcheck="false"
+                      :disabled="tunnelSaving"
+                    />
+                  </div>
+                  <div class="server-field">
+                    <label class="server-label" for="desktop-tunnel-public-url">{{ t('settingsPage.tunnelPublicUrlLabel') }}</label>
+                    <input
+                      id="desktop-tunnel-public-url"
+                      v-model="tunnelPublicUrlInput"
+                      type="text"
+                      class="server-input font-mono"
+                      :placeholder="t('settingsPage.tunnelPublicUrlPlaceholder')"
+                      autocomplete="off"
+                      spellcheck="false"
+                      :disabled="tunnelSaving"
+                    />
+                  </div>
+                </template>
               </template>
 
               <p v-if="tunnelError" role="alert" class="settings-alert is-error">{{ tunnelError }}</p>
@@ -514,6 +593,7 @@ import { deviceDisplayName, useAgentAuthStore } from '@agent/stores/agentAuth'
 import { agentTheme, toggleAgentTheme } from '@agent/theme'
 import { locale, setLocale, t, type AirhelmLocale } from '@agent/i18n'
 import { toast } from '@agent/utils/toast'
+import '@agent/views/TasksView.css'
 
 const DeviceManagerSheet = defineAsyncComponent(() => import('@agent/components/tasks/DeviceManagerSheet.vue'))
 const DeviceConfigModal = defineAsyncComponent(() => import('@agent/components/tasks/DeviceConfigModal.vue'))
@@ -529,6 +609,7 @@ interface DesktopState {
   serverUrl: string
   tunnelMode?: string
   cloudflaredToken?: string
+  cloudflaredTunnel?: string
   publicUrl?: string
   mobileUrl?: string
   tunnelNote?: string
@@ -565,7 +646,7 @@ interface DesktopTunnelResult {
 interface AirhelmDesktopBridge {
   getState: () => Promise<DesktopState>
   probeAndSaveServer: (serverUrl: string, enrollToken: string, redirectPath?: string, allowInsecureHttp?: boolean) => Promise<DesktopServerResult>
-  saveTunnelConfig?: (tunnelMode: string, cloudflaredToken: string, publicUrl: string) => Promise<DesktopTunnelResult>
+  saveTunnelConfig?: (tunnelMode: string, cloudflaredToken: string, publicUrl: string, cloudflaredTunnel?: string) => Promise<DesktopTunnelResult>
   requestPairCode: () => Promise<DesktopPairResult>
   syncLocale?: (lang: string) => void
 }
@@ -661,7 +742,9 @@ const serverError = ref('')
 const serverSuccess = ref('')
 
 const tunnelModeInput = ref<'' | 'tailscale' | 'cloudflared'>('')
+const cfAuthMode = ref<'quick' | 'named' | 'token'>('quick')
 const cloudflaredTokenInput = ref('')
+const cloudflaredTunnelInput = ref('')
 const tunnelPublicUrlInput = ref('')
 const tunnelSaving = ref(false)
 const tunnelError = ref('')
@@ -712,7 +795,15 @@ async function loadDesktopState() {
     const tm = String(st.tunnelMode || '').toLowerCase()
     tunnelModeInput.value = tm === 'tailscale' || tm === 'cloudflared' ? tm : ''
     cloudflaredTokenInput.value = st.cloudflaredToken || ''
+    cloudflaredTunnelInput.value = st.cloudflaredTunnel || ''
     tunnelPublicUrlInput.value = st.publicUrl || ''
+    if (st.cloudflaredToken) {
+      cfAuthMode.value = 'token'
+    } else if (st.cloudflaredTunnel) {
+      cfAuthMode.value = 'named'
+    } else {
+      cfAuthMode.value = 'quick'
+    }
     if (st.tunnelNote && tm) {
       tunnelError.value = t('settingsPage.tunnelStartFailed', { err: st.tunnelNote })
       tunnelSuccess.value = ''
@@ -774,6 +865,16 @@ function copyPhonePairCode() {
   })
 }
 
+function copyPhonePairUrl() {
+  const url = phonePairResult.value?.pairUrl
+  if (!url) return
+  navigator.clipboard?.writeText(url).then(() => {
+    toast.success(t('settingsPage.phonePairUrlCopied'))
+  }).catch(() => {
+    toast.error(t('common.copyFailed'))
+  })
+}
+
 function normalizeCfTokenInput(raw: string): string {
   let token = raw.trim().replace(/^["']|["']$/g, '').trim()
   const idx = token.indexOf('--token')
@@ -791,18 +892,42 @@ async function handleSaveTunnelConfig() {
   tunnelError.value = ''
   tunnelSuccess.value = ''
 
-  let normalizedToken = cloudflaredTokenInput.value.trim()
-  const normalizedPublicUrl = tunnelPublicUrlInput.value.trim()
+  let normalizedToken = ''
+  let normalizedTunnelName = ''
+  let normalizedPublicUrl = ''
   if (tunnelModeInput.value === 'cloudflared') {
-    if (normalizedToken) {
-      normalizedToken = normalizeCfTokenInput(normalizedToken)
-      if (!normalizedToken.startsWith('eyJ') || /\s/.test(normalizedToken) || normalizedToken.length < 80) {
+    if (cfAuthMode.value === 'token') {
+      normalizedToken = normalizeCfTokenInput(cloudflaredTokenInput.value)
+      if (!normalizedToken || !normalizedToken.startsWith('eyJ') || /\s/.test(normalizedToken) || normalizedToken.length < 80) {
         tunnelError.value = t('settingsPage.tunnelCfTokenInvalid')
         return
       }
       cloudflaredTokenInput.value = normalizedToken
-    }
-    if (normalizedPublicUrl) {
+      normalizedPublicUrl = tunnelPublicUrlInput.value.trim()
+      if (normalizedPublicUrl) {
+        try {
+          const u = new URL(normalizedPublicUrl)
+          if (u.protocol !== 'https:' && u.protocol !== 'http:') {
+            tunnelError.value = t('settingsPage.tunnelPublicUrlInvalid')
+            return
+          }
+        } catch {
+          tunnelError.value = t('settingsPage.tunnelPublicUrlInvalid')
+          return
+        }
+      }
+    } else if (cfAuthMode.value === 'named') {
+      normalizedTunnelName = cloudflaredTunnelInput.value.trim()
+      if (!normalizedTunnelName || /\s/.test(normalizedTunnelName)) {
+        tunnelError.value = t('settingsPage.tunnelCfNameInvalid')
+        return
+      }
+      cloudflaredTunnelInput.value = normalizedTunnelName
+      normalizedPublicUrl = tunnelPublicUrlInput.value.trim()
+      if (!normalizedPublicUrl) {
+        tunnelError.value = t('settingsPage.tunnelPublicUrlRequired')
+        return
+      }
       try {
         const u = new URL(normalizedPublicUrl)
         if (u.protocol !== 'https:' && u.protocol !== 'http:') {
@@ -821,7 +946,8 @@ async function handleSaveTunnelConfig() {
     const res = await bridge.saveTunnelConfig(
       tunnelModeInput.value,
       normalizedToken,
-      normalizedPublicUrl
+      normalizedPublicUrl,
+      normalizedTunnelName
     )
     if (!res?.ok) {
       tunnelError.value = t('settingsPage.tunnelSaveFailed', { err: res?.error || t('common.networkError') })
@@ -1365,8 +1491,16 @@ onUnmounted(() => {
   color: var(--agent-text-muted, #6b7280);
 }
 
+.desktop-pair-url {
+  font-size: 12px;
+  color: var(--agent-text-secondary, #475569);
+  word-break: break-all;
+  max-width: 360px;
+}
+
 .desktop-pair-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 2px;
 }
