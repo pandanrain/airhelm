@@ -23,7 +23,7 @@ function resolveAppVersion(): string {
 }
 
 export default defineConfig({
-  base: '/',
+  base: process.env.VITE_BASE_PATH || '/',
   define: {
     __AIRHELM_VERSION__: JSON.stringify(resolveAppVersion()),
   },

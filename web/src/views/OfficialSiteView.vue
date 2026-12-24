@@ -58,7 +58,7 @@
             </svg>
             <span>GitHub</span>
           </a>
-          <router-link to="/" class="btn-outline sm">{{ t('site.navConsole') }}</router-link>
+          <router-link v-if="!isStaticSite" to="/" class="btn-outline sm">{{ t('site.navConsole') }}</router-link>
         </div>
       </div>
     </header>
@@ -1106,6 +1106,7 @@ type CapId = 'approval' | 'engines' | 'rooms' | 'diff' | 'doctor' | 'plugins'
 
 const isDark = computed(() => agentTheme.value === 'dark')
 const toggleTheme = toggleAgentTheme
+const isStaticSite = import.meta.env.VITE_STATIC_SITE === '1'
 const githubRepoUrl = 'https' + '://github' + '.com/pandanrain/airhelm'
 const githubIssuesUrl = githubRepoUrl + '/issues'
 const releaseDownloadBase = githubRepoUrl + '/releases/latest/download/'

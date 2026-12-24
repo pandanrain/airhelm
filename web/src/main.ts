@@ -56,7 +56,7 @@ if (legacyTarget && (legacyTarget.pathname !== window.location.pathname || legac
       app.mount('#app')
     })
 
-  if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  if (import.meta.env.PROD && import.meta.env.VITE_STATIC_SITE !== '1' && 'serviceWorker' in navigator) {
     if (isDesktopWebView) {
       void navigator.serviceWorker.getRegistrations()
         .then((regs) => Promise.all(regs.map((r) => r.unregister())))
