@@ -78,6 +78,17 @@
               @input="desktopError = ''"
             />
           </div>
+          <label v-if="isRemoteHttpInput" class="desktop-checkbox-row">
+            <input
+              v-model="remoteAllowInsecureHttp"
+              type="checkbox"
+              @change="desktopError = ''"
+            />
+            <span>{{ t('pair.allowInsecureHttpLabel') }}</span>
+          </label>
+          <p v-if="isRemoteHttpInput && remoteAllowInsecureHttp" class="pair-warn-box">
+            {{ t('pair.allowInsecureHttpWarn') }}
+          </p>
           <div class="desktop-field">
             <label class="desktop-field-label" for="onboarding-enroll-token">{{ t('pair.desktopRemoteTokenLabel') }}</label>
             <input
@@ -272,7 +283,7 @@ interface DesktopBridgeServerResult {
 
 interface AirhelmDesktopBridge {
   getState: () => Promise<DesktopBridgeState>
-  probeAndSaveServer: (serverUrl: string, enrollToken: string, redirectPath?: string) => Promise<DesktopBridgeServerResult>
+  probeAndSaveServer: (serverUrl: string, enrollToken: string, redirectPath?: string, allowInsecureHttp?: boolean) => Promise<DesktopBridgeServerResult>
   requestPairCode: () => Promise<DesktopBridgePairResult>
 }
 
@@ -312,6 +323,17 @@ const desktopServerMode = ref<'local' | 'remote'>('local')
 const desktopCurrentServerUrl = ref('')
 const remoteServerUrl = ref('')
 const remoteEnrollToken = ref('')
+const remoteAllowInsecureHttp = ref(false)
+const isRemoteHttpInput = computed(() => {
+  const s = remoteServerUrl.value.trim().toLowerCase()
+  if (!s.startsWith('http' + '://')) return false
+  try {
+    const h = new URL(s).hostname.toLowerCase()
+    return h !== 'localhost' && h !== '127.0.0.1' && h !== '::1'
+  } catch {
+    return false
+  }
+})
 const desktopBusy = ref(false)
 const desktopStatusText = ref('')
 const desktopError = ref('')
@@ -410,7 +432,7 @@ async function handleDesktopRemoteConnect() {
   desktopStatusText.value = t('pair.desktopRemoteConnecting')
   desktopError.value = ''
   try {
-    const res = await bridge.probeAndSaveServer(targetUrl, remoteEnrollToken.value.trim(), '/?desktop_autopair=1')
+    const res = await bridge.probeAndSaveServer(targetUrl, remoteEnrollToken.value.trim(), '/?desktop_autopair=1', isRemoteHttpInput.value && remoteAllowInsecureHttp.value)
     if (!res?.ok) {
       desktopError.value = res?.error || t('common.networkError')
       desktopBusy.value = false
@@ -771,6 +793,15 @@ onUnmounted(() => {
   font-size: 12px;
   font-weight: 600;
   color: var(--agent-text-secondary, #374151);
+}
+
+.desktop-checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--agent-text-secondary, #374151);
+  cursor: pointer;
 }
 
 .desktop-secondary-link {

@@ -16,7 +16,7 @@ Airhelm operates as a self-hosted control plane for local coding agents:
 - **Approval Gate (`ask` / `read-only` / `auto`)**: When `approval_mode: ask` is active (recommended for mobile steering), mutating tool calls and write prompts pause in `WAITING_APPROVAL` until explicitly approved or downgraded to `read-only` from the console; runtime tool approval fails closed on missing task context.
 - **Release Integrity & Sandboxing**: Release installers (`scripts/install.sh` and `airhelm update`) verify SHA-256 archive checksums against `checksums.txt`, and plugin UIs run inside an opaque-origin `sandbox="allow-scripts"` iframe with strict CSP and `/api/agent/assets/view`-scoped asset bridging.
 - **Git Worktree Isolation**: Each task executes inside an isolated Git worktree rather than mutating your primary checkout.
-- **TLS Verification**: Relay connections verify TLS certificates against system roots by default. Use `remote_control.tls_ca_file` (or explicit `insecure_skip_verify: true`) only for self-signed private relays.
+- **TLS Verification**: Relay connections always verify TLS certificates against system roots. Use `remote_control.tls_ca_file` if your private relay uses an internal CA certificate.
 
 ## Reporting a Vulnerability
 

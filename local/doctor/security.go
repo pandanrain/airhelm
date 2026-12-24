@@ -109,24 +109,13 @@ func buildSecurityCategoryWithPlugins(cfg doctorConfigSummary, relayURL string, 
 		})
 		fmt.Fprintf(&buf, "  - %s: ✓ %s (%s)\n", L("中继传输加密", "Relay TLS"), L("仅回环地址", "Loopback only"), relayURL)
 	} else if strings.HasPrefix(strings.ToLower(relayURL), httpsScheme) {
-		if cfg.RemoteControl.InsecureSkipVerify && !cfg.RemoteControl.StrictTLS {
-			cat.Items = append(cat.Items, CheckItem{
-				Key:     "sec_relay_tls",
-				Title:   L("中继传输加密", "Relay Transport TLS"),
-				Status:  StatusWarn,
-				Message: L("已配置 insecure_skip_verify: true 跳过 TLS 证书校验；公网中继请移除或改用 tls_ca_file", "insecure_skip_verify: true skips TLS verification; remove it or use tls_ca_file for public relays"),
-			})
-			markWarn()
-			fmt.Fprintf(&buf, "  - %s: ⚠️ %s\n", L("中继传输加密", "Relay TLS"), L("已跳过 TLS 证书校验 (insecure_skip_verify: true)", "TLS verification skipped (insecure_skip_verify: true)"))
-		} else {
-			cat.Items = append(cat.Items, CheckItem{
-				Key:     "sec_relay_tls",
-				Title:   L("中继传输加密", "Relay Transport TLS"),
-				Status:  StatusOk,
-				Message: L("HTTPS + TLS 证书校验已默认开启", "HTTPS with TLS certificate verification enabled"),
-			})
-			fmt.Fprintf(&buf, "  - %s: ✓ %s\n", L("中继传输加密", "Relay TLS"), L("HTTPS + TLS 证书校验已默认开启", "HTTPS + TLS verification enabled"))
-		}
+		cat.Items = append(cat.Items, CheckItem{
+			Key:     "sec_relay_tls",
+			Title:   L("中继传输加密", "Relay Transport TLS"),
+			Status:  StatusOk,
+			Message: L("HTTPS + TLS 证书校验已默认开启", "HTTPS with TLS certificate verification enabled"),
+		})
+		fmt.Fprintf(&buf, "  - %s: ✓ %s\n", L("中继传输加密", "Relay TLS"), L("HTTPS + TLS 证书校验已默认开启", "HTTPS + TLS verification enabled"))
 	} else {
 		cat.Items = append(cat.Items, CheckItem{
 			Key:    "sec_relay_tls",

@@ -256,8 +256,11 @@ final class ConsoleWindowController: NSWindowController, NSWindowDelegate, WKUID
           }
           window.airhelmDesktop = {
             getState: function() { return invoke('getState'); },
-            probeAndSaveServer: function(serverUrl, enrollToken, redirectPath) {
-              return invoke('probeAndSaveServer', { serverUrl: serverUrl || '', enrollToken: enrollToken || '', redirectPath: redirectPath || '' });
+            probeAndSaveServer: function(serverUrl, enrollToken, redirectPath, allowInsecureHttp) {
+              return invoke('probeAndSaveServer', { serverUrl: serverUrl || '', enrollToken: enrollToken || '', redirectPath: redirectPath || '', allowInsecureHttp: Boolean(allowInsecureHttp) });
+            },
+            saveTunnelConfig: function(tunnelMode, cloudflaredToken, publicUrl) {
+              return invoke('saveTunnelConfig', { tunnelMode: tunnelMode || '', cloudflaredToken: cloudflaredToken || '', publicUrl: publicUrl || '' });
             },
             requestPairCode: function() { return invoke('requestPairCode'); },
             syncLocale: function(lang) { invoke('syncLocale', { lang: lang || '' }); },
@@ -871,14 +874,22 @@ final class AirhelmDesktopDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
         return URL(fileURLWithPath: airhelmRootDir()).appendingPathComponent("config.yaml").path
     }
 
-    private func readConfiguredServerURL() -> String {
+    private func readRemoteControlField(_ key: String) -> String {
         guard let content = try? String(contentsOfFile: configYAMLPath(), encoding: .utf8) else {
             return ""
         }
+        var inRemoteControl = false
+        let prefix = "\(key):"
         for rawLine in content.components(separatedBy: .newlines) {
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("server_url:") {
-                var value = String(trimmed.dropFirst("server_url:".count)).trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            let isIndented = rawLine.hasPrefix(" ") || rawLine.hasPrefix("\t")
+            if !isIndented {
+                inRemoteControl = (trimmed == "remote_control:" || trimmed.hasPrefix("remote_control:"))
+                continue
+            }
+            if inRemoteControl && trimmed.hasPrefix(prefix) {
+                var value = String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
                 value = value.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
                 return value
             }
@@ -886,18 +897,76 @@ final class AirhelmDesktopDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
         return ""
     }
 
-    private func clearConfiguredServerURL() {
+    private func setRemoteControlFields(_ fields: [String: String]) {
         let path = configYAMLPath()
-        guard let content = try? String(contentsOfFile: path, encoding: .utf8) else { return }
-        let updatedLines = content.components(separatedBy: .newlines).map { line -> String in
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("server_url:") {
-                let indent = String(line.prefix(while: { $0 == " " || $0 == "\t" }))
-                return "\(indent)server_url: \"\""
+        let existing = (try? String(contentsOfFile: path, encoding: .utf8)) ?? "remote_control:\n"
+        var lines = existing.components(separatedBy: .newlines)
+        var remaining = fields
+        var inRemoteControl = false
+        var rcInsertIdx: Int? = nil
+        var indent = "  "
+
+        for i in 0..<lines.count {
+            let rawLine = lines[i]
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            let isIndented = rawLine.hasPrefix(" ") || rawLine.hasPrefix("\t")
+            if !isIndented {
+                if inRemoteControl && rcInsertIdx == nil {
+                    rcInsertIdx = i
+                }
+                inRemoteControl = (trimmed == "remote_control:" || trimmed.hasPrefix("remote_control:"))
+                continue
             }
-            return line
+            if inRemoteControl {
+                indent = String(rawLine.prefix(while: { $0 == " " || $0 == "\t" }))
+                for (key, value) in fields {
+                    let prefix = "\(key):"
+                    if trimmed.hasPrefix(prefix) {
+                        if value == "true" || value == "false" {
+                            lines[i] = "\(indent)\(key): \(value)"
+                        } else {
+                            let escaped = value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+                            lines[i] = "\(indent)\(key): \"\(escaped)\""
+                        }
+                        remaining.removeValue(forKey: key)
+                        break
+                    }
+                }
+            }
         }
-        try? updatedLines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
+
+        if !remaining.isEmpty {
+            var additions: [String] = []
+            for key in remaining.keys.sorted() {
+                let value = remaining[key] ?? ""
+                if value == "true" || value == "false" {
+                    additions.append("\(indent)\(key): \(value)")
+                } else if !value.isEmpty {
+                    let escaped = value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+                    additions.append("\(indent)\(key): \"\(escaped)\"")
+                }
+            }
+            if !additions.isEmpty {
+                if let idx = rcInsertIdx {
+                    lines.insert(contentsOf: additions, at: idx)
+                } else if inRemoteControl {
+                    lines.append(contentsOf: additions)
+                } else {
+                    lines.append("remote_control:")
+                    lines.append(contentsOf: additions)
+                }
+            }
+        }
+        try? lines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
+    }
+
+    private func readConfiguredServerURL() -> String {
+        return readRemoteControlField("server_url")
+    }
+
+    private func clearConfiguredServerURL() {
+        setRemoteControlFields(["server_url": "", "allow_insecure_http": "false"])
     }
 
     private func loadRuntimeState() -> UpRuntimeState? {
@@ -1099,9 +1168,18 @@ final class AirhelmDesktopDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
         case "getState":
             let configured = readConfiguredServerURL()
             let isRemote = !configured.isEmpty && !isLoopbackAddress(configured)
+            let tunnelMode = readRemoteControlField("tunnel_mode")
+            let cfToken = readRemoteControlField("cloudflared_token")
+            let publicUrl = readRemoteControlField("public_url")
+            let allowInsecureHttp = readRemoteControlField("allow_insecure_http").lowercased() == "true"
             reply([
                 "mode": isRemote ? "remote" : "local",
                 "serverUrl": isRemote ? configured : "",
+                "tunnelMode": tunnelMode,
+                "hasCloudflaredToken": !cfToken.isEmpty,
+                "cloudflaredToken": cfToken,
+                "publicUrl": publicUrl,
+                "allowInsecureHttp": allowInsecureHttp,
                 "version": appBundleVersion(),
                 "platform": "macos"
             ])
@@ -1150,7 +1228,14 @@ final class AirhelmDesktopDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
             let rawURL = (payload["serverUrl"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let rawToken = (payload["enrollToken"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let redirectPath = (payload["redirectPath"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            handleProbeAndSaveServer(rawURL: rawURL, enrollToken: rawToken, redirectPath: redirectPath, reply: reply)
+            let allowInsecureHttp = (payload["allowInsecureHttp"] as? Bool) ?? false
+            handleProbeAndSaveServer(rawURL: rawURL, enrollToken: rawToken, redirectPath: redirectPath, allowInsecureHttp: allowInsecureHttp, reply: reply)
+
+        case "saveTunnelConfig":
+            let tunnelMode = (payload["tunnelMode"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let cfToken = (payload["cloudflaredToken"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let publicUrl = (payload["publicUrl"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            handleSaveTunnelConfig(tunnelMode: tunnelMode, cloudflaredToken: cfToken, publicUrl: publicUrl, reply: reply)
 
         case "getNotificationPermission":
             guard Bundle.main.bundleIdentifier != nil else {
@@ -1240,12 +1325,49 @@ final class AirhelmDesktopDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
         completionHandler()
     }
 
-    private func handleProbeAndSaveServer(rawURL: String, enrollToken: String, redirectPath: String, reply: @escaping ([String: Any]) -> Void) {
+    private func handleSaveTunnelConfig(tunnelMode: String, cloudflaredToken: String, publicUrl: String, reply: @escaping ([String: Any]) -> Void) {
+        let normalizedMode = (tunnelMode == "tailscale" || tunnelMode == "cloudflared") ? tunnelMode : ""
+        setRemoteControlFields([
+            "tunnel_mode": normalizedMode,
+            "cloudflared_token": cloudflaredToken,
+            "public_url": publicUrl
+        ])
+        let configured = readConfiguredServerURL()
+        let isRemote = !configured.isEmpty && !isLoopbackAddress(configured)
+        if isRemote {
+            reply(["ok": true, "tunnelMode": normalizedMode])
+            return
+        }
+        isBusy = true
+        updateMenuUI()
+        runAirhelm(["down"]) { [weak self] _, _ in
+            guard let self = self else { return }
+            var upArgs = ["up", "-d", "--no-pair"]
+            if !normalizedMode.isEmpty {
+                upArgs.append("--tunnel=\(normalizedMode)")
+            }
+            self.runAirhelm(upArgs) { code, output in
+                self.isBusy = false
+                self.refreshStatusAsync { running in
+                    if code == 0 || running {
+                        reply(["ok": true, "tunnelMode": normalizedMode])
+                    } else {
+                        reply([
+                            "ok": false,
+                            "error": output.isEmpty ? L("重启服务失败，请检查隧道配置。", "Failed to restart service. Check tunnel settings.") : cleanOutputMessage(output)
+                        ])
+                    }
+                }
+            }
+        }
+    }
+
+    private func handleProbeAndSaveServer(rawURL: String, enrollToken: String, redirectPath: String, allowInsecureHttp: Bool, reply: @escaping ([String: Any]) -> Void) {
         let normalizedURL = rawURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
 
         // Case 1: Empty URL -> Switch back to Local Mode directly
         if normalizedURL.isEmpty {
-            applyServerSwitch(serverURL: "", enrollToken: "", redirectPath: redirectPath, reply: reply)
+            applyServerSwitch(serverURL: "", enrollToken: "", redirectPath: redirectPath, allowInsecureHttp: false, reply: reply)
             return
         }
 
@@ -1262,12 +1384,13 @@ final class AirhelmDesktopDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
             ])
             return
         }
-        if lower.hasPrefix(httpSchemePrefix()) && !isLoopbackAddress(normalizedURL) {
+        let isInsecureRemote = lower.hasPrefix(httpSchemePrefix()) && !isLoopbackAddress(normalizedURL)
+        if isInsecureRemote && !allowInsecureHttp {
             reply([
                 "ok": false,
                 "error": L(
-                    "远程服务端地址必须使用 \(httpsSchemePrefix())（仅本机允许 \(httpSchemePrefix())）",
-                    "Remote servers must use \(httpsSchemePrefix()) (\(httpSchemePrefix()) is allowed for localhost only)"
+                    "远程服务端地址默认必须使用 \(httpsSchemePrefix())（纯 IP 或内网 HTTP 请勾选允许非加密连接）",
+                    "Remote servers require \(httpsSchemePrefix()) by default (enable Allow plaintext HTTP for pure-IP / LAN servers)"
                 )
             ])
             return
@@ -1285,12 +1408,12 @@ final class AirhelmDesktopDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
                     ])
                     return
                 }
-                self.applyServerSwitch(serverURL: normalizedURL, enrollToken: enrollToken, redirectPath: redirectPath, reply: reply)
+                self.applyServerSwitch(serverURL: normalizedURL, enrollToken: enrollToken, redirectPath: redirectPath, allowInsecureHttp: isInsecureRemote, reply: reply)
             }
         }
     }
 
-    private func applyServerSwitch(serverURL: String, enrollToken: String, redirectPath: String, reply: @escaping ([String: Any]) -> Void) {
+    private func applyServerSwitch(serverURL: String, enrollToken: String, redirectPath: String, allowInsecureHttp: Bool, reply: @escaping ([String: Any]) -> Void) {
         isBusy = true
         updateMenuUI()
 
@@ -1298,6 +1421,8 @@ final class AirhelmDesktopDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
             guard let self = self else { return }
             if serverURL.isEmpty {
                 self.clearConfiguredServerURL()
+            } else {
+                self.setRemoteControlFields(["allow_insecure_http": allowInsecureHttp ? "true" : "false"])
             }
             var upArgs = ["up", "-d", "--no-pair"]
             if !serverURL.isEmpty {

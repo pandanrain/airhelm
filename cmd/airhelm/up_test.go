@@ -154,10 +154,13 @@ func TestBuildCloudflaredArgsAndPublicURL(t *testing.T) {
 		t.Fatalf("normalizePublicURL schemeless = %q", got)
 	}
 
-	// Quick tunnel default when cloudflared_tunnel is empty.
-	args, fixedURL, err := buildCloudflaredArgs("http://127.0.0.1:6790", config.RemoteControlConfig{})
+	// Quick tunnel default when cloudflared_tunnel and cloudflared_token are empty.
+	args, extraEnv, fixedURL, err := buildCloudflaredArgs("http://127.0.0.1:6790", config.RemoteControlConfig{})
 	if err != nil {
 		t.Fatalf("unexpected error for quick tunnel: %v", err)
+	}
+	if len(extraEnv) != 0 {
+		t.Fatalf("expected no extraEnv for quick tunnel, got %v", extraEnv)
 	}
 	if fixedURL != "" {
 		t.Fatalf("expected empty fixedURL for quick tunnel, got %q", fixedURL)
@@ -166,20 +169,41 @@ func TestBuildCloudflaredArgsAndPublicURL(t *testing.T) {
 		t.Fatalf("unexpected quick tunnel args: %v", args)
 	}
 
+	// Token-based Cloudflare tunnel passes TUNNEL_TOKEN via env, never on the command line.
+	args, extraEnv, fixedURL, err = buildCloudflaredArgs("http://127.0.0.1:6790", config.RemoteControlConfig{
+		CloudflaredToken: "cf-secret-token",
+		PublicURL:        "https://airhelm.example.com/",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error for token tunnel: %v", err)
+	}
+	if fixedURL != "https://airhelm.example.com" {
+		t.Fatalf("fixedURL = %q, want https://airhelm.example.com", fixedURL)
+	}
+	if len(args) != 3 || args[0] != "tunnel" || args[1] != "--no-autoupdate" || args[2] != "run" {
+		t.Fatalf("unexpected token tunnel args: %v", args)
+	}
+	if len(extraEnv) != 1 || extraEnv[0] != "TUNNEL_TOKEN=cf-secret-token" {
+		t.Fatalf("unexpected token tunnel env: %v", extraEnv)
+	}
+
 	// Named tunnel requires public_url.
-	if _, _, err := buildCloudflaredArgs("http://127.0.0.1:6790", config.RemoteControlConfig{
+	if _, _, _, err := buildCloudflaredArgs("http://127.0.0.1:6790", config.RemoteControlConfig{
 		CloudflaredTunnel: "airhelm",
 	}); err == nil {
 		t.Fatal("expected error when public_url is missing for named tunnel")
 	}
 
 	// Named tunnel uses `cloudflared tunnel --no-autoupdate run --url <local> <name>`.
-	args, fixedURL, err = buildCloudflaredArgs("http://127.0.0.1:6790", config.RemoteControlConfig{
+	args, extraEnv, fixedURL, err = buildCloudflaredArgs("http://127.0.0.1:6790", config.RemoteControlConfig{
 		CloudflaredTunnel: "airhelm",
 		PublicURL:         "https://airhelm.example.com/",
 	})
 	if err != nil {
 		t.Fatalf("unexpected error for named tunnel: %v", err)
+	}
+	if len(extraEnv) != 0 {
+		t.Fatalf("expected no extraEnv for named tunnel, got %v", extraEnv)
 	}
 	if fixedURL != "https://airhelm.example.com" {
 		t.Fatalf("fixedURL = %q, want https://airhelm.example.com", fixedURL)

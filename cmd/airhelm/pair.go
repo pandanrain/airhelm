@@ -316,6 +316,7 @@ func printPairUsage() {
 
 选项:
   --server, --url <url>            指定并保存独立 agent-server 中继地址到设备凭据
+  --allow-insecure-http            允许非本机纯 IP/HTTP 地址（明文传输，扫码/PWA/推送将被浏览器禁用）
   --enroll-token <token>           首次向开启准入限制的公共 Server 注册时使用的一次性准入码
   --share, -share                  以受限分享身份配对（禁止删任务、远程升级、数据源插件、拉入群聊及服务器管理）
   --repos <r1,r2>                  [配合 --share] 限定允许访问的项目/仓库，留空表示不限
@@ -329,6 +330,7 @@ func printPairUsage() {
 type pairCLIOptions struct {
 	ServerOverride      string
 	EnrollTokenOverride string
+	AllowInsecureHTTP   bool
 	ShareMode           bool
 	ShareGrant          *proto.DeviceGrant
 	JSONOutput          bool
@@ -415,6 +417,8 @@ func parsePairArgs(args []string, now time.Time) (*pairCLIOptions, error) {
 			opts.EnrollTokenOverride = v
 		case strings.HasPrefix(arg, "--enroll-token="):
 			opts.EnrollTokenOverride = strings.TrimSpace(strings.TrimPrefix(arg, "--enroll-token="))
+		case arg == "--allow-insecure-http" || arg == "-allow-insecure-http":
+			opts.AllowInsecureHTTP = true
 		case arg == "--share" || arg == "-share":
 			opts.ShareMode = true
 		case arg == "--repos" || arg == "-repos":
@@ -557,7 +561,14 @@ func handleAgentPair(args []string) error {
 			return fmt.Errorf("无效的服务端地址 %q，请提供完整 http(s):// URL", serverOverride)
 		}
 		if u.Scheme != "https" && !isLoopbackHost(serverOverride) {
-			return fmt.Errorf("出于安全限制，自定义 --server 地址必须使用 https://（仅本机回环地址允许 http://）")
+			cfgAllow := false
+			if cfg, cErr := config.LoadConfig(); cErr == nil && cfg != nil {
+				cfgAllow = cfg.RemoteControl.AllowInsecureHTTP
+			}
+			if !opts.AllowInsecureHTTP && !cfgAllow {
+				return fmt.Errorf("出于安全限制，自定义 --server 地址默认必须使用 https://（纯 IP 或内网 HTTP 请显式添加 --allow-insecure-http）")
+			}
+			fmt.Fprintln(os.Stderr, "⚠️  当前使用明文 HTTP 连接远程服务端：凭据与代码片段未加密传输，且手机浏览器将禁用扫码、PWA 安装与 Web Push 推送。")
 		}
 		serverURL = strings.TrimRight(serverOverride, "/")
 		if existingDC, lErr := creds.LoadDeviceCreds(); lErr == nil && existingDC != nil &&

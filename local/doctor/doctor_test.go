@@ -35,7 +35,6 @@ func TestBuildSecurityCategory(t *testing.T) {
 
 	var cfg doctorConfigSummary
 	cfg.ApprovalMode = "ask"
-	cfg.RemoteControl.StrictTLS = true
 
 	cat, logText, hasWarn := buildSecurityCategory(cfg, "https://airhelm.example.com")
 	if hasWarn || cat.Status != StatusOk {
@@ -47,12 +46,10 @@ func TestBuildSecurityCategory(t *testing.T) {
 
 	// Non-loopback HTTP + auto mode + wide creds perm should trigger warnings.
 	cfg.ApprovalMode = "auto"
-	cfg.RemoteControl.StrictTLS = false
-	cfg.RemoteControl.InsecureSkipVerify = true
 	if runtime.GOOS != "windows" {
 		_ = os.Chmod(cDir, 0755)
 	}
-	catWarn, _, hasWarn2 := buildSecurityCategory(cfg, "https://relay.example.com")
+	catWarn, _, hasWarn2 := buildSecurityCategory(cfg, "http"+"://192.0.2.10:6790")
 	if !hasWarn2 || catWarn.Status != StatusWarn {
 		t.Fatalf("expected warn security category, got status=%s hasWarn=%v", catWarn.Status, hasWarn2)
 	}

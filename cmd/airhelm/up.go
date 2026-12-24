@@ -200,13 +200,18 @@ func runUpCommand(args []string, out io.Writer) error {
 			}
 		})
 
-		if tunnelMode != "" {
-			if tURL, cmd, tErr := startTunnel(tunnelMode, localRelayURL, cfg.RemoteControl); tErr == nil {
+		effectiveTunnelMode := strings.TrimSpace(tunnelMode)
+		if effectiveTunnelMode == "" {
+			effectiveTunnelMode = strings.TrimSpace(cfg.RemoteControl.TunnelMode)
+		}
+		if effectiveTunnelMode != "" && !strings.EqualFold(effectiveTunnelMode, "off") && !strings.EqualFold(effectiveTunnelMode, "none") {
+			if tURL, cmd, tErr := startTunnel(effectiveTunnelMode, localRelayURL, cfg.RemoteControl); tErr == nil {
 				mobileURL = tURL
 				tunnelCmd = cmd
+				tunnelMode = effectiveTunnelMode
 			} else {
 				tunnelNote = tErr.Error()
-				fmt.Fprintf(out, "⚠️ Tunnel (%s) unavailable: %v (falling back to LAN URL)\n", tunnelMode, tErr)
+				fmt.Fprintf(out, "⚠️ Tunnel (%s) unavailable: %v (falling back to LAN URL)\n", effectiveTunnelMode, tErr)
 			}
 		}
 		if mobileURL == "" {
@@ -349,11 +354,7 @@ func ensureUpConfig(serverOverride, workspaceOverride, engineOverride, modeOverr
 		cfg.RemoteControl.ServerURL = strings.TrimRight(strings.TrimSpace(serverOverride), "/")
 		needsSave = true
 		if strings.HasPrefix(strings.ToLower(cfg.RemoteControl.ServerURL), "https://") {
-			if cfg.RemoteControl.InsecureSkipVerify && !cfg.RemoteControl.StrictTLS {
-				fmt.Printf("⚠️  TLS verification is DISABLED for %s (insecure_skip_verify: true)\n", cfg.RemoteControl.ServerURL)
-			} else {
-				fmt.Printf("🔒 TLS certificate verification enabled for remote relay %s\n", cfg.RemoteControl.ServerURL)
-			}
+			fmt.Printf("🔒 TLS certificate verification enabled for remote relay %s\n", cfg.RemoteControl.ServerURL)
 		}
 	}
 
@@ -509,16 +510,19 @@ func normalizePublicURL(raw string) string {
 	return strings.TrimRight(u.String(), "/")
 }
 
-func buildCloudflaredArgs(localURL string, rcCfg config.RemoteControlConfig) (args []string, fixedURL string, err error) {
+func buildCloudflaredArgs(localURL string, rcCfg config.RemoteControlConfig) (args []string, extraEnv []string, fixedURL string, err error) {
+	if token := strings.TrimSpace(rcCfg.CloudflaredToken); token != "" {
+		return []string{"tunnel", "--no-autoupdate", "run"}, []string{"TUNNEL_TOKEN=" + token}, normalizePublicURL(rcCfg.PublicURL), nil
+	}
 	namedTunnel := strings.TrimSpace(rcCfg.CloudflaredTunnel)
 	if namedTunnel != "" {
 		pubURL := normalizePublicURL(rcCfg.PublicURL)
 		if pubURL == "" {
-			return nil, "", fmt.Errorf("remote_control.public_url is required when remote_control.cloudflared_tunnel (%q) is set", namedTunnel)
+			return nil, nil, "", fmt.Errorf("remote_control.public_url is required when remote_control.cloudflared_tunnel (%q) is set", namedTunnel)
 		}
-		return []string{"tunnel", "--no-autoupdate", "run", "--url", localURL, namedTunnel}, pubURL, nil
+		return []string{"tunnel", "--no-autoupdate", "run", "--url", localURL, namedTunnel}, nil, pubURL, nil
 	}
-	return []string{"tunnel", "--no-autoupdate", "--url", localURL}, "", nil
+	return []string{"tunnel", "--no-autoupdate", "--url", localURL}, nil, "", nil
 }
 
 func startTunnel(mode, localURL string, rcCfg config.RemoteControlConfig) (string, *exec.Cmd, error) {
@@ -578,11 +582,14 @@ func startTunnel(mode, localURL string, rcCfg config.RemoteControlConfig) (strin
 		if err != nil {
 			return "", nil, fmt.Errorf("cloudflared binary not found in PATH")
 		}
-		cfArgs, fixedURL, err := buildCloudflaredArgs(localURL, rcCfg)
+		cfArgs, cfEnv, fixedURL, err := buildCloudflaredArgs(localURL, rcCfg)
 		if err != nil {
 			return "", nil, err
 		}
 		cmd := exec.Command(cfBin, cfArgs...)
+		if len(cfEnv) > 0 {
+			cmd.Env = append(os.Environ(), cfEnv...)
+		}
 		stderr, err := cmd.StderrPipe()
 		if err != nil {
 			return "", nil, err
@@ -590,6 +597,7 @@ func startTunnel(mode, localURL string, rcCfg config.RemoteControlConfig) (strin
 		if err := cmd.Start(); err != nil {
 			return "", nil, err
 		}
+		usesToken := len(cfEnv) > 0
 		readyCh := make(chan string, 1)
 		exitCh := make(chan error, 1)
 		var tailLines []string
@@ -602,7 +610,7 @@ func startTunnel(mode, localURL string, rcCfg config.RemoteControlConfig) (strin
 				} else {
 					tailLines = append(tailLines, line)
 				}
-				if fixedURL != "" {
+				if fixedURL != "" || usesToken {
 					if strings.Contains(line, "Registered tunnel connection") {
 						select {
 						case readyCh <- fixedURL:
@@ -623,7 +631,7 @@ func startTunnel(mode, localURL string, rcCfg config.RemoteControlConfig) (strin
 			exitCh <- waitErr
 		})
 		timeout := 10 * time.Second
-		if fixedURL != "" {
+		if fixedURL != "" || usesToken {
 			timeout = 15 * time.Second
 		}
 		select {

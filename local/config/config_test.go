@@ -222,19 +222,7 @@ func TestRemoteControlBuildTLSConfigDefaultsStrict(t *testing.T) {
 		t.Fatalf("BuildTLSConfig default failed: %v", err)
 	}
 	if tlsCfg.InsecureSkipVerify {
-		t.Fatal("expected TLS certificate verification enabled by default")
-	}
-
-	rc.InsecureSkipVerify = true
-	tlsCfgSkip, err := rc.BuildTLSConfig()
-	if err != nil || !tlsCfgSkip.InsecureSkipVerify {
-		t.Fatalf("expected explicit InsecureSkipVerify opt-in to apply, got err=%v skip=%v", err, tlsCfgSkip.InsecureSkipVerify)
-	}
-
-	rc.StrictTLS = true
-	tlsCfgStrictOverride, err := rc.BuildTLSConfig()
-	if err != nil || tlsCfgStrictOverride.InsecureSkipVerify {
-		t.Fatalf("expected StrictTLS to override InsecureSkipVerify, got err=%v skip=%v", err, tlsCfgStrictOverride.InsecureSkipVerify)
+		t.Fatal("expected TLS certificate verification always enabled")
 	}
 }
 

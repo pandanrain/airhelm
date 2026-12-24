@@ -253,6 +253,19 @@
                 />
               </div>
 
+              <label v-if="isRemoteHttpInput" class="server-checkbox-row">
+                <input
+                  v-model="allowInsecureHttpInput"
+                  type="checkbox"
+                  :disabled="serverSaving"
+                  @change="serverError = ''"
+                />
+                <span>{{ t('settingsPage.allowInsecureHttpLabel') }}</span>
+              </label>
+              <p v-if="isRemoteHttpInput && allowInsecureHttpInput" class="settings-alert is-warn">
+                {{ t('settingsPage.allowInsecureHttpWarn') }}
+              </p>
+
               <div class="server-field">
                 <label class="server-label" for="desktop-enroll-token">{{ t('settingsPage.enrollTokenLabel') }}</label>
                 <input
@@ -286,6 +299,88 @@
                   :disabled="serverSaving || serverUrlInput.trim().length === 0"
                 >
                   {{ serverSaving ? t('settingsPage.serverProbing') : t('settingsPage.serverProbeSave') }}
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div v-if="isDesktopApp && desktopState?.mode !== 'remote'" class="settings-card">
+            <div class="settings-card-head">
+              <h2 class="settings-card-title">{{ t('settingsPage.tunnelTitle') }}</h2>
+              <p class="settings-card-desc">{{ t('settingsPage.tunnelDesc') }}</p>
+            </div>
+
+            <form class="server-form" @submit.prevent="handleSaveTunnelConfig">
+              <div class="settings-segmented" role="group" :aria-label="t('settingsPage.tunnelTitle')">
+                <button
+                  type="button"
+                  class="settings-seg-btn"
+                  :class="{ 'is-active': tunnelModeInput === '' }"
+                  @click="tunnelModeInput = ''; tunnelError = ''; tunnelSuccess = ''"
+                >
+                  {{ t('settingsPage.tunnelModeOff') }}
+                </button>
+                <button
+                  type="button"
+                  class="settings-seg-btn"
+                  :class="{ 'is-active': tunnelModeInput === 'tailscale' }"
+                  @click="tunnelModeInput = 'tailscale'; tunnelError = ''; tunnelSuccess = ''"
+                >
+                  {{ t('settingsPage.tunnelModeTailscale') }}
+                </button>
+                <button
+                  type="button"
+                  class="settings-seg-btn"
+                  :class="{ 'is-active': tunnelModeInput === 'cloudflared' }"
+                  @click="tunnelModeInput = 'cloudflared'; tunnelError = ''; tunnelSuccess = ''"
+                >
+                  {{ t('settingsPage.tunnelModeCloudflared') }}
+                </button>
+              </div>
+
+              <p v-if="tunnelModeInput === 'tailscale'" class="settings-card-desc">
+                {{ t('settingsPage.tunnelTailscaleHint') }}
+              </p>
+
+              <template v-else-if="tunnelModeInput === 'cloudflared'">
+                <div class="server-field">
+                  <label class="server-label" for="desktop-cf-token">{{ t('settingsPage.tunnelCfTokenLabel') }}</label>
+                  <input
+                    id="desktop-cf-token"
+                    v-model="cloudflaredTokenInput"
+                    type="password"
+                    class="server-input font-mono"
+                    :placeholder="t('settingsPage.tunnelCfTokenPlaceholder')"
+                    autocomplete="off"
+                    spellcheck="false"
+                    :disabled="tunnelSaving"
+                  />
+                </div>
+                <div class="server-field">
+                  <label class="server-label" for="desktop-tunnel-public-url">{{ t('settingsPage.tunnelPublicUrlLabel') }}</label>
+                  <input
+                    id="desktop-tunnel-public-url"
+                    v-model="tunnelPublicUrlInput"
+                    type="text"
+                    class="server-input font-mono"
+                    :placeholder="t('settingsPage.tunnelPublicUrlPlaceholder')"
+                    autocomplete="off"
+                    spellcheck="false"
+                    :disabled="tunnelSaving"
+                  />
+                </div>
+              </template>
+
+              <p v-if="tunnelError" role="alert" class="settings-alert is-error">{{ tunnelError }}</p>
+              <p v-if="tunnelSuccess" role="status" class="settings-alert is-ok">{{ tunnelSuccess }}</p>
+
+              <div class="server-form-actions">
+                <button
+                  type="submit"
+                  class="settings-btn is-primary"
+                  :disabled="tunnelSaving"
+                >
+                  {{ tunnelSaving ? t('settingsPage.tunnelSaving') : t('settingsPage.tunnelSaveBtn') }}
                 </button>
               </div>
             </form>
@@ -432,6 +527,10 @@ const VALID_TABS: SettingsTab[] = ['general', 'devices', 'pairing', 'workspace',
 interface DesktopState {
   mode: 'local' | 'remote'
   serverUrl: string
+  tunnelMode?: string
+  cloudflaredToken?: string
+  publicUrl?: string
+  allowInsecureHttp?: boolean
   version: string
   platform?: string
 }
@@ -455,7 +554,8 @@ interface DesktopServerResult {
 
 interface AirhelmDesktopBridge {
   getState: () => Promise<DesktopState>
-  probeAndSaveServer: (serverUrl: string, enrollToken: string) => Promise<DesktopServerResult>
+  probeAndSaveServer: (serverUrl: string, enrollToken: string, redirectPath?: string, allowInsecureHttp?: boolean) => Promise<DesktopServerResult>
+  saveTunnelConfig?: (tunnelMode: string, cloudflaredToken: string, publicUrl: string) => Promise<{ ok: boolean; error?: string }>
   requestPairCode: () => Promise<DesktopPairResult>
   syncLocale?: (lang: string) => void
 }
@@ -545,9 +645,30 @@ const showServerTab = computed(() => isDesktopApp.value)
 
 const serverUrlInput = ref('')
 const enrollTokenInput = ref('')
+const allowInsecureHttpInput = ref(false)
 const serverSaving = ref(false)
 const serverError = ref('')
 const serverSuccess = ref('')
+
+const tunnelModeInput = ref<'' | 'tailscale' | 'cloudflared'>('')
+const cloudflaredTokenInput = ref('')
+const tunnelPublicUrlInput = ref('')
+const tunnelSaving = ref(false)
+const tunnelError = ref('')
+const tunnelSuccess = ref('')
+
+function isNonLoopbackHttp(raw: string): boolean {
+  const s = raw.trim().toLowerCase()
+  if (!s.startsWith('http' + '://')) return false
+  try {
+    const h = new URL(s).hostname.toLowerCase()
+    return h !== 'localhost' && h !== '127.0.0.1' && h !== '::1'
+  } catch {
+    return false
+  }
+}
+
+const isRemoteHttpInput = computed(() => isNonLoopbackHttp(serverUrlInput.value))
 
 // Desktop phone pairing state
 const phonePairLoading = ref(false)
@@ -577,6 +698,11 @@ async function loadDesktopState() {
     const st = await bridge.getState()
     desktopState.value = st
     serverUrlInput.value = st.serverUrl || ''
+    allowInsecureHttpInput.value = Boolean(st.allowInsecureHttp)
+    const tm = String(st.tunnelMode || '').toLowerCase()
+    tunnelModeInput.value = tm === 'tailscale' || tm === 'cloudflared' ? tm : ''
+    cloudflaredTokenInput.value = st.cloudflaredToken || ''
+    tunnelPublicUrlInput.value = st.publicUrl || ''
   } catch {
     // ignore
   }
@@ -632,6 +758,32 @@ function copyPhonePairCode() {
   })
 }
 
+async function handleSaveTunnelConfig() {
+  const bridge = getDesktopBridge()
+  if (!bridge?.saveTunnelConfig || tunnelSaving.value) return
+  tunnelSaving.value = true
+  tunnelError.value = ''
+  tunnelSuccess.value = ''
+  try {
+    const res = await bridge.saveTunnelConfig(
+      tunnelModeInput.value,
+      cloudflaredTokenInput.value.trim(),
+      tunnelPublicUrlInput.value.trim()
+    )
+    if (!res?.ok) {
+      tunnelError.value = t('settingsPage.tunnelSaveFailed', { err: res?.error || t('common.networkError') })
+      return
+    }
+    tunnelSuccess.value = t('settingsPage.tunnelSaved')
+    toast.success(tunnelSuccess.value)
+    await loadDesktopState()
+  } catch (err: any) {
+    tunnelError.value = t('settingsPage.tunnelSaveFailed', { err: err?.message || t('common.networkError') })
+  } finally {
+    tunnelSaving.value = false
+  }
+}
+
 async function submitDesktopServer(url: string, token: string) {
   const bridge = getDesktopBridge()
   if (!bridge || serverSaving.value) return
@@ -639,7 +791,7 @@ async function submitDesktopServer(url: string, token: string) {
   serverError.value = ''
   serverSuccess.value = ''
   try {
-    const res = await bridge.probeAndSaveServer(url.trim(), token.trim())
+    const res = await bridge.probeAndSaveServer(url.trim(), token.trim(), undefined, isNonLoopbackHttp(url) && allowInsecureHttpInput.value)
     if (!res?.ok) {
       serverError.value = t('settingsPage.serverProbeFailed', { err: res?.error || t('common.networkError') })
       return
@@ -1095,6 +1247,21 @@ onUnmounted(() => {
   color: var(--agent-green-text, #15803d);
   background: rgba(16, 185, 129, 0.1);
   border: 1px solid rgba(16, 185, 129, 0.28);
+}
+
+.settings-alert.is-warn {
+  color: var(--agent-amber-text, #b45309);
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.28);
+}
+
+.server-checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--agent-text-secondary, #374151);
+  cursor: pointer;
 }
 
 .desktop-pair-panel {

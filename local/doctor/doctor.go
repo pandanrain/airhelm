@@ -34,9 +34,7 @@ type doctorConfigSummary struct {
 	WorkspaceRoot string `yaml:"workspace_root"`
 	ApprovalMode  string `yaml:"approval_mode"`
 	RemoteControl struct {
-		ServerURL          string `yaml:"server_url"`
-		StrictTLS          bool   `yaml:"strict_tls"`
-		InsecureSkipVerify bool   `yaml:"insecure_skip_verify"`
+		ServerURL string `yaml:"server_url"`
 	} `yaml:"remote_control"`
 }
 

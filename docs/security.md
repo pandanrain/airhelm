@@ -49,11 +49,11 @@ Local Source Plugins under `~/.airhelm/plugins/<id>/` execute locally as **trust
 
 ## 4. Transport & Tunnel Hardening
 
-- **Loopback vs. Remote HTTPS**: Remote `--server` URLs must use `https://` (`http://` is permitted only for loopback addresses).
-- **TLS Verification (Default Enabled)**: Relay connections verify TLS certificates against the system trust store by default. For private self-signed relays, provide `remote_control.tls_ca_file` (or explicitly set `remote_control.insecure_skip_verify: true` in `~/.airhelm/config.yaml`).
+- **Loopback vs. Remote HTTPS / Opt-in Pure-IP HTTP**: Remote `--server` URLs require `https://` by default. For LAN or self-hosted pure-IP ECS setups without a domain, you can explicitly opt in with `--allow-insecure-http` (or `remote_control.allow_insecure_http: true`), noting that plaintext HTTP transmits traffic unencrypted and disables browser Secure Context features (camera QR scanning, PWA install, and Web Push).
+- **TLS Verification (Always Enabled)**: Relay connections always verify TLS certificates against the system trust store. If your private relay uses an internal CA, configure `remote_control.tls_ca_file` in `~/.airhelm/config.yaml`.
 - **Tailscale vs. Cloudflare Tunnel**:
   - `airhelm up -d --tunnel=tailscale` keeps access private inside your tailnet over HTTPS.
-  - `airhelm up -d --tunnel=cloudflared` exposes a public HTTPS URL; treat pairing codes carefully and audit active sessions via `airhelm pair list`.
+  - `airhelm up -d --tunnel=cloudflared` exposes a public HTTPS URL (supports Quick Tunnel or a named tunnel via `remote_control.cloudflared_token` / `cloudflared_tunnel`); treat pairing codes carefully and audit active sessions via `airhelm pair list`.
 
 ---
 
@@ -62,7 +62,7 @@ Local Source Plugins under `~/.airhelm/plugins/<id>/` execute locally as **trust
 Run `airhelm doctor` (or open the **Doctor** drawer in the Web/mobile UI) at any time to verify:
 
 - `approval_mode` is set to `ask` or `read-only` (warns on `auto` or unset).
-- Relay URL uses loopback or `https://` with TLS verification enabled (warns when `insecure_skip_verify: true`).
+- Relay URL uses loopback or `https://` with TLS verification enabled (warns on non-loopback plaintext HTTP).
 - `~/.airhelm/creds/` and `~/.airhelm/config.yaml` use strict `0700` / `0600` permissions on Unix.
 - Installed plugins and active `ui.html` CSP sandbox count.
 - Active tunnel exposure and reminders to audit paired devices (`airhelm pair list`).

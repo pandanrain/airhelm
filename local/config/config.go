@@ -38,24 +38,21 @@ type RepoConfig struct {
 type RemoteControlConfig struct {
 	ServerURL          string `yaml:"server_url" json:"server_url"`
 	SyncIntervalSec    int    `yaml:"sync_interval_sec" json:"sync_interval_sec"`
+	TunnelMode         string `yaml:"tunnel_mode,omitempty" json:"tunnel_mode,omitempty"`
 	CloudflaredTunnel  string `yaml:"cloudflared_tunnel,omitempty" json:"cloudflared_tunnel,omitempty"`
+	CloudflaredToken   string `yaml:"cloudflared_token,omitempty" json:"cloudflared_token,omitempty"`
 	PublicURL          string `yaml:"public_url,omitempty" json:"public_url,omitempty"`
+	AllowInsecureHTTP  bool   `yaml:"allow_insecure_http,omitempty" json:"allow_insecure_http,omitempty"`
 	CodexSocket        string `yaml:"codex_app_server_socket,omitempty" json:"-"`
 	CodeBuddyAPI       string `yaml:"codebuddy_api_url,omitempty" json:"-"`
 	CodeBuddyTokenFile string `yaml:"codebuddy_token_file,omitempty" json:"-"`
-	// StrictTLS 保留兼容旧配置；远程 TLS 证书校验现已默认开启。
-	// 如确需对接自签证书中继，请显式配置 tls_ca_file 或 insecure_skip_verify: true。
-	StrictTLS          bool   `yaml:"strict_tls,omitempty" json:"strict_tls,omitempty"`
-	InsecureSkipVerify bool   `yaml:"insecure_skip_verify,omitempty" json:"insecure_skip_verify,omitempty"`
-	TLSCertFile        string `yaml:"tls_ca_file,omitempty" json:"tls_ca_file,omitempty"`
+	// 远程 TLS 证书校验始终开启；如对接客户内网私有 CA，可显式配置 tls_ca_file。
+	TLSCertFile string `yaml:"tls_ca_file,omitempty" json:"tls_ca_file,omitempty"`
 }
 
-// BuildTLSConfig builds the relay TLS configuration, enforcing certificate verification by default.
+// BuildTLSConfig builds the relay TLS configuration with certificate verification always enabled.
 func (c RemoteControlConfig) BuildTLSConfig() (*tls.Config, error) {
-	skip := c.InsecureSkipVerify && !c.StrictTLS
-	tlsCfg := &tls.Config{
-		InsecureSkipVerify: skip, //nolint:gosec // only enabled via explicit user opt-in
-	}
+	tlsCfg := &tls.Config{}
 	if caPath := strings.TrimSpace(c.TLSCertFile); caPath != "" {
 		pemData, err := os.ReadFile(caPath)
 		if err != nil {

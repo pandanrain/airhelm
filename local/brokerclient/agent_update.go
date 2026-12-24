@@ -3,9 +3,7 @@ package brokerclient
 import (
 	"bytes"
 	"compress/gzip"
-	"crypto/tls"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -120,12 +118,7 @@ func (c *BrokerClient) postHeartbeat(body proto.HeartbeatRequest) (*http.Respons
 	if c.updateClient != nil {
 		body.AgentRuntime = c.agentRuntime
 		resp, err := send(c.updateClient)
-		var certErr *tls.CertificateVerificationError
-		if !errors.As(err, &certErr) {
-			return resp, true, err
-		}
-		// Older private relays may use a self-signed certificate. Keep their
-		// existing heartbeat behavior without advertising or accepting updates.
+		return resp, err == nil, err
 	}
 	body.AgentRuntime = nil
 	resp, err := send(c.httpClient)

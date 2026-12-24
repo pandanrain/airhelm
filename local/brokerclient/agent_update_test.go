@@ -29,10 +29,17 @@ func TestRemoteUpdateCapabilityRequiresVerifiedHeartbeat(t *testing.T) {
 		updateClient: &http.Client{},
 	}
 	resp, verified, err := c.postHeartbeat(proto.HeartbeatRequest{})
-	if err != nil || verified || <-received {
-		t.Fatalf("fallback heartbeat advertised maintenance capability: %v %v", verified, err)
+	if err == nil || verified {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		t.Fatalf("untrusted certificate heartbeat should fail without insecure fallback: verified=%v err=%v", verified, err)
 	}
-	resp.Body.Close()
+	select {
+	case <-received:
+		t.Fatalf("untrusted certificate heartbeat must not fall back to insecure request")
+	default:
+	}
 
 	c.updateClient = server.Client()
 	resp, verified, err = c.postHeartbeat(proto.HeartbeatRequest{})

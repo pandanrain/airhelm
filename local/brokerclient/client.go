@@ -710,9 +710,6 @@ func NewBrokerClient(cfg *config.AgentConfig) *BrokerClient {
 	} else {
 		relayTLS = &tls.Config{}
 	}
-	if relayTLS != nil && relayTLS.InsecureSkipVerify {
-		log.Printf("[BrokerClient] ⚠️ WARNING: remote_control.insecure_skip_verify is enabled; TLS certificate verification is disabled for %s", serverURL)
-	}
 	client := &BrokerClient{
 		cfg:         cfg,
 		ingressMgr:  ingress.NewIngressManager(cfg),
