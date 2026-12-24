@@ -1,0 +1,33 @@
+name: Custom Plugin / Deployment Inquiry
+description: Request a custom engine/source plugin, self-hosted deployment help, or commercial licensing (插件定制 / 部署咨询)
+title: "[Inquiry]: "
+labels: ["inquiry"]
+body:
+  - type: dropdown
+    id: topic
+    attributes:
+      label: Topic / 咨询类型
+      options:
+        - Custom Engine or Source Plugin / 引擎或数据源插件定制
+        - Self-Hosted / Team Deployment / 私有化或团队部署咨询
+        - Commercial Licensing / 商业授权
+        - Other / 其他
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details / 需求描述
+      description: Describe your workflow, target CLI/tracker, or deployment environment. / 请简述使用场景、需要对接的 CLI 或工单系统，或部署环境。
+      placeholder: |
+        - Target engines / trackers:
+        - Team size & OS (macOS / Linux / Windows):
+        - Key requirements:
+    validations:
+      required: true
+  - type: input
+    id: contact
+    attributes:
+      label: Preferred Contact (Optional) / 联系方式（可选）
+      description: Leave blank to discuss directly in this Issue. / 留空则直接在本 Issue 内沟通。
+      placeholder: "@github-handle or email"
