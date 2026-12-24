@@ -79,11 +79,11 @@ uninstall: ## 卸载 /usr/local/bin 下命令并清理后台保活服务 (launch
 deploy: build-web ## 部署 airhelm-server 到远端 (用法: make deploy <ssh-host>)
 	@DEPLOY_HOST="$(DEPLOY_HOST)" bash scripts/deploy-server.sh
 
-deploy-stop: ## 停止并禁用远端 systemd 服务 (用法: make deploy-stop <ssh-host>)
+deploy-stop: ## 停止、禁用并移除远端 systemd 服务 (用法: make deploy-stop <ssh-host>)
 	@if [ -z "$(DEPLOY_HOST)" ]; then echo "Usage: make deploy-stop <ssh-host> [DEPLOY_SERVICE=airhelm-server]" >&2; exit 1; fi
 	@svc="$${DEPLOY_SERVICE:-airhelm-server}"; \
-	echo "▶ Stopping and disabling $$svc on $(DEPLOY_HOST)..."; \
-	ssh -o ConnectTimeout=8 "$(DEPLOY_HOST)" "sudo systemctl stop '$$svc' 2>/dev/null || true; sudo systemctl disable '$$svc' 2>/dev/null || true; echo \"✓ Service $$svc: \$$(systemctl is-active '$$svc' 2>/dev/null || echo inactive)\""
+	echo "▶ Stopping and removing systemd service $$svc on $(DEPLOY_HOST)..."; \
+	ssh -o ConnectTimeout=8 "$(DEPLOY_HOST)" "sudo systemctl disable --now '$$svc' 2>/dev/null || true; sudo rm -f '/etc/systemd/system/$$svc.service'; sudo systemctl daemon-reload; sudo systemctl reset-failed '$$svc' 2>/dev/null || true; st=\$$(systemctl is-active '$$svc' 2>/dev/null || true); echo \"✓ Removed $$svc (status: \$${st:-inactive})\""
 
 # ── Internal Helpers ──────────────────────────────────────────────────────
 build-web:
