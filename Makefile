@@ -1,6 +1,4 @@
-.PHONY: all help build build-all build-web desktop-macos desktop-windows test clean install up-remote deploy codesign-setup
-
-REMOTE_DIR       ?= $(HOME)/.airhelm-public
+.PHONY: all help build build-all build-web desktop-macos desktop-windows test clean install deploy codesign-setup
 VERSION          ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo dev)
 COMMIT           ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 LDFLAGS          := -s -w -X main.buildVersion=$(VERSION) -X main.buildCommit=$(COMMIT)
@@ -42,7 +40,7 @@ clean: ## 清理构建产物
 	@rm -rf bin web/dist
 
 # ── Install & Remote ──────────────────────────────────────────────────────
-install: build ## 安装 /usr/local/bin/airhelm、airhelm-server 与 airhelm-pub
+install: build ## 安装 /usr/local/bin/airhelm 与 airhelm-server
 	@mkdir -p /usr/local/bin 2>/dev/null || true
 	@cp bin/airhelm /usr/local/bin/.airhelm.tmp && chmod 755 /usr/local/bin/.airhelm.tmp
 	@if [ "$$(uname -s)" = "Darwin" ]; then \
@@ -51,12 +49,7 @@ install: build ## 安装 /usr/local/bin/airhelm、airhelm-server 与 airhelm-pub
 	@mv -f /usr/local/bin/.airhelm.tmp /usr/local/bin/airhelm
 	@cp bin/airhelm-server /usr/local/bin/.airhelm-server.tmp && chmod 755 /usr/local/bin/.airhelm-server.tmp
 	@mv -f /usr/local/bin/.airhelm-server.tmp /usr/local/bin/airhelm-server
-	@printf '#!/bin/sh\nexport AIRHELM_DIR="$${AIRHELM_DIR:-$(REMOTE_DIR)}"\nexec /usr/local/bin/airhelm "$$@"\n' > /usr/local/bin/airhelm-pub
-	@chmod 755 /usr/local/bin/airhelm-pub
-	@echo "✓ Installed /usr/local/bin/airhelm, airhelm-server and airhelm-pub"
-
-up-remote: ## 后台启动隔离客户端连接远程 Server (读取 $(REMOTE_DIR)/config.yaml，或传 REMOTE_SERVER=...)
-	@AIRHELM_DIR="$(REMOTE_DIR)" /usr/local/bin/airhelm up -d --no-pair $(if $(strip $(REMOTE_SERVER)),--server "$(REMOTE_SERVER)")
+	@echo "✓ Installed /usr/local/bin/airhelm and airhelm-server"
 
 deploy: build-web ## 部署 airhelm-server 到远端 (用法: make deploy DEPLOY_HOST=<ssh-host>)
 	@DEPLOY_HOST="$(DEPLOY_HOST)" bash scripts/deploy-server.sh
