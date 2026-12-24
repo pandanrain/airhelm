@@ -1003,15 +1003,15 @@
               <li>{{ t('site.plan3F4') }}</li>
             </ul>
             <div class="plan-actions">
-              <div class="wechat-contact-box">
-                <div class="wechat-qr-wrap">
-                  <img :src="wechatQrImg" :alt="t('site.wechatQrAlt')" class="wechat-qr-img" />
-                </div>
-                <div class="wechat-contact-copy">
-                  <strong class="wechat-contact-title"><i class="wechat-dot" aria-hidden="true" />{{ t('site.plan3Cta') }}</strong>
-                  <p class="wechat-contact-hint">{{ t('site.plan3ContactHint') }}</p>
-                </div>
-              </div>
+              <a
+                :href="githubIssuesUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="btn-solid full"
+              >
+                {{ t('site.plan3Cta') }} →
+              </a>
+              <p class="issues-contact-hint">{{ t('site.plan3ContactHint') }}</p>
             </div>
           </article>
         </div>
@@ -1055,7 +1055,7 @@
         <p>{{ t('site.closingSub') }}</p>
         <div class="closing-actions">
           <router-link to="/about" class="btn-solid lg">{{ t('site.closingPrimaryCta') }} →</router-link>
-          <a href="#editions" class="btn-outline lg">
+          <a :href="githubIssuesUrl" target="_blank" rel="noopener noreferrer" class="btn-outline lg">
             {{ t('site.closingContactCta') }}
           </a>
         </div>
@@ -1090,7 +1090,6 @@ import mobileWalkthroughGif from '../assets/site/airhelm-mobile-walkthrough.gif'
 import screenApproval from '../assets/site/screen-03-approval-gate.png'
 import screenDone from '../assets/site/screen-04-approved-done.png'
 import screenDiff from '../assets/site/screen-05-diff-review.png'
-import wechatQrImg from '../assets/site/wechat-qr.svg'
 
 import codexIcon from '../assets/icons/platforms/codex.png'
 import antigravityIcon from '../assets/icons/platforms/antigravity.png'
@@ -1108,6 +1107,7 @@ type CapId = 'approval' | 'engines' | 'rooms' | 'diff' | 'doctor' | 'plugins'
 const isDark = computed(() => agentTheme.value === 'dark')
 const toggleTheme = toggleAgentTheme
 const githubRepoUrl = 'https' + '://github' + '.com/pandanrain/airhelm'
+const githubIssuesUrl = githubRepoUrl + '/issues'
 const releaseDownloadBase = githubRepoUrl + '/releases/latest/download/'
 const macArmDownloadUrl = releaseDownloadBase + 'Airhelm-darwin-arm64.dmg'
 const macIntelDownloadUrl = releaseDownloadBase + 'Airhelm-darwin-amd64.dmg'
@@ -1668,13 +1668,7 @@ function scrollToTop() {
 .plan-list li { position: relative; padding-left: 18px; }
 .plan-list li::before { content: '✓'; position: absolute; left: 0; color: var(--emerald); font-weight: 700; }
 .plan-actions { display: flex; flex-direction: column; justify-content: flex-end; gap: 8px; min-height: 92px; }
-.wechat-contact-box { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg-subtle); min-height: 92px; }
-.wechat-qr-wrap { width: 70px; height: 70px; flex-shrink: 0; border-radius: 8px; background: #ffffff; padding: 4px; border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; }
-.wechat-qr-img { display: block; width: 100%; height: 100%; object-fit: contain; border-radius: 4px; }
-.wechat-contact-copy { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-.wechat-contact-title { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 650; color: var(--ink); }
-.wechat-dot { width: 7px; height: 7px; border-radius: 50%; background: #07c160; flex-shrink: 0; }
-.wechat-contact-hint { margin: 0; font-size: 12px; line-height: 1.45; color: var(--ink-secondary); }
+.issues-contact-hint { margin: 2px 0 0; font-size: 12px; line-height: 1.5; color: var(--ink-muted); text-align: center; }
 .security-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 24px; }
 .sec-item { padding-top: 16px; border-top: 1px solid var(--line-strong); }
 .sec-num { display: inline-block; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--ink-muted); margin-bottom: 8px; }

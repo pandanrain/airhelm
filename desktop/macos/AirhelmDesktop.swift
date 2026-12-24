@@ -666,6 +666,8 @@ final class AirhelmDesktopDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
     private var currentWebURL: String = defaultLocalURL()
     private var isBusy = false
     private var syncedLocale: String = isChineseUI ? "zh" : "en"
+    private var cachedCoreVersionFingerprint: String = ""
+    private var cachedCoreVersion: String = ""
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -862,6 +864,47 @@ final class AirhelmDesktopDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
             return c
         }
         return "/usr/local/bin/airhelm"
+    }
+
+    private func resolvedCoreVersion() -> String {
+        let binPath = airhelmBinaryPath()
+        var fingerprint = binPath
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: binPath) {
+            let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+            let mtime = Int64((attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)
+            fingerprint = "\(binPath):\(size)-\(mtime)"
+        }
+        if !cachedCoreVersion.isEmpty && cachedCoreVersionFingerprint == fingerprint {
+            return cachedCoreVersion
+        }
+        if FileManager.default.isExecutableFile(atPath: binPath) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: binPath)
+            proc.arguments = ["version"]
+            proc.environment = buildProcessEnvironment()
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = FileHandle.nullDevice
+            if (try? proc.run()) != nil {
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                proc.waitUntilExit()
+                if proc.terminationStatus == 0, let out = String(data: data, encoding: .utf8) {
+                    let tokens = out.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+                    if tokens.count >= 3 {
+                        let raw = tokens[2]
+                            .replacingOccurrences(of: "-dirty", with: "")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !raw.isEmpty && raw.lowercased() != "dev" {
+                            let normalized = raw.hasPrefix("v") ? raw : "v\(raw)"
+                            cachedCoreVersionFingerprint = fingerprint
+                            cachedCoreVersion = normalized
+                            return normalized
+                        }
+                    }
+                }
+            }
+        }
+        return appBundleVersion()
     }
 
     private func airhelmRootDir() -> String {
@@ -1186,7 +1229,7 @@ final class AirhelmDesktopDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
                 "mobileUrl": runtimeState?.mobileUrl ?? "",
                 "tunnelNote": runtimeState?.tunnelNote ?? "",
                 "allowInsecureHttp": allowInsecureHttp,
-                "version": appBundleVersion(),
+                "version": resolvedCoreVersion(),
                 "platform": "macos"
             ])
 
@@ -1485,7 +1528,7 @@ final class AirhelmDesktopDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
     }
 
     @objc private func handleAbout() {
-        let displayVer = appBundleVersion().trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+        let displayVer = resolvedCoreVersion().trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "Airhelm"
@@ -1572,7 +1615,7 @@ final class AirhelmDesktopDelegate: NSObject, NSApplicationDelegate, NSMenuDeleg
                 return
             }
 
-            let current = payload.currentVersion ?? appBundleVersion()
+            let current = payload.currentVersion ?? resolvedCoreVersion()
             if payload.hasUpdate == true {
                 NSApp.activate(ignoringOtherApps: true)
                 let alert = NSAlert()

@@ -73,7 +73,7 @@ describe('OfficialSiteView', () => {
     expect(updateBtn.text()).toContain('✓ v1.5.0')
   })
 
-  it('renders aligned editions cards with inline WeChat QR contact boxes and no inquiry modal', async () => {
+  it('renders aligned editions cards with GitHub Issues link and no WeChat QR or inquiry modal', async () => {
     const router = makeRouter()
     await router.push('/site')
     await router.isReady()
@@ -84,11 +84,16 @@ describe('OfficialSiteView', () => {
       },
     })
 
+    const issuesUrl = 'https' + '://github' + '.com/pandanrain/airhelm/issues'
     expect(wrapper.findAll('.pricing-card')).toHaveLength(2)
     expect(wrapper.find('.modal-card').exists()).toBe(false)
-    expect(wrapper.findAll('.wechat-contact-box')).toHaveLength(1)
-    expect(wrapper.findAll('.wechat-qr-img')).toHaveLength(1)
+    expect(wrapper.find('.wechat-contact-box').exists()).toBe(false)
+    expect(wrapper.find('.wechat-qr-img').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('预约早鸟')
-    expect(wrapper.text()).toContain('微信联系 · 插件定制')
+
+    const issuesLink = wrapper.find(`a[href="${issuesUrl}"]`)
+    expect(issuesLink.exists()).toBe(true)
+    expect(issuesLink.attributes('target')).toBe('_blank')
+    expect(issuesLink.text()).toContain('GitHub Issues')
   })
 })

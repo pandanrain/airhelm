@@ -32,6 +32,25 @@
           <span class="settings-nav-label">{{ item.label }}</span>
           <span v-if="item.badge" class="settings-nav-badge"></span>
         </button>
+        <div class="settings-nav-footer">
+          <button
+            type="button"
+            class="settings-nav-btn settings-nav-link-item"
+            @click="router.push('/site')"
+          >
+            <span class="settings-nav-icon" aria-hidden="true">🌐</span>
+            <span class="settings-nav-label">{{ t('settingsPage.navSite') }}</span>
+          </button>
+          <a
+            :href="githubIssuesUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="settings-nav-btn settings-nav-link-item"
+          >
+            <span class="settings-nav-icon" aria-hidden="true">💬</span>
+            <span class="settings-nav-label">{{ t('settingsPage.navIssues') }}</span>
+          </a>
+        </div>
       </nav>
 
       <main class="settings-main">
@@ -121,6 +140,14 @@
               <button type="button" class="settings-btn" @click="router.push('/about')">
                 {{ t('settingsPage.openGuide') }}
               </button>
+              <a
+                :href="githubIssuesUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="settings-btn"
+              >
+                {{ t('settingsPage.openIssues') }}
+              </a>
             </div>
           </div>
         </section>
@@ -726,6 +753,7 @@ function chooseLocale(next: AirhelmLocale) {
 }
 
 const currentOrigin = computed(() => (typeof window !== 'undefined' ? window.location.origin : ''))
+const githubIssuesUrl = 'https' + '://github' + '.com/pandanrain/airhelm/issues'
 
 declare const __AIRHELM_VERSION__: string | undefined
 const buildAppVersion = typeof __AIRHELM_VERSION__ !== 'undefined' && __AIRHELM_VERSION__ ? __AIRHELM_VERSION__ : 'dev'
@@ -734,7 +762,9 @@ const buildAppVersion = typeof __AIRHELM_VERSION__ !== 'undefined' && __AIRHELM_
 const isDesktopApp = ref(Boolean(getDesktopBridge()))
 const desktopState = ref<DesktopState | null>(null)
 const desktopVersion = computed(() => desktopState.value?.version || '')
-const displayVersion = computed(() => desktopVersion.value || buildAppVersion)
+const displayVersion = computed(() =>
+  buildAppVersion && buildAppVersion !== 'dev' ? buildAppVersion : desktopVersion.value || buildAppVersion,
+)
 const showServerTab = computed(() => isDesktopApp.value)
 
 const serverUrlInput = ref('')
@@ -1223,6 +1253,20 @@ onUnmounted(() => {
   margin-left: auto;
 }
 
+.settings-nav-footer {
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--agent-border, #e5e7eb);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.settings-nav-link-item {
+  text-decoration: none;
+  box-sizing: border-box;
+}
+
 .settings-main {
   min-width: 0;
 }
@@ -1375,6 +1419,9 @@ onUnmounted(() => {
 }
 
 .settings-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   height: 34px;
   padding: 0 14px;
   border-radius: 9px;
@@ -1383,6 +1430,8 @@ onUnmounted(() => {
   color: var(--agent-text-secondary, #374151);
   font-size: 13px;
   font-weight: 600;
+  text-decoration: none;
+  box-sizing: border-box;
   cursor: pointer;
   white-space: nowrap;
   transition: background-color 0.15s ease, opacity 0.15s ease;
@@ -1619,6 +1668,9 @@ onUnmounted(() => {
     white-space: nowrap;
     scrollbar-width: none;
     padding-bottom: 2px;
+  }
+  .settings-nav-footer {
+    display: none;
   }
   .settings-nav::-webkit-scrollbar {
     display: none;
