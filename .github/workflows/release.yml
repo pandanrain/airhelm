@@ -127,12 +127,37 @@ jobs:
           VERSION="${CLEAN_VER}" ARCH="arm64" OUT_DIR="$(pwd)/dist-desktop" bash scripts/build-macos-app.sh
           VERSION="${CLEAN_VER}" ARCH="x86_64" OUT_DIR="$(pwd)/dist-desktop" bash scripts/build-macos-app.sh
 
+      - name: Generate Homebrew Cask
+        run: |
+          bash scripts/generate-homebrew-cask.sh "${GITHUB_REF_NAME}" dist-desktop "${GITHUB_REPOSITORY}"
+
       - name: Attach macOS desktop installers to Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist-desktop/Airhelm-darwin-*.dmg
             dist-desktop/Airhelm-darwin-*.zip
+            dist-desktop/airhelm-cask.rb
+
+      - name: Update Homebrew Tap Cask (if HOMEBREW_TAP_TOKEN configured)
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
+            echo "HOMEBREW_TAP_TOKEN not set; skipping Homebrew tap Cask push (airhelm-cask.rb attached to Release)."
+            exit 0
+          fi
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${GITHUB_REPOSITORY_OWNER}/homebrew-tap.git" tap-cask
+          mkdir -p tap-cask/Casks
+          cp dist-desktop/airhelm-cask.rb tap-cask/Casks/airhelm.rb
+          cd tap-cask
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/airhelm.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "airhelm cask ${GITHUB_REF_NAME}"
+            git push
+          fi
 
   docker:
     needs: release

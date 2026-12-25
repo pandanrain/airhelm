@@ -173,11 +173,17 @@ PLIST
 if [ -n "${APPLE_SIGN_IDENTITY:-}" ]; then
   echo "▸ Signing Airhelm.app with Apple Developer identity..."
   codesign --force --options runtime --timestamp --sign "$APPLE_SIGN_IDENTITY" "$APP_DIR/Contents/MacOS/airhelm"
+  codesign --force --options runtime --timestamp --sign "$APPLE_SIGN_IDENTITY" "$APP_DIR/Contents/MacOS/AirhelmDesktop"
   codesign --force --options runtime --timestamp --sign "$APPLE_SIGN_IDENTITY" "$APP_DIR"
 else
   echo "▸ Ad-hoc signing Airhelm.app (set APPLE_SIGN_IDENTITY for Apple notarized builds)..."
-  codesign --force --deep --sign - "$APP_DIR"
+  codesign --force --sign - "$APP_DIR/Contents/MacOS/airhelm"
+  codesign --force --sign - "$APP_DIR/Contents/MacOS/AirhelmDesktop"
+  codesign --force --sign - "$APP_DIR"
 fi
+
+echo "▸ Verifying Airhelm.app code signature..."
+codesign --verify --deep --strict "$APP_DIR"
 
 ZIP_PATH="$OUT_DIR/Airhelm-darwin-${GOARCH}.zip"
 rm -f "$ZIP_PATH"

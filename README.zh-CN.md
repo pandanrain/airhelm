@@ -38,6 +38,13 @@ Airhelm 分为两层：**在电脑或服务器启动主机端**（桌面客户�
 
 下载双击即可打开：首次启动默认进入本地模式并一键自动配对（也支持随时切换远程中继），自动发现本地 Git 仓库与已安装的编码 CLI（`claude`、`codex`、`agy`、`deepseek`、`codebuddy` 及 `~/.airhelm/engines/*`）。
 
+> **macOS 首次打开提示（开源自签名，未购买苹果公证）：**
+> - **推荐用 Homebrew 安装（免隔离弹窗）：** `brew install --cask --no-quarantine pandanrain/tap/airhelm`
+> - **直接下载 `.dmg`：** 若 Apple 芯片 / macOS 15+ 提示「已损坏，无法打开」或「无法验证开发者」，**千万不要点「移到废纸篓」**——先把 `Airhelm.app` 拖进「应用程序」，在终端执行一次解锁命令即可双击正常打开：
+>   ```bash
+>   xattr -cr /Applications/Airhelm.app
+>   ```
+
 #### 方式 B：CLI / 后台守护 *（macOS / Linux / SSH 远程主机）*
 无需云服务器、Docker 或端口转发，一行命令安装并启动：
 

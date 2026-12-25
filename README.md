@@ -38,6 +38,13 @@ Zero terminal setup. Includes the built-in local relay, menu bar / tray icon, an
 
 Double-click to launch — first run defaults to Local Mode with 1-click auto-pair (or switch to a remote relay anytime) and auto-discovers your local Git repos and installed coding CLIs (`claude`, `codex`, `agy`, `deepseek`, `codebuddy`, plus `~/.airhelm/engines/*`).
 
+> **macOS first-launch tip (ad-hoc signed, no Apple notarization):**
+> - **Recommended (skip Gatekeeper warning):** `brew install --cask --no-quarantine pandanrain/tap/airhelm`
+> - **Direct `.dmg` download:** If macOS warns that `Airhelm.app` is *"damaged"* or from an *"unverified developer"*, **do not click Move to Trash** — drag `Airhelm.app` into `/Applications` and clear the quarantine attribute once:
+>   ```bash
+>   xattr -cr /Applications/Airhelm.app
+>   ```
+
 #### Option B: CLI / Headless Daemon *(macOS, Linux & SSH Servers)*
 No VPS, Docker, or port forwarding required. Install the static binary and launch in one command:
 
