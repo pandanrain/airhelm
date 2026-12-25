@@ -15,7 +15,7 @@
       class="plugin-ui-iframe"
       sandbox="allow-scripts"
       referrerpolicy="no-referrer"
-      :srcdoc="sandboxedHtml"
+      :src="sandboxSrc"
     />
   </div>
 </template>
@@ -58,6 +58,7 @@ const THEME_VAR_NAMES = [
   '--agent-amber-surface', '--agent-amber-border', '--agent-amber-text'
 ]
 
+const sandboxSrc = `${import.meta.env.BASE_URL || '/'}plugin-sandbox.html`.replace(/\/{2,}/g, '/')
 const frameRef = ref<HTMLIFrameElement | null>(null)
 const loading = ref(false)
 const errorMessage = ref('')
@@ -66,6 +67,7 @@ const frameKey = ref(0)
 const uiCache = new Map<string, { html: string; hash: string }>()
 
 let activeChannelToken = ''
+let mountedFrameKey = -1
 let themeObserver: MutationObserver | null = null
 
 function currentThemeMode(): 'light' | 'dark' {
@@ -363,6 +365,13 @@ function onIframeMessage(ev: MessageEvent) {
   if (!frameRef.value || ev.source !== frameRef.value.contentWindow) return
   if (ev.origin && ev.origin !== 'null') return
   const data = ev.data
+  if (data && data.source === 'airhelm-plugin-sandbox' && data.type === 'ready') {
+    if (sandboxedHtml.value && mountedFrameKey !== frameKey.value) {
+      mountedFrameKey = frameKey.value
+      postToFrame({ source: 'airhelm-plugin-host', type: 'mount', html: sandboxedHtml.value })
+    }
+    return
+  }
   if (!data || data.source !== 'airhelm-plugin-ui' || data.token !== activeChannelToken || !data.id) return
   void handleBridgeCall(String(data.method || ''), data.params)
     .then(({ result, transfer }) => {

@@ -76,18 +76,33 @@ describe('PluginUiSandbox', () => {
     const iframe = wrapper.find('iframe')
     expect(iframe.exists()).toBe(true)
     expect(iframe.attributes('sandbox')).toBe('allow-scripts')
-    const srcdoc = iframe.attributes('srcdoc') || ''
-    expect(srcdoc).toContain("default-src 'none'")
-    expect(srcdoc).toContain("connect-src 'none'")
-    expect(srcdoc).toContain("img-src blob: data:")
+    expect(iframe.attributes('src')).toBe('/plugin-sandbox.html')
+    expect(iframe.attributes('srcdoc')).toBeUndefined()
 
-    const token = extractChannelToken(srcdoc)
     const postSpy = vi.fn()
     const fakeWin = { postMessage: postSpy } as unknown as Window
     Object.defineProperty(iframe.element, 'contentWindow', {
       value: fakeWin,
       configurable: true,
     })
+
+    // Sandbox shell handshake delivers wrapped plugin HTML via postMessage
+    window.dispatchEvent(new MessageEvent('message', {
+      source: fakeWin,
+      data: { source: 'airhelm-plugin-sandbox', type: 'ready' },
+    }))
+    await flushPromises()
+    expect(postSpy).toHaveBeenCalledTimes(1)
+    const mountPayload = postSpy.mock.calls[0][0]
+    expect(mountPayload.source).toBe('airhelm-plugin-host')
+    expect(mountPayload.type).toBe('mount')
+    const srcdoc = String(mountPayload.html || '')
+    expect(srcdoc).toContain("default-src 'none'")
+    expect(srcdoc).toContain("connect-src 'none'")
+    expect(srcdoc).toContain("img-src blob: data:")
+
+    const token = extractChannelToken(srcdoc)
+    postSpy.mockClear()
 
     // 1. Reject forged source or wrong token
     window.dispatchEvent(new MessageEvent('message', {

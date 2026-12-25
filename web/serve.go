@@ -213,7 +213,7 @@ func spa(dist fs.FS) http.Handler {
 		case strings.HasSuffix(path, ".webmanifest"):
 			w.Header().Set("Content-Type", "application/manifest+json")
 			w.Header().Set("Cache-Control", "no-cache")
-		case path == "sw.js" || path == "install.sh":
+		case path == "sw.js" || path == "install.sh" || path == "plugin-sandbox.html":
 			w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 		}
 		if serveGzip(w, r, path) {
