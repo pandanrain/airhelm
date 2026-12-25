@@ -87,10 +87,29 @@ func TestDispatchSignedWebhookAndFormats(t *testing.T) {
 		t.Fatalf("missing title in payload: %s", string(gotBody))
 	}
 
-	for _, kind := range []string{"feishu", "slack", "discord"} {
+}
+
+func TestBuildPayloadFormats(t *testing.T) {
+	ev := Event{
+		Type:      EventWaitingApproval,
+		TaskID:    "codex:demo-1",
+		Title:     "Fix login race condition",
+		Repo:      "airhelm",
+		Engine:    "codex",
+		Status:    "WAITING_APPROVAL",
+		Summary:   "Needs write approval to modify auth.go",
+		TaskURL:   "https://demo.ts.net/tasks/codex%3Ademo-1",
+		Hostname:  "mac-studio",
+		Timestamp: time.Date(2026, 12, 11, 8, 0, 0, 0, time.UTC),
+	}
+
+	for _, kind := range []string{"feishu", "slack", "discord", "webhook"} {
 		raw, err := BuildPayload(kind, ev)
 		if err != nil || !json.Valid(raw) {
 			t.Fatalf("invalid %s payload: err=%v raw=%s", kind, err, string(raw))
+		}
+		if (kind == "feishu" || kind == "slack") && strings.Contains(string(raw), "Open in Airhelm") {
+			t.Fatalf("unexpected action button in %s payload: %s", kind, string(raw))
 		}
 	}
 }

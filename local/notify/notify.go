@@ -148,19 +148,6 @@ func BuildPayload(kind string, ev Event) ([]byte, error) {
 		elements := []any{
 			map[string]any{"tag": "markdown", "content": strings.Join(mdParts, "\n\n")},
 		}
-		if ev.TaskURL != "" {
-			elements = append(elements, map[string]any{
-				"tag": "action",
-				"actions": []any{
-					map[string]any{
-						"tag":  "button",
-						"text": map[string]any{"tag": "plain_text", "content": "Open in Airhelm"},
-						"type": "primary",
-						"url":  ev.TaskURL,
-					},
-				},
-			})
-		}
 		return json.Marshal(map[string]any{
 			"msg_type": "interactive",
 			"card": map[string]any{
@@ -185,18 +172,6 @@ func BuildPayload(kind string, ev Event) ([]byte, error) {
 				"type": "section",
 				"text": map[string]any{"type": "mrkdwn", "text": strings.Join(lines, "\n")},
 			},
-		}
-		if ev.TaskURL != "" {
-			blocks = append(blocks, map[string]any{
-				"type": "actions",
-				"elements": []any{
-					map[string]any{
-						"type": "button",
-						"text": map[string]any{"type": "plain_text", "text": "Open in Airhelm"},
-						"url":  ev.TaskURL,
-					},
-				},
-			})
 		}
 		return json.Marshal(map[string]any{
 			"text":   fmt.Sprintf("%s Airhelm %s: %s", emoji, label, title),
