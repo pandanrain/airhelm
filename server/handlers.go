@@ -1099,14 +1099,21 @@ func (s *Server) HandleHeartbeat(w http.ResponseWriter, r *http.Request) {
 			}
 			for pluginID, items := range req.SourceItems {
 				b.clientSourceItems[deviceID][pluginID] = items
+				b.RegisterSourceItemsAssets(deviceID, items...)
 			}
 		}
 		for _, res := range req.SourceResults {
-			if res.PluginID != "" && len(res.Items) > 0 && res.Error == "" {
-				if b.clientSourceItems[deviceID] == nil {
-					b.clientSourceItems[deviceID] = make(map[string][]proto.SourceItem)
+			if res.Error == "" {
+				if res.PluginID != "" && len(res.Items) > 0 {
+					if b.clientSourceItems[deviceID] == nil {
+						b.clientSourceItems[deviceID] = make(map[string][]proto.SourceItem)
+					}
+					b.clientSourceItems[deviceID][res.PluginID] = res.Items
+					b.RegisterSourceItemsAssets(deviceID, res.Items...)
 				}
-				b.clientSourceItems[deviceID][res.PluginID] = res.Items
+				if res.Item != nil {
+					b.RegisterSourceItemsAssets(deviceID, *res.Item)
+				}
 			}
 			if res.RequestID != "" {
 				if ch, ok := b.sourceWaiters[res.RequestID]; ok {

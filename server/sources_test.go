@@ -171,3 +171,125 @@ func TestSourcePluginsListAndLiveQuery(t *testing.T) {
 		t.Fatalf("HandleGetSourceUI status=%d body=%s", uiRec.Code, uiRec.Body.String())
 	}
 }
+
+func TestSourceItemAssetsAccessibleAfterServerRestart(t *testing.T) {
+	dir := t.TempDir()
+	srv := New(Config{DataDir: dir, BinDir: dir})
+	defer srv.Close()
+
+	deviceID := "dev-feishu-1"
+	secret := "feishu-plugin-device-secret-123456"
+
+	// Store images on disk as if they had been uploaded before a server restart
+	// (so broker.assetDevices is empty in memory).
+	imgBytes := []byte("\x89PNG\r\n\x1a\nfake-png-body")
+	listKey, _, err := srv.cfg.AssetStore.UploadDirect(t.Context(), "feishu_om_1001", "shot1.png", imgBytes, "image/png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	detailKey, _, err := srv.cfg.AssetStore.UploadDirect(t.Context(), "feishu_om_1002", "shot2.png", imgBytes, "image/png")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Register device and pair an owner session + a restricted share session.
+	hbInit, _ := json.Marshal(proto.HeartbeatRequest{
+		DeviceID: deviceID,
+		Hostname: "mac-feishu",
+		SourcePlugins: []proto.SourcePluginDescriptor{
+			{ID: "feishu", Name: "Feishu"},
+		},
+	})
+	hbReq := httptest.NewRequest(http.MethodPost, "/api/agent/heartbeat", bytes.NewReader(hbInit))
+	hbReq.Header.Set("X-Agent-Device-ID", deviceID)
+	hbReq.Header.Set("Authorization", "Bearer "+secret)
+	hbRec := httptest.NewRecorder()
+	srv.HandleHeartbeat(hbRec, hbReq)
+	if hbRec.Code != http.StatusOK {
+		t.Fatalf("init heartbeat failed: %d %s", hbRec.Code, hbRec.Body.String())
+	}
+
+	pairStart, err := srv.Pairing().StartPair(deviceID, "mac-feishu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerToken, _, err := srv.Pairing().ConfirmPair(pairStart.ShortCode, "Owner", nil, srv.broker.DeviceStatus)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	shareStart, err := srv.Pairing().StartPairWithGrant(deviceID, "mac-feishu", &proto.DeviceGrant{Role: GrantRoleShare})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shareToken, _, err := srv.Pairing().ConfirmPair(shareStart.ShortCode, "Guest", nil, srv.broker.DeviceStatus)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	viewAsset := func(token, key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/agent/assets/view?key="+key, nil)
+		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: token})
+		rec := httptest.NewRecorder()
+		srv.HandleGetAssetView(rec, req)
+		return rec
+	}
+
+	// Before the plugin reports its cached attachment keys, access is denied.
+	if rec := viewAsset(ownerToken, listKey); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 before source items reported, got %d", rec.Code)
+	}
+
+	// Device reports list items + detail item with cached attachment keys.
+	hbReport, _ := json.Marshal(proto.HeartbeatRequest{
+		DeviceID: deviceID,
+		Hostname: "mac-feishu",
+		SourceResults: []proto.SourceQueryResult{
+			{
+				PluginID: "feishu",
+				Items: []proto.SourceItem{
+					{
+						ID:       "om_1001",
+						PluginID: "feishu",
+						Title:    "BUG反馈",
+						Attachments: []proto.TaskAttachment{
+							{Name: "shot1.png", Type: "image/png", Key: listKey},
+						},
+					},
+				},
+			},
+			{
+				PluginID: "feishu",
+				Item: &proto.SourceItem{
+					ID:       "om_1002",
+					PluginID: "feishu",
+					Title:    "BUG详情",
+					Attachments: []proto.TaskAttachment{
+						{Name: "shot2.png", Type: "image/png", Key: detailKey},
+					},
+				},
+			},
+		},
+	})
+	r2 := httptest.NewRequest(http.MethodPost, "/api/agent/heartbeat", bytes.NewReader(hbReport))
+	r2.Header.Set("X-Agent-Device-ID", deviceID)
+	r2.Header.Set("Authorization", "Bearer "+secret)
+	rec2 := httptest.NewRecorder()
+	srv.HandleHeartbeat(rec2, r2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("report heartbeat failed: %d %s", rec2.Code, rec2.Body.String())
+	}
+
+	// Owner can now load both list and detail attachments.
+	if rec := viewAsset(ownerToken, listKey); rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), imgBytes) {
+		t.Fatalf("expected owner 200 for listKey, got %d %q", rec.Code, rec.Body.String())
+	}
+	if rec := viewAsset(ownerToken, detailKey); rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), imgBytes) {
+		t.Fatalf("expected owner 200 for detailKey, got %d %q", rec.Code, rec.Body.String())
+	}
+
+	// Restricted share session must still be forbidden from source plugin assets.
+	if rec := viewAsset(shareToken, listKey); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for share session, got %d", rec.Code)
+	}
+}

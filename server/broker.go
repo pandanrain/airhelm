@@ -548,6 +548,33 @@ func (b *Broker) RegisterAsset(key, deviceID, sessionID, taskID string) {
 	}
 }
 
+// RegisterSourceItemsAssets records device ownership for attachments reported by
+// local source plugins (e.g. cached Feishu/issue screenshots) so they remain
+// accessible via /api/agent/assets/view even after a server restart clears memory.
+func (b *Broker) RegisterSourceItemsAssets(deviceID string, items ...proto.SourceItem) {
+	if deviceID == "" || len(items) == 0 {
+		return
+	}
+	var keys []string
+	for _, item := range items {
+		for _, att := range item.Attachments {
+			if k := strings.TrimSpace(att.Key); k != "" {
+				keys = append(keys, k)
+			}
+		}
+	}
+	if len(keys) == 0 {
+		return
+	}
+	b.subscribersMu.Lock()
+	defer b.subscribersMu.Unlock()
+	for _, k := range keys {
+		if b.assetDevices[k] == "" {
+			b.assetDevices[k] = deviceID
+		}
+	}
+}
+
 func (b *Broker) CanSessionAccessAsset(key string, sess *SessionRecord) bool {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -592,6 +619,17 @@ func (b *Broker) canSessionAccessAssetLocked(key string, sess *SessionRecord) bo
 	for _, devID := range sess.DeviceIDs {
 		if !sess.OwnsDevice(devID) {
 			continue
+		}
+		if sess.IsDeviceOwner(devID) {
+			for _, items := range b.clientSourceItems[devID] {
+				for _, item := range items {
+					for _, att := range item.Attachments {
+						if att.Key == key {
+							return true
+						}
+					}
+				}
+			}
 		}
 		for _, t := range b.clientTasks[devID] {
 			if t != nil && (!sess.IsDeviceOwner(devID) && !sess.RepoAllowed(devID, t.RepoName)) {
