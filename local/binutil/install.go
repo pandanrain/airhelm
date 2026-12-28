@@ -71,18 +71,50 @@ func SafeInstallBinary(srcPath, targetPath, signID string) error {
 }
 
 // ResolveInstallTargetDir 返回适合安装二进制的目标目录 (/usr/local/bin 或 ~/.local/bin)
+func isDirWritable(dir string) bool {
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	probe, err := os.CreateTemp(dir, ".airhelm-write-check-*")
+	if err != nil {
+		return false
+	}
+	name := probe.Name()
+	_ = probe.Close()
+	_ = os.Remove(name)
+	return true
+}
+
 func ResolveInstallTargetDir(home string) string {
 	targetBinDir := "/usr/local/bin"
-	if info, err := os.Stat(targetBinDir); err == nil && info.IsDir() {
-		probe, err := os.CreateTemp(targetBinDir, ".airhelm-write-check-*")
-		if err == nil {
-			name := probe.Name()
-			_ = probe.Close()
-			_ = os.Remove(name)
-			return targetBinDir
-		}
+	if isDirWritable(targetBinDir) {
+		return targetBinDir
 	}
 	return filepath.Join(home, ".local", "bin")
+}
+
+func resolveUpdateTargetPathForExec(execPath, binaryName, home string) string {
+	if execPath != "" {
+		if resolved, err := filepath.EvalSymlinks(execPath); err == nil && resolved != "" {
+			execPath = resolved
+		}
+		base := filepath.Base(execPath)
+		if base == binaryName || (runtime.GOOS == "windows" && strings.EqualFold(base, binaryName+".exe")) {
+			if isDirWritable(filepath.Dir(execPath)) {
+				return execPath
+			}
+		}
+	}
+	return filepath.Join(ResolveInstallTargetDir(home), binaryName)
+}
+
+// ResolveUpdateTargetPath prefers replacing the currently running binary in place
+// (e.g. /Applications/Airhelm.app/Contents/MacOS/airhelm) when writable, falling back
+// to the default install directory.
+func ResolveUpdateTargetPath(binaryName, home string) string {
+	execPath, _ := os.Executable()
+	return resolveUpdateTargetPathForExec(execPath, binaryName, home)
 }
 
 func isLoopbackServerURL(raw string) bool {
@@ -236,7 +268,7 @@ func DownloadAndInstall(binaryName, serverURL, signID string) (string, string, e
 	if err != nil {
 		return "", "", fmt.Errorf("无法获取用户主目录: %w", err)
 	}
-	targetBin := filepath.Join(ResolveInstallTargetDir(home), binaryName)
+	targetBin := ResolveUpdateTargetPath(binaryName, home)
 	client := &http.Client{Timeout: 60 * time.Second}
 
 	trimmedURL := strings.TrimSpace(serverURL)

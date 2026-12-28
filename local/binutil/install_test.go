@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 
@@ -166,5 +168,30 @@ func TestFetchLatestGitHubReleaseTagAndRedirectDownload(t *testing.T) {
 	}
 	if proto.IsReleaseVersionAtLeast("1.1.6", "v1.1.7") {
 		t.Fatal("expected 1.1.6 < v1.1.7")
+	}
+}
+
+func TestResolveUpdateTargetPathPrefersRunningExecutable(t *testing.T) {
+	bundleDir := filepath.Join(t.TempDir(), "Airhelm.app", "Contents", "MacOS")
+	if err := os.MkdirAll(bundleDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	bundledBin := filepath.Join(bundleDir, "airhelm")
+	if err := os.WriteFile(bundledBin, []byte("bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	realBundledBin, err := filepath.EvalSymlinks(bundledBin)
+	if err != nil {
+		realBundledBin = bundledBin
+	}
+	fakeHome := t.TempDir()
+
+	if got := resolveUpdateTargetPathForExec(bundledBin, "airhelm", fakeHome); got != realBundledBin {
+		t.Fatalf("got %q, want in-place %q", got, realBundledBin)
+	}
+
+	otherBin := filepath.Join(bundleDir, "other-tool")
+	if got := resolveUpdateTargetPathForExec(otherBin, "airhelm", fakeHome); got == otherBin {
+		t.Fatalf("non-matching executable should not be replaced in place: %q", got)
 	}
 }

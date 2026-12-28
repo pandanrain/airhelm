@@ -758,13 +758,41 @@ const githubIssuesUrl = 'https' + '://github' + '.com/pandanrain/airhelm/issues'
 declare const __AIRHELM_VERSION__: string | undefined
 const buildAppVersion = typeof __AIRHELM_VERSION__ !== 'undefined' && __AIRHELM_VERSION__ ? __AIRHELM_VERSION__ : 'dev'
 
+function normalizeDisplayVersion(raw?: string): string {
+  const s = (raw || '').trim()
+  if (!s || s === 'dev' || s === 'pro-dev') return ''
+  if (/^\d+\.\d+/.test(s)) return `v${s}`
+  return s
+}
+
 // Desktop App bridge state
 const isDesktopApp = ref(Boolean(getDesktopBridge()))
 const desktopState = ref<DesktopState | null>(null)
 const desktopVersion = computed(() => desktopState.value?.version || '')
-const displayVersion = computed(() =>
-  buildAppVersion && buildAppVersion !== 'dev' ? buildAppVersion : desktopVersion.value || buildAppVersion,
-)
+const serverRuntimeVersion = ref('')
+const displayVersion = computed(() => {
+  const localVer = normalizeDisplayVersion(desktopVersion.value)
+  const remoteVer = normalizeDisplayVersion(serverRuntimeVersion.value) || normalizeDisplayVersion(buildAppVersion)
+  if (isDesktopApp.value && localVer) {
+    if (desktopState.value?.mode === 'remote' && remoteVer && remoteVer !== localVer) {
+      return `${localVer} (Server ${remoteVer})`
+    }
+    return localVer
+  }
+  return remoteVer || buildAppVersion
+})
+
+async function loadServerVersion() {
+  try {
+    const resp = await fetch('/api/version', { credentials: 'same-origin' })
+    if (!resp.ok) return
+    const data = await resp.json()
+    const ver = typeof data?.version === 'string' ? data.version.trim() : ''
+    if (ver) serverRuntimeVersion.value = ver
+  } catch {
+    // ignore network errors and fall back to build version
+  }
+}
 const showServerTab = computed(() => isDesktopApp.value)
 
 const serverUrlInput = ref('')
@@ -1115,6 +1143,7 @@ watch(activeTab, (tab) => {
 
 onMounted(async () => {
   void loadDesktopState()
+  void loadServerVersion()
   if (!agentAuth.initialized) {
     await agentAuth.ensureSession()
   }
