@@ -46,15 +46,16 @@ type Config struct {
 
 // FileConfig 定义独立运行 airhelm-server 的 YAML 配置文件结构
 type FileConfig struct {
-	Addr            string   `yaml:"addr" json:"addr"`
-	DataDir         string   `yaml:"data_dir" json:"data_dir"`
-	BinDir          string   `yaml:"bin_dir" json:"bin_dir"`
-	WebDir          string   `yaml:"web_dir,omitempty" json:"web_dir,omitempty"`
-	VAPIDSubject    string   `yaml:"vapid_subject,omitempty" json:"vapid_subject,omitempty"`
-	BootstrapSecret string   `yaml:"bootstrap_secret,omitempty" json:"bootstrap_secret,omitempty"`
-	EnrollMode      string   `yaml:"enroll_mode,omitempty" json:"enroll_mode,omitempty"`
-	AdminDevices    []string `yaml:"admin_devices,omitempty" json:"admin_devices,omitempty"`
-	AdminSessions   []string `yaml:"admin_sessions,omitempty" json:"admin_sessions,omitempty"`
+	Addr              string   `yaml:"addr" json:"addr"`
+	DataDir           string   `yaml:"data_dir" json:"data_dir"`
+	BinDir            string   `yaml:"bin_dir" json:"bin_dir"`
+	WebDir            string   `yaml:"web_dir,omitempty" json:"web_dir,omitempty"`
+	AllowGitHubUpdate *bool    `yaml:"allow_github_update,omitempty" json:"allow_github_update,omitempty"`
+	VAPIDSubject      string   `yaml:"vapid_subject,omitempty" json:"vapid_subject,omitempty"`
+	BootstrapSecret   string   `yaml:"bootstrap_secret,omitempty" json:"bootstrap_secret,omitempty"`
+	EnrollMode        string   `yaml:"enroll_mode,omitempty" json:"enroll_mode,omitempty"`
+	AdminDevices      []string `yaml:"admin_devices,omitempty" json:"admin_devices,omitempty"`
+	AdminSessions     []string `yaml:"admin_sessions,omitempty" json:"admin_sessions,omitempty"`
 }
 
 // DefaultFileConfig 返回独立运行 airhelm-server 的默认配置
@@ -105,14 +106,16 @@ func (fc FileConfig) ToServerConfig() Config {
 	if bs == "" {
 		bs = strings.TrimSpace(os.Getenv("AGENT_BOOTSTRAP_SECRET"))
 	}
+	allowGitHubUpdate := fc.AllowGitHubUpdate == nil || *fc.AllowGitHubUpdate
 	return Config{
-		DataDir:         fc.DataDir,
-		BinDir:          fc.BinDir,
-		VAPIDSubject:    fc.VAPIDSubject,
-		BootstrapSecret: bs,
-		EnrollMode:      fc.EnrollMode,
-		AdminDeviceIDs:  fc.AdminDevices,
-		AdminSessionIDs: fc.AdminSessions,
+		DataDir:           fc.DataDir,
+		BinDir:            fc.BinDir,
+		AllowGitHubUpdate: allowGitHubUpdate,
+		VAPIDSubject:      fc.VAPIDSubject,
+		BootstrapSecret:   bs,
+		EnrollMode:        fc.EnrollMode,
+		AdminDeviceIDs:    fc.AdminDevices,
+		AdminSessionIDs:   fc.AdminSessions,
 	}
 }
 
