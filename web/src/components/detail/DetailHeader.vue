@@ -174,6 +174,7 @@ import { ref, computed } from 'vue'
 import { agentTheme, toggleAgentTheme } from '@agent/theme'
 import { toggleLocale, t } from '@agent/i18n'
 import type { AgentTask } from '@agent/api/agent'
+import { formatRoomTaskTitle } from '@agent/utils/roomI18n'
 
 const props = defineProps<{
   task: AgentTask | null
@@ -214,7 +215,7 @@ function toggleHeaderMenu() {
 }
 
 const displayHeaderTitle = computed(() => {
-  if (props.task?.title) return props.task.title
+  if (props.task?.title) return formatRoomTaskTitle(props.task.title)
   const tid = props.task?.id || ''
   if (tid.startsWith('codex:')) return t('detail.codexSession')
   if (tid.startsWith('claude:')) return t('detail.claudeSession')

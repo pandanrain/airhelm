@@ -71,6 +71,7 @@
 import { computed } from 'vue'
 import type { AgentTask } from '@agent/api/agent'
 import { t, formatRelativeTime } from '@agent/i18n'
+import { formatRoomTaskTitle } from '@agent/utils/roomI18n'
 
 const props = defineProps<{
   task: AgentTask
@@ -143,7 +144,7 @@ const formattedTitle = computed(() => {
     }
   }
 
-  return title || t('tasks.defaultSessionTitle')
+  return formatRoomTaskTitle(title) || t('tasks.defaultSessionTitle')
 })
 
 const formattedTime = computed(() => {

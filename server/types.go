@@ -136,7 +136,7 @@ func writeSuccess(w http.ResponseWriter, data any) {
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]any{
 		"code":    status,
-		"message": msg,
+		"message": localizeErrorForWriter(w, msg),
 	})
 }
 

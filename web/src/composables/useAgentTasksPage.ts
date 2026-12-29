@@ -2,6 +2,7 @@ import { ref, reactive, computed, watch, onMounted, onActivated, onDeactivated, 
 import { useRouter, useRoute } from 'vue-router'
 import { toast } from '@agent/utils/toast'
 import { t, formatRelativeTime } from '@agent/i18n'
+import { formatRoomTaskTitle } from '@agent/utils/roomI18n'
 import {
   getAgentTasks,
   initAgentProject,
@@ -1409,7 +1410,7 @@ function formatTaskTitle(task: AgentTask): string {
     }
   }
 
-  return title || t('tasks.defaultSessionTitle')
+  return formatRoomTaskTitle(title) || t('tasks.defaultSessionTitle')
 }
 
 async function quickUnarchive(targetTask: AgentTask) {

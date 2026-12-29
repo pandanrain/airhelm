@@ -46,7 +46,7 @@
           type="button"
           class="rc-agent-chip"
           :class="{ 'is-online': ag.online, 'is-mine': ag.ownerSessionId === snapshot.mySessionId }"
-          :title="t('roomChat.agentTooltip', { owner: ag.ownerName || t('roomChat.memberFallback'), engine: ag.engine, repo: ag.repoName ? ' · ' + ag.repoName : '', perm: permLabel(ag.approvalMode) })"
+          :title="t('roomChat.agentTooltip', { owner: formatRoomSenderName(ag.ownerName) || t('roomChat.memberFallback'), engine: ag.engine, repo: ag.repoName ? ' · ' + ag.repoName : '', perm: permLabel(ag.approvalMode) })"
           @click="insertMention(ag.mentionName)"
         >
           <span class="rc-dot"></span>
@@ -80,12 +80,12 @@
 
           <div v-for="msg in snapshot.messages" :key="msg.id" class="rc-msg-row" :class="rowClass(msg)">
             <div v-if="msg.kind === 'system'" class="rc-system-pill">
-              {{ msg.content }}
+              {{ formatRoomSystemMessage(msg.content) }}
             </div>
 
             <div v-else-if="msg.kind === 'user'" class="rc-user-bubble-wrap">
               <div class="rc-sender-meta is-right">
-                <span>{{ msg.senderName }}</span>
+                <span>{{ formatRoomSenderName(msg.senderName) }}</span>
                 <span class="rc-time">{{ formatTime(msg.createdAt) }}</span>
               </div>
               <div v-if="msg.attachments && msg.attachments.length > 0" class="rc-msg-images is-right">
@@ -119,13 +119,13 @@
                   <span>{{ t('roomChat.approvalText') }}</span>
                 </div>
                 <div v-else-if="msg.status === 'failed'" class="rc-status-line is-failed">
-                  <span>⚠️ {{ msg.error || t('roomChat.failedFallback') }}</span>
+                  <span>⚠️ {{ formatRoomMessageError(msg.error) || t('roomChat.failedFallback') }}</span>
                 </div>
                 <div
                   v-else
                   class="rc-markdown-body agent-markdown-body"
                   @click="handleMarkdownClick"
-                  v-html="renderMarkdown(msg.content)"
+                  v-html="renderMarkdown(formatRoomMessageContent(msg))"
                 ></div>
               </div>
               <div v-if="msg.content && (!msg.status || msg.status === 'completed')" class="rc-msg-actions">
@@ -189,7 +189,7 @@
             >
               <span class="rc-dot" :class="{ 'is-online': ag.online }"></span>
               <span class="rc-opt-name">@{{ ag.mentionName }}</span>
-              <span class="rc-opt-meta">{{ ag.ownerName }} · {{ ag.engine }}</span>
+              <span class="rc-opt-meta">{{ formatRoomSenderName(ag.ownerName) }} · {{ ag.engine }}</span>
             </button>
           </div>
 
@@ -262,7 +262,7 @@
               </div>
               <div class="rc-members-row">
                 <span v-for="m in snapshot.members" :key="m.sessionId" class="rc-member-pill" :class="{ 'is-me': m.sessionId === snapshot.mySessionId }">
-                  <span>{{ m.displayName }}</span>
+                  <span>{{ formatRoomSenderName(m.displayName) }}</span>
                   <small v-if="m.sessionId === snapshot.mySessionId">{{ t('roomChat.meTag') }}</small>
                   <small v-else-if="m.role === 'owner'">{{ t('roomChat.ownerTag') }}</small>
                 </span>
@@ -294,7 +294,7 @@
                         {{ t('roomChat.repliesQuota', { count: ag.replyCount || 0, max: ag.maxReplies || 0 }) }}
                       </span>
                     </div>
-                    <span class="rc-owner-label">{{ ag.ownerName }} · {{ ag.deviceName || t('roomChat.localDevice') }}</span>
+                    <span class="rc-owner-label">{{ formatRoomSenderName(ag.ownerName) }} · {{ ag.deviceName || t('roomChat.localDevice') }}</span>
                   </div>
 
                   <!-- 设备主人本人可调整权限、模型、回复次数上限或移除 -->
@@ -321,7 +321,7 @@
                       >
                         <option value="">{{ t('roomChat.defaultModel') }}</option>
                         <option v-for="m in modelsForEngine(ag.engine)" :key="m.value" :value="m.value">
-                          {{ m.label }}
+                          {{ localizeModelLabel(m.label) }}
                         </option>
                       </select>
                       <label class="rc-quota-input-wrap" :title="t('roomChat.maxRepliesTitle')">
@@ -400,7 +400,7 @@
                         {{ t('roomChat.defaultModel') }}{{ currentEngineDefaultModel ? ` (${currentEngineDefaultModel})` : '' }}
                       </option>
                       <option v-for="m in selectedEngineModels" :key="m.value" :value="m.value">
-                        {{ m.label }}
+                        {{ localizeModelLabel(m.label) }}
                       </option>
                     </select>
                   </label>
@@ -538,6 +538,8 @@ import AgentPairCard from '@agent/components/common/AgentPairCard.vue'
 import ImagePreviewLightbox from '@agent/components/common/ImagePreviewLightbox.vue'
 import CreateProjectModal from '@agent/components/common/CreateProjectModal.vue'
 import { t } from '@agent/i18n'
+import { localizeModelLabel } from '@agent/utils/engineI18n'
+import { formatRoomMessageContent, formatRoomMessageError, formatRoomSenderName, formatRoomSystemMessage } from '@agent/utils/roomI18n'
 
 interface PendingRoomImage {
   id: string

@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { locale, t } from '@agent/i18n'
 
 export const AGENT_SESSION_TOKEN_KEY = 'airhelm_session_token'
 
@@ -40,6 +41,7 @@ export const agentApi = axios.create({
 agentApi.interceptors.request.use((config) => {
   config.withCredentials = true
   config.headers['X-Client-Source'] = 'web-agent'
+  config.headers['Accept-Language'] = locale.value === 'zh' ? 'zh-CN,zh;q=0.9' : 'en-US,en;q=0.9'
   const sessionToken = getStoredAgentSessionToken()
   if (sessionToken) {
     config.headers.Authorization = `Bearer ${sessionToken}`
@@ -563,7 +565,7 @@ export const uploadAgentAsset = async (
       body: file
     })
     if (!directRes.ok) {
-      throw new Error(`COS 直传失败: HTTP ${directRes.status}`)
+      throw new Error(t('composer.directUploadFailed', { status: directRes.status }))
     }
     return {
       key: presign.key,

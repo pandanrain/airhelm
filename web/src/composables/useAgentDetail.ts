@@ -164,7 +164,7 @@ const nativeControlHint = computed(() => {
   if (current.nativeCapabilities?.reason) return current.nativeCapabilities.reason
   if (current.nativeControlReason) return current.nativeControlReason
   if (current.errorMessage && current.nativeControl === 'idle') return current.errorMessage
-  if (current.currentStage === 'Gov 正在使用原生 CLI 续聊') return current.currentStage
+  if (current.currentStage === 'Gov 正在使用原生 CLI 续聊') return t('detail.nativeCliContinuing')
   switch (current.nativeControl) {
     case 'codex': return current.currentStage || t('detail.nativeConnectedCodex')
     case 'codebuddy': return current.status === 'RUNNING' ? t('detail.nativeCodebuddyRunning') : t('detail.nativeCodebuddyReady')
@@ -1386,8 +1386,8 @@ function onDetailFilesSelected(e: Event) {
       reader.onload = (re) => {
         const raw = String(re.target?.result || '')
         if (raw.length > 4000) {
-          item.content = raw.slice(0, 4000) + '\n... (已截断，仅保留前 4000 字符)'
-          toast.warning(`附件 ${file.name} 共 ${raw.length} 字符，已截断为前 4000 字符`)
+          item.content = raw.slice(0, 4000) + t('composer.textAttachmentTruncatedNote')
+          toast.warning(t('composer.textAttachmentTruncatedWarn', { name: file.name, count: raw.length }))
         } else {
           item.content = raw
         }

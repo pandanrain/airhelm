@@ -1,6 +1,7 @@
 import { ref, computed, watch, type Ref } from 'vue'
 import { getAgentEngines, type EngineInfo, type EngineModelOption } from '@agent/api/agent'
 import { t } from '@agent/i18n'
+import { localizeModelLabel } from '@agent/utils/engineI18n'
 
 const EFFORT_SUFFIX_RE = /-(low|medium|high|xhigh|max)$/i
 
@@ -336,11 +337,11 @@ export function humanizeModelSlug(engine: string, modelVal?: string): string {
   const base = normalizeModelValue(eng, raw)
   const lower = base.toLowerCase()
 
-  if (lower === 'hy4std' || lower === 'hy4') return '混元 4 Standard'
-  if (lower === 'hy4flash') return '混元 4 Flash'
-  if (lower === 'hy4flash-free') return '混元 4 Flash (Free)'
-  if (lower === 'hy4pro') return '混元 4 Pro'
-  if (lower === 'hy-t1') return '混元 T1'
+  if (lower === 'hy4std' || lower === 'hy4') return localizeModelLabel('混元 4 Standard')
+  if (lower === 'hy4flash') return localizeModelLabel('混元 4 Flash')
+  if (lower === 'hy4flash-free') return localizeModelLabel('混元 4 Flash (Free)')
+  if (lower === 'hy4pro') return localizeModelLabel('混元 4 Pro')
+  if (lower === 'hy-t1') return localizeModelLabel('混元 T1')
 
   if (lower.startsWith('claude-opus-') || lower.startsWith('claude-sonnet-')) {
     const parts = base.split('-')
@@ -384,9 +385,10 @@ export function formatModelDisplayName(
   const catalog = options && options.length > 0 ? options : engineOptions.value
   const opt = findModelOption(catalog, engine, modelVal)
   if (opt?.label) {
-    return opt.effortMode === 'none'
+    const cleaned = opt.effortMode === 'none'
       ? opt.label.replace(/\s*\(推荐\)/g, '').replace(/\s*\(极速\)/g, '').trim()
       : stripRedundantEffortSuffixFromLabel(opt.label) || opt.label
+    return localizeModelLabel(cleaned)
   }
   return humanizeModelSlug(engine || '', modelVal)
 }

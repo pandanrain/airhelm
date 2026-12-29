@@ -208,6 +208,12 @@ import type { EngineInfo, EngineModelOption } from '@agent/api/agent'
 import { BUILTIN_PLATFORMS } from '@agent/composables/tasks/useTasksStorage'
 import { t } from '@agent/i18n'
 import {
+  localizeEngineBalance,
+  localizeEngineQuotaNote,
+  localizeModelLabel,
+  localizeQuotaWindowLabel
+} from '@agent/utils/engineI18n'
+import {
   buildSelectedModelValue,
   formatCompactModelLabel,
   formatEffortDisplayName,
@@ -270,10 +276,7 @@ function cleanBalance(engine: EngineInfo): string {
   if (!engine.balanceSource && (balance.includes('周 95%') || balance.includes('5小时 83%'))) {
     return t('engine.pendingCheck')
   }
-  if (!balance || balance === '待检测') {
-    return t('engine.pendingCheck')
-  }
-  return balance
+  return localizeEngineBalance(balance)
 }
 
 const quotaLinks = computed(() => ({
@@ -314,7 +317,7 @@ const browsingQuota = computed(() => {
     const window = line.match(/^(.+) 剩余 (\d{1,3})%(?: · (.+) 重置)?$/)
     if (window && Number(window[2]) <= 100) {
       metrics.push({
-        label: window[1],
+        label: localizeQuotaWindowLabel(window[1]),
         value: `${window[2]}%`,
         remaining: Number(window[2]),
         note: window[3] && t('engine.windowReset', { window: window[3] })
@@ -336,7 +339,7 @@ const browsingQuota = computed(() => {
     if (creditBalance || line === '积分不限量') {
       metrics.push({ label: t('engine.creditBalance'), value: creditBalance?.[1] || t('engine.unlimited') })
     } else if (line !== engine.balance) {
-      notes.push(line)
+      notes.push(localizeEngineQuotaNote(line))
     }
   }
 
@@ -515,9 +518,11 @@ const browsingEngineCleanModels = computed(() => {
     const baseVal = m.effortMode === 'none'
       ? rawVal
       : normalizeModelValue(browsingEngine.value, rawVal)
-    const cleanLabel = m.effortMode === 'none'
-      ? (m.label || rawVal).trim()
-      : (stripRedundantEffortSuffixFromLabel(m.label || rawVal) || m.label || rawVal)
+    const cleanLabel = localizeModelLabel(
+      m.effortMode === 'none'
+        ? (m.label || rawVal).trim()
+        : (stripRedundantEffortSuffixFromLabel(m.label || rawVal) || m.label || rawVal)
+    )
     const key = baseVal.toLowerCase()
     if (!seen.has(key)) {
       seen.set(key, { value: baseVal, cleanLabel })

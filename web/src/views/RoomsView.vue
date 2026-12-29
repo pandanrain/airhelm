@@ -124,8 +124,8 @@
                 </span>
               </div>
               <div v-if="item.lastMessage" class="room-last-msg">
-                <strong>{{ item.lastMessage.senderName }}：</strong>
-                <span>{{ item.lastMessage.content || item.lastMessage.error || t('rooms.processingFallback') }}</span>
+                <strong>{{ formatRoomSenderName(item.lastMessage.senderName) }}{{ formatRoomSenderColon() }}</strong>
+                <span>{{ formatRoomMessageContent(item.lastMessage) || formatRoomMessageError(item.lastMessage.error) || t('rooms.processingFallback') }}</span>
               </div>
             </button>
           </div>
@@ -246,6 +246,7 @@ import { toast } from '@agent/utils/toast'
 import SettingsMenuButton from '@agent/components/common/SettingsMenuButton.vue'
 import AgentPairCard from '@agent/components/common/AgentPairCard.vue'
 import { t } from '@agent/i18n'
+import { formatRoomMessageContent, formatRoomMessageError, formatRoomSenderColon, formatRoomSenderName } from '@agent/utils/roomI18n'
 
 type ActionModalMode = 'create' | 'join' | null
 
