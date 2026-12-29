@@ -461,9 +461,13 @@ func EnsureGeminiAppWorkspaceReady(targetDir string, count int, logFn func(strin
 		if logFn != nil {
 			logFn(fmt.Sprintf("首次接入目录，正在自动关联 %s ...", connectTarget))
 		}
-		connCmd := exec.Command(cli, "connect-folder", "--dir", connectTarget)
+		connCtx, connCancel := context.WithTimeout(context.Background(), 60*time.Second)
+		connCmd := exec.CommandContext(connCtx, cli, "connect-folder", "--dir", connectTarget)
+		connCmd.WaitDelay = 2 * time.Second
 		connCmd.Env = augmentedGeminiAppEnv()
-		if out, err := connCmd.CombinedOutput(); err != nil {
+		out, err := connCmd.CombinedOutput()
+		connCancel()
+		if err != nil {
 			msg := strings.TrimSpace(string(out))
 			if msg == "" {
 				msg = err.Error()
@@ -484,9 +488,13 @@ func EnsureGeminiAppWorkspaceReady(targetDir string, count int, logFn func(strin
 	if logFn != nil {
 		logFn(fmt.Sprintf("正在为 %s 自动预建 %d 个后台复用槽位...", mountDir, needed))
 	}
-	prepCmd := exec.Command(cli, "prepare-pool", "--dir", mountDir, "--count", strconv.Itoa(needed))
+	prepCtx, prepCancel := context.WithTimeout(context.Background(), 60*time.Second)
+	prepCmd := exec.CommandContext(prepCtx, cli, "prepare-pool", "--dir", mountDir, "--count", strconv.Itoa(needed))
+	prepCmd.WaitDelay = 2 * time.Second
 	prepCmd.Env = augmentedGeminiAppEnv()
-	if out, err := prepCmd.CombinedOutput(); err != nil {
+	out, err := prepCmd.CombinedOutput()
+	prepCancel()
+	if err != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg == "" {
 			msg = err.Error()

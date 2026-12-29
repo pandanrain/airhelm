@@ -351,6 +351,10 @@ func (m *ExecutorManager) executeDeepSeekSDK(
 	if idleTimeout <= 0 && cfg != nil && cfg.HeadlessTimeoutSec > 0 {
 		idleTimeout = time.Duration(cfg.HeadlessTimeoutSec) * time.Second
 	}
+	maxDuration := m.maxDurationOverride
+	if maxDuration <= 0 && cfg != nil && cfg.MaxExecutionSec > 0 {
+		maxDuration = time.Duration(cfg.MaxExecutionSec) * time.Second
+	}
 
 	instance := &ProcessInstance{
 		TaskID:        task.ID,
@@ -400,7 +404,7 @@ func (m *ExecutorManager) executeDeepSeekSDK(
 	notifyStreamPublished()
 
 	safego.Go(func() {
-		waitErr := m.driveDeepSeekSDKSession(task, instance, cmd, stdinPipe, stdoutPipe, stderrPipe, launchCfg, permMode, promptMsg, idleTimeout, transcript)
+		waitErr := m.driveDeepSeekSDKSession(task, instance, cmd, stdinPipe, stdoutPipe, stderrPipe, launchCfg, permMode, promptMsg, idleTimeout, maxDuration, transcript)
 		m.finalizeExecution(task, instance, cmd.Dir, transcript.snapshot(), waitErr)
 	})
 
@@ -416,7 +420,7 @@ func (m *ExecutorManager) driveDeepSeekSDKSession(
 	stderrPipe io.ReadCloser,
 	launchCfg deepseekclient.SDKLaunchConfig,
 	permMode, promptMsg string,
-	idleTimeout time.Duration,
+	idleTimeout, maxDuration time.Duration,
 	transcript *streamTranscript,
 ) error {
 	runCtx, runCancel := context.WithCancel(context.Background())
@@ -784,6 +788,30 @@ func (m *ExecutorManager) driveDeepSeekSDKSession(
 					idleTimer.Reset(idleTimeout)
 				}
 
+				var maxTimer *time.Timer
+				var maxC <-chan time.Time
+				if maxDuration > 0 {
+					maxTimer = time.NewTimer(maxDuration)
+					defer maxTimer.Stop()
+					maxC = maxTimer.C
+				}
+				deferMax := func() {
+					if maxTimer == nil {
+						return
+					}
+					grace := time.Second
+					if maxDuration < grace {
+						grace = maxDuration
+					}
+					if !maxTimer.Stop() {
+						select {
+						case <-maxTimer.C:
+						default:
+						}
+					}
+					maxTimer.Reset(grace)
+				}
+
 				waitDone := false
 				cmdDone := cmdCh == nil
 				for !waitDone || !cmdDone {
@@ -814,6 +842,14 @@ func (m *ExecutorManager) driveDeepSeekSDKSession(
 							continue
 						}
 						runErr = fmt.Errorf("%w (%s 无新输出，已自动终止子进程)", ErrIdleTimeout, idleTimeout.Round(time.Second))
+						waitDone = true
+						cmdDone = true
+					case <-maxC:
+						if activeApprovals.Load() > 0 {
+							deferMax()
+							continue
+						}
+						runErr = fmt.Errorf("%w (已达单轮总时长上限 %s，已自动终止子进程)", ErrMaxDuration, maxDuration.Round(time.Second))
 						waitDone = true
 						cmdDone = true
 					case <-instance.CancelCh:

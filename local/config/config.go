@@ -97,6 +97,7 @@ type AgentConfig struct {
 	DefaultEngine        string                `yaml:"default_engine" json:"default_engine"`
 	ApprovalMode         string                `yaml:"approval_mode,omitempty" json:"approval_mode,omitempty"` // "" | "auto" | "ask" | "read-only"
 	HeadlessTimeoutSec   int                   `yaml:"headless_timeout_sec" json:"headless_timeout_sec"`
+	MaxExecutionSec      int                   `yaml:"max_execution_sec,omitempty" json:"max_execution_sec,omitempty"` // 单轮总执行时长上限（秒，默认 0 表示不截断）
 	EngineModels         map[string]string     `yaml:"engine_models" json:"engine_models"`
 	EngineBalances       map[string]string     `yaml:"engine_balances" json:"engine_balances"`
 	Repos                map[string]RepoConfig `yaml:"repos" json:"repos"`

@@ -119,28 +119,40 @@ func writeScopedJSON(path string, obj map[string]any) {
 	_ = os.WriteFile(path, raw, 0600)
 }
 
-// BuildChildEnv 剔除宿主敏感凭据环境变量，并注入受控的任务作用域策略变量
-func BuildChildEnv(baseEnv []string, scopedCredsDir string, policy Policy) []string {
-	out := make([]string, 0, len(baseEnv)+8)
+// StripSensitiveEnv 从环境变量列表中剥离宿主机高敏凭据变量（如 AIRHELM_TOKEN、GITLAB_TOKEN 等）
+func StripSensitiveEnv(baseEnv []string) []string {
+	out := make([]string, 0, len(baseEnv))
 	for _, entry := range baseEnv {
+		key, _, _ := strings.Cut(entry, "=")
+		upperPrefix := strings.ToUpper(key) + "="
 		skip := false
 		for _, prefix := range sensitiveEnvPrefixes {
-			if strings.HasPrefix(entry, prefix) {
+			if upperPrefix == prefix {
 				skip = true
 				break
 			}
 		}
+		if !skip {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+// BuildChildEnv 剔除宿主敏感凭据环境变量，并注入受控的任务作用域策略变量
+func BuildChildEnv(baseEnv []string, scopedCredsDir string, policy Policy) []string {
+	stripped := StripSensitiveEnv(baseEnv)
+	out := make([]string, 0, len(stripped)+8)
+	for _, entry := range stripped {
 		if strings.HasPrefix(entry, "AIRHELM_SANDBOX_SCOPED=") ||
 			strings.HasPrefix(entry, "AIRHELM_TASK_ID=") ||
 			strings.HasPrefix(entry, "AIRHELM_TASK_ENV=") ||
 			strings.HasPrefix(entry, "AIRHELM_ALLOW_PROD_READ=") ||
 			strings.HasPrefix(entry, "AIRHELM_ALLOWED_MCPS=") ||
 			strings.HasPrefix(entry, "AIRHELM_BLOCKED_MCP_TOOLS=") {
-			skip = true
+			continue
 		}
-		if !skip {
-			out = append(out, entry)
-		}
+		out = append(out, entry)
 	}
 
 	allowProdStr := "0"

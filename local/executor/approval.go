@@ -2,6 +2,7 @@ package executor
 
 import (
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -22,7 +23,7 @@ func NormalizeApprovalMode(raw string) string {
 		return ApprovalModeAuto
 	case "ask", "confirm", "gate":
 		return ApprovalModeAsk
-	case "read-only", "readonly", "plan":
+	case "read-only", "read_only", "readonly", "plan":
 		return ApprovalModeReadOnly
 	default:
 		return ""
@@ -30,16 +31,21 @@ func NormalizeApprovalMode(raw string) string {
 }
 
 // ResolveApprovalMode determines the effective policy for a task, preferring task override over daemon config.
+// When an explicit non-empty approval mode is unrecognized, it fails safe to "ask" rather than silently escalating to "auto".
 func ResolveApprovalMode(task *model.Task, cfg *config.AgentConfig) string {
-	if task != nil {
+	if task != nil && strings.TrimSpace(task.ApprovalMode) != "" {
 		if m := NormalizeApprovalMode(task.ApprovalMode); m != "" {
 			return m
 		}
+		log.Printf("⚠️ [Approval] 无法识别的任务审批模式 %q (task=%s)，已安全降级为 %s", task.ApprovalMode, task.ID, ApprovalModeAsk)
+		return ApprovalModeAsk
 	}
-	if cfg != nil {
+	if cfg != nil && strings.TrimSpace(cfg.ApprovalMode) != "" {
 		if m := NormalizeApprovalMode(cfg.ApprovalMode); m != "" {
 			return m
 		}
+		log.Printf("⚠️ [Approval] 无法识别的全局配置审批模式 %q，已安全降级为 %s", cfg.ApprovalMode, ApprovalModeAsk)
+		return ApprovalModeAsk
 	}
 	return ApprovalModeAuto
 }

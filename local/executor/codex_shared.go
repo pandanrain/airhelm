@@ -385,9 +385,15 @@ func (m *ExecutorManager) monitorCodexSharedTurn(
 	latestMsg *model.ChatMessage,
 ) error {
 	idleTimeout := m.idleTimeoutOverride
-	if idleTimeout <= 0 {
-		if cfg, err := config.LoadConfig(); err == nil && cfg != nil && cfg.HeadlessTimeoutSec > 0 {
-			idleTimeout = time.Duration(cfg.HeadlessTimeoutSec) * time.Second
+	maxDuration := m.maxDurationOverride
+	if idleTimeout <= 0 || maxDuration <= 0 {
+		if cfg, err := config.LoadConfig(); err == nil && cfg != nil {
+			if idleTimeout <= 0 && cfg.HeadlessTimeoutSec > 0 {
+				idleTimeout = time.Duration(cfg.HeadlessTimeoutSec) * time.Second
+			}
+			if maxDuration <= 0 && cfg.MaxExecutionSec > 0 {
+				maxDuration = time.Duration(cfg.MaxExecutionSec) * time.Second
+			}
 		}
 	}
 
@@ -398,6 +404,8 @@ func (m *ExecutorManager) monitorCodexSharedTurn(
 	cancelSent := false
 	lastSig := ""
 	lastActivity := time.Now()
+	lastTick := time.Now()
+	var activeElapsed time.Duration
 
 	for {
 		pollCtx, pollCancel := context.WithTimeout(context.Background(), 4*time.Second)
@@ -429,13 +437,25 @@ func (m *ExecutorManager) monitorCodexSharedTurn(
 			}
 		}
 
+		nowTick := time.Now()
 		if m.HasPendingToolApproval(task.ID) {
-			lastActivity = time.Now()
-		} else if idleTimeout > 0 && time.Since(lastActivity) > idleTimeout {
-			iCtx, iCancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_ = host.InterruptLatest(iCtx, threadID)
-			iCancel()
-			return fmt.Errorf("%w (%s 无新输出，已自动中断 Codex 轮次)", ErrIdleTimeout, idleTimeout.Round(time.Second))
+			lastActivity = nowTick
+			lastTick = nowTick
+		} else {
+			activeElapsed += nowTick.Sub(lastTick)
+			lastTick = nowTick
+			if idleTimeout > 0 && time.Since(lastActivity) > idleTimeout {
+				iCtx, iCancel := context.WithTimeout(context.Background(), 3*time.Second)
+				_ = host.InterruptLatest(iCtx, threadID)
+				iCancel()
+				return fmt.Errorf("%w (%s 无新输出，已自动中断 Codex 轮次)", ErrIdleTimeout, idleTimeout.Round(time.Second))
+			}
+			if maxDuration > 0 && activeElapsed > maxDuration {
+				iCtx, iCancel := context.WithTimeout(context.Background(), 3*time.Second)
+				_ = host.InterruptLatest(iCtx, threadID)
+				iCancel()
+				return fmt.Errorf("%w (已达单轮总时长上限 %s，已自动中断 Codex 轮次)", ErrMaxDuration, maxDuration.Round(time.Second))
+			}
 		}
 
 		if instance.StopRequested.Load() {

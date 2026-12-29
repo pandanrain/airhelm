@@ -18,6 +18,7 @@ import (
 
 	"github.com/pandanrain/airhelm/local/paths"
 	"github.com/pandanrain/airhelm/local/safego"
+	"github.com/pandanrain/airhelm/local/sandbox"
 	"github.com/pandanrain/airhelm/proto"
 )
 
@@ -357,13 +358,29 @@ var blockedEngineEnvKeys = map[string]bool{
 	"BASH_ENV":              true,
 	"ENV":                   true,
 	"NODE_OPTIONS":          true,
+	"PYTHONSTARTUP":         true,
+	"PYTHONPATH":            true,
+	"RUBYOPT":               true,
+	"PERL5OPT":              true,
+	"GIT_SSH_COMMAND":       true,
+}
+
+func isBlockedEngineEnvKey(key string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	if upper == "" {
+		return true
+	}
+	if blockedEngineEnvKeys[upper] {
+		return true
+	}
+	return strings.HasPrefix(upper, "BASH_FUNC_")
 }
 
 func (m *Manager) buildEnv(mf Manifest, action string, extra ...string) []string {
-	env := append([]string{}, os.Environ()...)
+	env := sandbox.StripSensitiveEnv(os.Environ())
 	for k, v := range mf.Env {
 		key := strings.TrimSpace(k)
-		if key == "" || blockedEngineEnvKeys[strings.ToUpper(key)] {
+		if isBlockedEngineEnvKey(key) {
 			continue
 		}
 		env = append(env, key+"="+v)
@@ -406,6 +423,7 @@ func (m *Manager) Probe(ctx context.Context, mf Manifest) ProbeResult {
 	cmd.Dir = mf.Dir
 	cmd.Stdin = bytes.NewReader(payload)
 	cmd.Env = m.buildEnv(mf, "probe")
+	cmd.WaitDelay = 2 * time.Second
 
 	var stdout, stderr limitedWriteBuffer
 	stdout.limit = maxProbeStdoutBytes

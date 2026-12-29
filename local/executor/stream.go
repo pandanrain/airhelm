@@ -614,6 +614,9 @@ func finishMessage(m *model.ChatMessage, status string, now time.Time) {
 // ErrIdleTimeout 表示模型子进程在设定时间内无任何输出
 var ErrIdleTimeout = fmt.Errorf("模型输出空闲超时")
 
+// ErrMaxDuration 表示模型子进程单轮执行超出设定的总时长上限
+var ErrMaxDuration = fmt.Errorf("模型单轮执行总时长超时")
+
 // Publish snapshots at a bounded rate even when the CLI pauses between chunks.
 // The scanner has one owner; cmd.Wait remains the executor's responsibility.
 func readTranscript(r io.Reader, s *streamTranscript, publish func(model.ChatMessage)) error {
@@ -625,6 +628,10 @@ func readTranscriptWithIdleTimeout(r io.Reader, s *streamTranscript, idleTimeout
 }
 
 func readTranscriptWithIdleTimeoutAndGuard(r io.Reader, s *streamTranscript, idleTimeout time.Duration, shouldPauseIdle func() bool, publish func(model.ChatMessage)) error {
+	return readTranscriptWithTimeoutsAndGuard(r, s, idleTimeout, 0, shouldPauseIdle, publish)
+}
+
+func readTranscriptWithTimeoutsAndGuard(r io.Reader, s *streamTranscript, idleTimeout, maxDuration time.Duration, shouldPauseIdle func() bool, publish func(model.ChatMessage)) error {
 	lines := make(chan string, 32)
 	scanErrCh := make(chan error, 1)
 	done := make(chan struct{})
@@ -667,6 +674,30 @@ func readTranscriptWithIdleTimeoutAndGuard(r io.Reader, s *streamTranscript, idl
 		idleTimer.Reset(idleTimeout)
 	}
 
+	var maxTimer *time.Timer
+	var maxCh <-chan time.Time
+	if maxDuration > 0 {
+		maxTimer = time.NewTimer(maxDuration)
+		defer maxTimer.Stop()
+		maxCh = maxTimer.C
+	}
+	deferMax := func() {
+		if maxTimer == nil {
+			return
+		}
+		grace := time.Second
+		if maxDuration < grace {
+			grace = maxDuration
+		}
+		if !maxTimer.Stop() {
+			select {
+			case <-maxTimer.C:
+			default:
+			}
+		}
+		maxTimer.Reset(grace)
+	}
+
 	dirty := false
 	for {
 		select {
@@ -697,6 +728,15 @@ func readTranscriptWithIdleTimeoutAndGuard(r io.Reader, s *streamTranscript, idl
 				publish(s.snapshot())
 			}
 			return fmt.Errorf("%w (%s 无新输出，已自动终止子进程)", ErrIdleTimeout, idleTimeout.Round(time.Second))
+		case <-maxCh:
+			if shouldPauseIdle != nil && shouldPauseIdle() {
+				deferMax()
+				continue
+			}
+			if dirty {
+				publish(s.snapshot())
+			}
+			return fmt.Errorf("%w (已达单轮总时长上限 %s，已自动终止子进程)", ErrMaxDuration, maxDuration.Round(time.Second))
 		}
 	}
 }

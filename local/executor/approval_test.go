@@ -18,6 +18,18 @@ func TestResolveApprovalMode_Precedence(t *testing.T) {
 	if got := ResolveApprovalMode(&model.Task{ApprovalMode: "auto"}, cfg); got != ApprovalModeAuto {
 		t.Fatalf("expected task auto override, got %q", got)
 	}
+	if got := ResolveApprovalMode(&model.Task{ApprovalMode: "read_only"}, cfg); got != ApprovalModeReadOnly {
+		t.Fatalf("expected read_only alias to normalize to read-only, got %q", got)
+	}
+	if got := ResolveApprovalMode(&model.Task{ApprovalMode: "typo-mode"}, &config.AgentConfig{ApprovalMode: "auto"}); got != ApprovalModeAsk {
+		t.Fatalf("expected unrecognized task approval mode to fail safe to ask, got %q", got)
+	}
+	if got := ResolveApprovalMode(&model.Task{}, &config.AgentConfig{ApprovalMode: "typo-global"}); got != ApprovalModeAsk {
+		t.Fatalf("expected unrecognized config approval mode to fail safe to ask, got %q", got)
+	}
+	if got := ResolveApprovalMode(&model.Task{}, &config.AgentConfig{}); got != ApprovalModeAuto {
+		t.Fatalf("expected empty approval mode to preserve default auto, got %q", got)
+	}
 }
 
 func TestNeedsApprovalGate_Lifecycle(t *testing.T) {

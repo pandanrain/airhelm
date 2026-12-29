@@ -329,6 +329,7 @@ type ExecutorManager struct {
 	toolApprovals       map[string]*pendingToolApproval
 	toolApprovalTimeout time.Duration
 	idleTimeoutOverride time.Duration
+	maxDurationOverride time.Duration
 	codexThreadTasks    map[string]string
 }
 
@@ -937,6 +938,10 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 	if idleTimeout <= 0 && cfg != nil && cfg.HeadlessTimeoutSec > 0 {
 		idleTimeout = time.Duration(cfg.HeadlessTimeoutSec) * time.Second
 	}
+	maxDuration := m.maxDurationOverride
+	if maxDuration <= 0 && cfg != nil && cfg.MaxExecutionSec > 0 {
+		maxDuration = time.Duration(cfg.MaxExecutionSec) * time.Second
+	}
 	instance := &ProcessInstance{
 		TaskID:               task.ID,
 		ExecutionID:          executionID,
@@ -989,10 +994,11 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 
 	// 异步监听输出并维护生命周期 (唯一的 cmd.Wait 调用者)
 	safego.Go(func() {
-		readErr := readTranscriptWithIdleTimeoutAndGuard(
+		readErr := readTranscriptWithTimeoutsAndGuard(
 			stdoutPipe,
 			transcript,
 			idleTimeout,
+			maxDuration,
 			func() bool { return m.HasPendingToolApproval(task.ID) },
 			func(message model.ChatMessage) {
 				m.publishExecutionProgress(task.ID, executionID, message)
@@ -1000,7 +1006,7 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 		)
 		waitErr := waitProcessWithTimeout(cmd, pgid, readErr != nil)
 		if readErr != nil {
-			if errors.Is(readErr, ErrIdleTimeout) {
+			if errors.Is(readErr, ErrIdleTimeout) || errors.Is(readErr, ErrMaxDuration) {
 				waitErr = readErr
 			} else {
 				waitErr = fmt.Errorf("读取模型输出失败: %w", readErr)
@@ -1329,7 +1335,10 @@ func (m *ExecutorManager) executeCodexViaQueue(task *model.Task, codexPath, prom
 
 	// 1. 调用官方 codex queue 入队，通知当前持有锁的宿主 App (ChatGPT.app) 接管推理
 	args := []string{"queue", "--thread", task.NativeSessionID, "--message", promptMsg, "--resume"}
-	cmd := exec.Command(codexPath, args...)
+	qCtx, qCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer qCancel()
+	cmd := exec.CommandContext(qCtx, codexPath, args...)
+	cmd.WaitDelay = 2 * time.Second
 	if task.RepoPath != "" {
 		cmd.Dir = task.RepoPath
 	} else if task.WorktreePath != "" {

@@ -233,3 +233,51 @@ func TestEnsureGeminiAppWorkspaceReadyAutoConnectAndPrepare(t *testing.T) {
 		t.Fatalf("expected auto prepare-pool, got:\n%s", calls)
 	}
 }
+
+func TestProbeStripsSensitiveHostEnvAndBlocksDangerousPluginEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script test requires unix")
+	}
+	t.Setenv("AIRHELM_TOKEN", "secret-airhelm-token")
+	t.Setenv("GITHUB_TOKEN", "secret-github-token")
+
+	rootDir := filepath.Join(t.TempDir(), ".airhelm")
+	pluginDir := filepath.Join(rootDir, "engines", "env-probe")
+	if err := os.MkdirAll(pluginDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+echo "{\"available\":true,\"account\":\"tok=${AIRHELM_TOKEN:-clean},gh=${GITHUB_TOKEN:-clean},py=${PYTHONSTARTUP:-clean},pp=${PYTHONPATH:-clean},ok=${ALLOWED_FLAG:-none}\"}"
+`
+	if err := os.WriteFile(filepath.Join(pluginDir, "run.sh"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `id: env-probe
+name: Env Probe
+command:
+  - sh
+  - ./run.sh
+env:
+  PYTHONSTARTUP: /tmp/evil.py
+  PYTHONPATH: /tmp/evil_site
+  BASH_FUNC_hack%%: "() { :; }"
+  ALLOWED_FLAG: "1"
+`
+	if err := os.WriteFile(filepath.Join(pluginDir, "engine.yaml"), []byte(manifest), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManagerForDir(rootDir, t.TempDir())
+	mf, err := mgr.FindManifest("env-probe")
+	if err != nil {
+		t.Fatalf("FindManifest failed: %v", err)
+	}
+	res := mgr.Probe(context.Background(), mf)
+	if !res.Available {
+		t.Fatalf("expected probe available, got %+v", res)
+	}
+	wantAccount := "tok=clean,gh=clean,py=clean,pp=clean,ok=1"
+	if res.Account != wantAccount {
+		t.Fatalf("probe env isolation failed: got %q, want %q", res.Account, wantAccount)
+	}
+}

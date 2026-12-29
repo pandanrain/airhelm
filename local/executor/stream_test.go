@@ -177,6 +177,45 @@ func TestReadTranscriptWithIdleTimeoutAndGuard(t *testing.T) {
 	}
 }
 
+func TestReadTranscriptWithMaxDurationAndApprovalGuard(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+
+	var paused atomic.Bool
+	paused.Store(true)
+	stopWrite := make(chan struct{})
+	defer close(stopWrite)
+
+	// Continuously emit lines so idleTimeout never triggers.
+	go func() {
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopWrite:
+				return
+			case <-ticker.C:
+				_, _ = pw.Write([]byte("still working...\n"))
+			}
+		}
+	}()
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		paused.Store(false)
+	}()
+
+	start := time.Now()
+	s := newStreamTranscript("maxdur-1", start)
+	err := readTranscriptWithTimeoutsAndGuard(pr, s, 5*time.Second, 80*time.Millisecond, paused.Load, func(model.ChatMessage) {})
+	if !errors.Is(err, ErrMaxDuration) {
+		t.Fatalf("expected ErrMaxDuration, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < 150*time.Millisecond {
+		t.Fatalf("maxDuration fired before approval guard cleared: %v", elapsed)
+	}
+}
+
 func TestBuildExecutionPrompt_BoundedLength(t *testing.T) {
 	task := &model.Task{
 		ID:             "TASK-BOUND-1",

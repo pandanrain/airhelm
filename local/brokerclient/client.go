@@ -1882,7 +1882,9 @@ func (c *BrokerClient) executeActionAsync(act *model.ActionCommand) {
 	case "set_approval_mode":
 		if modeStr, ok := act.Payload["approvalMode"].(string); ok {
 			normMode := executor.NormalizeApprovalMode(modeStr)
-			if normMode != "" {
+			if normMode == "" {
+				actionErr = fmt.Errorf("不支持的审批模式: %q", modeStr)
+			} else {
 				actionErr = store.GetStore().UpdateTask(task.ID, func(t *model.Task) {
 					t.ApprovalMode = normMode
 				})
