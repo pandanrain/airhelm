@@ -16,6 +16,17 @@ import (
 	"github.com/pandanrain/airhelm/local/safego"
 )
 
+const maxNotifyTitleRunes = 200
+
+func normalizeNotifyTitle(s string, maxRunes int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return strings.TrimSpace(string(r[:maxRunes])) + "..."
+}
+
 func (c *BrokerClient) resolveTaskURL(taskID string) string {
 	if strings.TrimSpace(taskID) == "" {
 		return ""
@@ -110,10 +121,7 @@ func (c *BrokerClient) checkAndDispatchNotifications(tasks []*model.Task, hostna
 		if title == "" {
 			title = strings.TrimSpace(t.RawContent)
 		}
-		if len([]rune(title)) > 96 {
-			r := []rune(title)
-			title = string(r[:96]) + "..."
-		}
+		title = normalizeNotifyTitle(title, maxNotifyTitleRunes)
 		summary := strings.TrimSpace(t.ErrorMessage)
 		if summary == "" && t.PendingApproval != nil {
 			summary = strings.TrimSpace(t.PendingApproval.Prompt)

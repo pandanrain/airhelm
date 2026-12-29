@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -90,5 +91,30 @@ func TestCheckAndDispatchNotificationsTransitions(t *testing.T) {
 	defer mu.Unlock()
 	if len(received) != 2 || received[0] != "waiting_approval" || received[1] != "completed" {
 		t.Fatalf("unexpected notification events: %v", received)
+	}
+}
+
+func TestNormalizeNotifyTitle(t *testing.T) {
+	// 110-rune title (previously truncated at 96) with embedded newlines should be preserved cleanly.
+	mid := "[16:44:24] 备用客服账号1 (@木鱼): ID：87510640 平台：趣对聊\n拉黑用户后服务端送礼接口未做黑名单校验导致仍可送礼问题排查"
+	gotMid := normalizeNotifyTitle(mid, maxNotifyTitleRunes)
+	if strings.Contains(gotMid, "\n") {
+		t.Fatalf("expected newlines collapsed in notify title: %q", gotMid)
+	}
+	if strings.HasSuffix(gotMid, "...") {
+		t.Fatalf("expected title under %d runes not truncated: %q", maxNotifyTitleRunes, gotMid)
+	}
+
+	// Overlong title (> 200 runes) truncates without trailing whitespace before ellipsis.
+	over := strings.Repeat("甲乙丙丁 ", 60)
+	gotOver := normalizeNotifyTitle(over, maxNotifyTitleRunes)
+	if !strings.HasSuffix(gotOver, "...") {
+		t.Fatalf("expected ellipsis on overlong title: %q", gotOver)
+	}
+	if strings.HasSuffix(gotOver, " ...") {
+		t.Fatalf("unexpected trailing space before ellipsis: %q", gotOver)
+	}
+	if len([]rune(gotOver)) > maxNotifyTitleRunes+3 {
+		t.Fatalf("overlong title exceeded max length: %d", len([]rune(gotOver)))
 	}
 }

@@ -102,6 +102,17 @@ func GenerateTaskID() string {
 	return fmt.Sprintf("TASK-%s-%s", time.Now().Format("0102-150405"), hex.EncodeToString(b))
 }
 
+const maxSmartTitleRunes = 120
+
+func truncateSmartTitle(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return strings.TrimSpace(string(r[:maxRunes])) + "..."
+}
+
 // ExtractSmartTitle 从用户输入或飞书/禅道提示词中智能提炼高辨识度的问题标题
 func ExtractSmartTitle(input string) string {
 	trimmed := strings.TrimSpace(input)
@@ -114,10 +125,7 @@ func ExtractSmartTitle(input string) string {
 		if end := strings.Index(rest, `"`); end != -1 {
 			candidate := strings.TrimSpace(rest[:end])
 			if len([]rune(candidate)) > 2 && !strings.HasPrefix(candidate, "@") && !strings.Contains(candidate, "请协助排查") {
-				if len([]rune(candidate)) > 45 {
-					return string([]rune(candidate)[:45]) + "..."
-				}
-				return candidate
+				return truncateSmartTitle(candidate, maxSmartTitleRunes)
 			}
 		}
 	}
@@ -128,10 +136,7 @@ func ExtractSmartTitle(input string) string {
 			if lines := strings.Split(sub, "\n"); len(lines) > 0 && strings.TrimSpace(lines[0]) != "" {
 				sub = strings.TrimSpace(lines[0])
 			}
-			if len([]rune(sub)) > 45 {
-				return string([]rune(sub)[:45]) + "..."
-			}
-			return sub
+			return truncateSmartTitle(sub, maxSmartTitleRunes)
 		}
 	}
 
@@ -156,16 +161,10 @@ func ExtractSmartTitle(input string) string {
 			continue
 		}
 		if len([]rune(l)) > 2 {
-			if len([]rune(l)) > 45 {
-				return string([]rune(l)[:45]) + "..."
-			}
-			return l
+			return truncateSmartTitle(l, maxSmartTitleRunes)
 		}
 	}
 
 	firstLine := strings.TrimSpace(lines[0])
-	if len([]rune(firstLine)) > 40 {
-		return string([]rune(firstLine)[:40]) + "..."
-	}
-	return firstLine
+	return truncateSmartTitle(firstLine, maxSmartTitleRunes)
 }
