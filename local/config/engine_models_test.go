@@ -171,3 +171,32 @@ func TestResolveCodexModelReplacesLegacyDefaultWithLiveCache(t *testing.T) {
 		t.Fatalf("expected live configured model to be preserved, got %q", got)
 	}
 }
+
+func TestResolveCodexModelUsesConfigTomlFallback(t *testing.T) {
+	ResetEngineModelCache()
+	t.Cleanup(ResetEngineModelCache)
+
+	codexHome := t.TempDir()
+	t.Setenv("CODEX_HOME", codexHome)
+	configToml := "model = \"gpt-6.3-astra\" # default\nmodel_reasoning_effort = \"high\"\n[mcp_servers.demo]\nmodel = \"should-ignore\"\n"
+	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(configToml), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Without models_cache.json, legacy default falls back to ~/.codex/config.toml model.
+	if got := ResolveCodexModel("gpt-6.2-astra"); got != "gpt-6.3-astra" {
+		t.Fatalf("expected config.toml fallback gpt-6.3-astra, got %q", got)
+	}
+	if got := ResolveCodexModel(""); got != "gpt-6.3-astra" {
+		t.Fatalf("expected empty model to resolve to gpt-6.3-astra, got %q", got)
+	}
+
+	// With models_cache.json containing gpt-6.3-astra, config.toml preference wins over list order.
+	cacheJSON := `{"models":[{"slug":"gpt-6-luna","visibility":"list"},{"slug":"gpt-6.3-astra","visibility":"list"}]}`
+	if err := os.WriteFile(filepath.Join(codexHome, "models_cache.json"), []byte(cacheJSON), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ResolveCodexModel("gpt-6.2-astra"); got != "gpt-6.3-astra" {
+		t.Fatalf("expected config.toml model in live cache to win, got %q", got)
+	}
+}

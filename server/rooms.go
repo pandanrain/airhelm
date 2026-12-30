@@ -1332,10 +1332,20 @@ func (s *Server) HandleRoomCallback(w http.ResponseWriter, r *http.Request) {
 
 	content := ""
 	errMsg := strings.TrimSpace(req.Error)
-	if status == "completed" {
+	switch status {
+	case "completed":
 		content = strings.TrimSpace(req.Content)
 		if content == "" {
 			content = "（已完成处理，未返回正文内容）"
+		}
+		errMsg = ""
+	case "running", "waiting_approval":
+		if trimmed := strings.TrimSpace(req.Content); trimmed != "" {
+			runes := []rune(trimmed)
+			if len(runes) > 300 {
+				trimmed = "…" + string(runes[len(runes)-299:])
+			}
+			content = trimmed
 		}
 		errMsg = ""
 	}

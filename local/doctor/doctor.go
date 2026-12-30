@@ -532,7 +532,8 @@ func RunDoctorWithLang(appVersion, lang string) *DoctorReport {
 
 	// 3. OpenAI Codex
 	hasCodex := false
-	if _, err := codexclient.LookCodexPath(); err == nil {
+	codexBinPath, codexBinVer, codexBinErr := codexclient.ResolveCodexBinary()
+	if codexBinErr == nil {
 		hasCodex = true
 	} else if _, err := os.Stat(filepath.Join(home, ".codex")); err == nil {
 		hasCodex = true
@@ -542,6 +543,11 @@ func RunDoctorWithLang(appVersion, lang string) *DoctorReport {
 		codexMsg := L("就绪", "Ready")
 		if codexclient.HasAliveClient() {
 			codexMsg = L("已连接原生 AppServer", "Connected to native AppServer")
+		}
+		if codexBinVer != "" && codexBinPath != "" {
+			codexMsg = fmt.Sprintf("%s (%s · %s)", codexMsg, codexBinVer, codexBinPath)
+		} else if codexBinPath != "" {
+			codexMsg = fmt.Sprintf("%s (%s)", codexMsg, codexBinPath)
 		}
 		cat2.Items = append(cat2.Items, CheckItem{
 			Key:     "ide_codex",

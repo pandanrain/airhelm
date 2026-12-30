@@ -110,47 +110,145 @@ var (
 	clientMu      sync.RWMutex
 )
 
-// LookCodexPath 探查本地系统中的 codex 可执行文件路径
+var (
+	codexSystemBinPaths = []string{"/opt/homebrew/bin/codex", "/usr/local/bin/codex"}
+	codexSystemAppDirs  = []string{"/Applications"}
+)
+
+type codexCandidate struct {
+	path     string
+	ver      [3]int
+	pre      string
+	hasVer   bool
+	rawVer   string
+	priority int
+}
+
+// LookCodexPath 探查本地系统中的 codex 可执行文件路径，在所有可用候选中优先选择版本号最新的一份
+// （例如 ChatGPT.app 内置新版 CLI 会自动优先于 PATH 中残留的旧版独立 CLI）。
 func LookCodexPath() (string, error) {
+	path, _, err := ResolveCodexBinary()
+	return path, err
+}
+
+// ResolveCodexBinary 探查本地所有可用的 codex 候选路径，返回版本号最新的一份及其版本字符串。
+func ResolveCodexBinary() (string, string, error) {
 	home, _ := os.UserHomeDir()
-	daemonBins := lookCodexDaemonReleases(home)
+	candidates := collectCodexCandidates(home)
+	if len(candidates) == 0 {
+		return "", "", fmt.Errorf("未找到 Codex CLI (codex)，请在当前设备安装 Codex CLI 或使用包含 Codex 的 ChatGPT 桌面 App")
+	}
 
-	if p, err := exec.LookPath("codex"); err == nil {
-		if len(daemonBins) > 0 {
-			if dVer, dPre, dOK := codexBinaryVersion(daemonBins[0]); dOK {
-				if pVer, pPre, pOK := codexBinaryVersion(p); !pOK || compareCodexSemver(dVer, dPre, pVer, pPre) > 0 {
-					return daemonBins[0], nil
-				}
-			}
+	best := candidates[0]
+	for _, cand := range candidates[1:] {
+		if isBetterCodexCandidate(cand, best) {
+			best = cand
 		}
-		return p, nil
 	}
+	return best.path, best.rawVer, nil
+}
 
-	var candidates []string
-	if home != "" {
-		candidates = append(candidates, filepath.Join(home, ".local", "bin", "codex"))
+func collectCodexCandidates(home string) []codexCandidate {
+	var rawPaths []string
+	if p, err := exec.LookPath("codex"); err == nil {
+		rawPaths = append(rawPaths, p)
 	}
-	candidates = append(candidates, daemonBins...)
-	candidates = append(candidates, "/opt/homebrew/bin/codex", "/usr/local/bin/codex")
+	if home != "" {
+		rawPaths = append(rawPaths, filepath.Join(home, ".local", "bin", "codex"))
+	}
+	rawPaths = append(rawPaths, lookCodexDaemonReleases(home)...)
+	rawPaths = append(rawPaths, codexSystemBinPaths...)
 	if runtime.GOOS == "darwin" {
-		appDirs := []string{"/Applications"}
+		appDirs := append([]string(nil), codexSystemAppDirs...)
 		if home != "" {
 			appDirs = append(appDirs, filepath.Join(home, "Applications"))
 		}
 		for _, dir := range appDirs {
-			candidates = append(candidates,
+			if strings.TrimSpace(dir) == "" {
+				continue
+			}
+			rawPaths = append(rawPaths,
 				filepath.Join(dir, "ChatGPT.app", "Contents", "Resources", "codex-cli", "CodexCLI.app", "Contents", "MacOS", "codex"),
 				filepath.Join(dir, "ChatGPT.app", "Contents", "Resources", "codex-cli", "bin", "codex"),
+				filepath.Join(dir, "ChatGPT.app", "Contents", "Resources", "codex"),
+				filepath.Join(dir, "Codex.app", "Contents", "Resources", "codex-cli", "CodexCLI.app", "Contents", "MacOS", "codex"),
+				filepath.Join(dir, "Codex.app", "Contents", "Resources", "codex-cli", "bin", "codex"),
 				filepath.Join(dir, "Codex.app", "Contents", "Resources", "codex"),
 			)
 		}
 	}
-	for _, candidate := range candidates {
-		if path, err := exec.LookPath(candidate); err == nil {
-			return path, nil
+
+	seen := make(map[string]bool, len(rawPaths))
+	var validPaths []string
+	for _, candidate := range rawPaths {
+		if strings.TrimSpace(candidate) == "" {
+			continue
+		}
+		resolved, err := exec.LookPath(candidate)
+		if err != nil {
+			continue
+		}
+		dedupKey := filepath.Clean(resolved)
+		if realPath, err := filepath.EvalSymlinks(resolved); err == nil && realPath != "" {
+			dedupKey = filepath.Clean(realPath)
+		}
+		if seen[dedupKey] {
+			continue
+		}
+		seen[dedupKey] = true
+		validPaths = append(validPaths, resolved)
+	}
+	if len(validPaths) == 0 {
+		return nil
+	}
+
+	results := make([]codexCandidate, len(validPaths))
+	if len(validPaths) == 1 {
+		rawVer, ver, pre, ok := codexBinaryVersionInfo(validPaths[0])
+		results[0] = codexCandidate{
+			path:     validPaths[0],
+			ver:      ver,
+			pre:      pre,
+			hasVer:   ok,
+			rawVer:   rawVer,
+			priority: 0,
+		}
+		return results
+	}
+
+	var wg sync.WaitGroup
+	for i, p := range validPaths {
+		wg.Add(1)
+		go func(idx int, binPath string) {
+			defer wg.Done()
+			rawVer, ver, pre, ok := codexBinaryVersionInfo(binPath)
+			results[idx] = codexCandidate{
+				path:     binPath,
+				ver:      ver,
+				pre:      pre,
+				hasVer:   ok,
+				rawVer:   rawVer,
+				priority: idx,
+			}
+		}(i, p)
+	}
+	wg.Wait()
+	return results
+}
+
+func isBetterCodexCandidate(a, b codexCandidate) bool {
+	if a.hasVer && !b.hasVer {
+		return true
+	}
+	if !a.hasVer && b.hasVer {
+		return false
+	}
+	if a.hasVer && b.hasVer {
+		if cmp := compareCodexSemverPre(a.ver, a.pre, b.ver, b.pre); cmp != 0 {
+			return cmp > 0
 		}
 	}
-	return "", fmt.Errorf("未找到 Codex CLI (codex)，请在当前设备安装 Codex CLI 或使用包含 Codex 的 ChatGPT 桌面 App")
+	return a.priority < b.priority
 }
 
 func lookCodexDaemonReleases(home string) []string {
@@ -169,7 +267,7 @@ func lookCodexDaemonReleases(home string) []string {
 	type releaseCandidate struct {
 		path string
 		ver  [3]int
-		pre  bool
+		pre  string
 	}
 	var found []releaseCandidate
 	for _, entry := range entries {
@@ -181,11 +279,11 @@ func lookCodexDaemonReleases(home string) []string {
 		if err != nil {
 			continue
 		}
-		ver, pre, _ := parseCodexSemver(entry.Name())
+		ver, pre, _ := parseCodexSemverPre(entry.Name())
 		found = append(found, releaseCandidate{path: resolved, ver: ver, pre: pre})
 	}
 	sort.SliceStable(found, func(i, j int) bool {
-		return compareCodexSemver(found[i].ver, found[i].pre, found[j].ver, found[j].pre) > 0
+		return compareCodexSemverPre(found[i].ver, found[i].pre, found[j].ver, found[j].pre) > 0
 	})
 	paths := make([]string, 0, len(found))
 	for _, item := range found {
@@ -194,45 +292,49 @@ func lookCodexDaemonReleases(home string) []string {
 	return paths
 }
 
-func codexBinaryVersion(binPath string) ([3]int, bool, bool) {
+func codexBinaryVersionInfo(binPath string) (string, [3]int, string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, binPath, "--version").Output()
 	if err != nil {
-		return [3]int{}, false, false
+		return "", [3]int{}, "", false
 	}
-	return parseCodexSemver(string(out))
+	raw := strings.TrimSpace(string(out))
+	ver, pre, ok := parseCodexSemverPre(raw)
+	return raw, ver, pre, ok
 }
 
-func parseCodexSemver(raw string) ([3]int, bool, bool) {
+func parseCodexSemverPre(raw string) ([3]int, string, bool) {
 	fields := strings.Fields(strings.TrimSpace(raw))
 	if len(fields) == 0 {
-		return [3]int{}, false, false
+		return [3]int{}, "", false
 	}
 	token := fields[len(fields)-1]
 	core := token
-	pre := false
+	pre := ""
 	if idx := strings.IndexByte(token, '-'); idx >= 0 {
 		core = token[:idx]
-		suffix := token[idx+1:]
-		pre = strings.Contains(suffix, "alpha") || strings.Contains(suffix, "beta") || strings.Contains(suffix, "rc")
+		suffix := strings.ToLower(token[idx+1:])
+		if strings.Contains(suffix, "alpha") || strings.Contains(suffix, "beta") || strings.Contains(suffix, "rc") {
+			pre = suffix
+		}
 	}
 	parts := strings.Split(core, ".")
 	if len(parts) < 3 {
-		return [3]int{}, false, false
+		return [3]int{}, "", false
 	}
 	var ver [3]int
 	for i := 0; i < 3; i++ {
 		n, err := strconv.Atoi(parts[i])
 		if err != nil || n < 0 {
-			return [3]int{}, false, false
+			return [3]int{}, "", false
 		}
 		ver[i] = n
 	}
 	return ver, pre, true
 }
 
-func compareCodexSemver(a [3]int, aPre bool, b [3]int, bPre bool) int {
+func compareCodexSemverPre(a [3]int, aPre string, b [3]int, bPre string) int {
 	for i := 0; i < 3; i++ {
 		if a[i] != b[i] {
 			if a[i] > b[i] {
@@ -241,11 +343,45 @@ func compareCodexSemver(a [3]int, aPre bool, b [3]int, bPre bool) int {
 			return -1
 		}
 	}
-	if aPre != bPre {
-		if !aPre && bPre {
+	if aPre == bPre {
+		return 0
+	}
+	if aPre == "" {
+		return 1
+	}
+	if bPre == "" {
+		return -1
+	}
+	aParts := strings.Split(aPre, ".")
+	bParts := strings.Split(bPre, ".")
+	maxLen := len(aParts)
+	if len(bParts) > maxLen {
+		maxLen = len(bParts)
+	}
+	for i := 0; i < maxLen; i++ {
+		if i >= len(aParts) {
+			return -1
+		}
+		if i >= len(bParts) {
 			return 1
 		}
-		return -1
+		aNum, aErr := strconv.Atoi(aParts[i])
+		bNum, bErr := strconv.Atoi(bParts[i])
+		if aErr == nil && bErr == nil {
+			if aNum != bNum {
+				if aNum > bNum {
+					return 1
+				}
+				return -1
+			}
+			continue
+		}
+		if aParts[i] != bParts[i] {
+			if aParts[i] > bParts[i] {
+				return 1
+			}
+			return -1
+		}
 	}
 	return 0
 }

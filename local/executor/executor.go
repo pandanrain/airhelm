@@ -689,8 +689,9 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 	case "codex":
 		modelName := task.Model
 		if modelName == "" {
-			modelName = config.ResolveCodexModel(cfg.GetEngineModel("codex"))
+			modelName = cfg.GetEngineModel("codex")
 		}
+		modelName = config.ResolveCodexModel(modelName)
 		modelName = mapCodexModel(modelName)
 		if !interactive && !readOnly {
 			m.mu.Unlock()

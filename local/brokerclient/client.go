@@ -248,9 +248,10 @@ type BrokerClient struct {
 	notifySeeded   bool
 	lastTaskStatus map[string]model.TaskStatus
 
-	// 群聊回调状态去重 (replyMessageID -> last status)
-	roomReportedMu sync.Mutex
-	roomReported   map[string]string
+	// 群聊回调状态去重 (replyMessageID -> last report)
+	roomReportedMu       sync.Mutex
+	roomReported         map[string]roomCallbackReport
+	roomProgressThrottle time.Duration
 }
 
 func (c *BrokerClient) GetActiveSubscribedTaskIDs() []string {

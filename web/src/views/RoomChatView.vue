@@ -111,13 +111,23 @@
               </div>
 
               <div class="rc-agent-card" :class="`is-${msg.status || 'completed'}`">
-                <div v-if="msg.status === 'pending' || msg.status === 'running'" class="rc-status-line">
-                  <span class="rc-spinner"></span>
-                  <span>{{ msg.status === 'pending' ? t('roomChat.pendingText') : t('roomChat.runningText') }}</span>
-                </div>
-                <div v-else-if="msg.status === 'waiting_approval'" class="rc-status-line is-approval">
-                  <span>{{ t('roomChat.approvalText') }}</span>
-                </div>
+                <template v-if="msg.status === 'pending' || msg.status === 'running'">
+                  <div class="rc-status-line">
+                    <span class="rc-spinner"></span>
+                    <span>{{ msg.status === 'pending' ? t('roomChat.pendingText') : t('roomChat.runningText') }}</span>
+                  </div>
+                  <div v-if="msg.status === 'running' && msg.content" class="rc-live-log">
+                    {{ msg.content }}
+                  </div>
+                </template>
+                <template v-else-if="msg.status === 'waiting_approval'">
+                  <div class="rc-status-line is-approval">
+                    <span>{{ t('roomChat.approvalText') }}</span>
+                  </div>
+                  <div v-if="msg.content" class="rc-live-log">
+                    {{ msg.content }}
+                  </div>
+                </template>
                 <div v-else-if="msg.status === 'failed'" class="rc-status-line is-failed">
                   <span>⚠️ {{ formatRoomMessageError(msg.error) || t('roomChat.failedFallback') }}</span>
                 </div>
@@ -1600,6 +1610,22 @@ onUnmounted(() => {
 
 .rc-status-line.is-failed {
   color: var(--agent-red-text, #dc2626);
+}
+
+.rc-live-log {
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--agent-canvas, #f8fafc);
+  border: 1px solid var(--agent-border, #e5e7eb);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--agent-text-muted, #6b7280);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 5.2em;
+  overflow: hidden;
 }
 
 .rc-spinner {

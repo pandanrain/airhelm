@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -17,6 +18,16 @@ import (
 	"github.com/pandanrain/airhelm/local/worktree"
 	"github.com/pandanrain/airhelm/proto"
 )
+
+const defaultRoomProgressThrottle = 1200 * time.Millisecond
+
+var roomProgressANSIRe = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+
+type roomCallbackReport struct {
+	status  string
+	content string
+	sentAt  time.Time
+}
 
 func normalizeRoomApprovalMode(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
@@ -205,13 +216,85 @@ func extractFinalRoomError(task *model.Task) string {
 	return "Agent 执行失败"
 }
 
+func trimRoomProgressSnippet(raw string, maxLines, maxRunes int) string {
+	clean := roomProgressANSIRe.ReplaceAllString(raw, "")
+	clean = strings.ReplaceAll(clean, "\r\n", "\n")
+	clean = strings.ReplaceAll(clean, "\r", "\n")
+	rawLines := strings.Split(clean, "\n")
+	var lines []string
+	for _, l := range rawLines {
+		trimmed := strings.TrimSpace(l)
+		if trimmed == "" || strings.HasPrefix(trimmed, "Reading additional input") {
+			continue
+		}
+		lines = append(lines, trimmed)
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	if maxLines > 0 && len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
+	}
+	joined := strings.Join(lines, "\n")
+	runes := []rune(joined)
+	if maxRunes > 0 && len(runes) > maxRunes {
+		joined = "…" + string(runes[len(runes)-(maxRunes-1):])
+	}
+	return joined
+}
+
+func extractLiveRoomProgress(task *model.Task) string {
+	if task == nil {
+		return ""
+	}
+	if task.Status == model.StatusWaitingApproval && task.PendingApproval != nil {
+		if title := strings.TrimSpace(task.PendingApproval.Title); title != "" {
+			return trimRoomProgressSnippet("等待审批: "+title, 2, 220)
+		}
+	}
+	if n := len(task.ChatHistory); n > 0 {
+		last := task.ChatHistory[n-1]
+		if last.Role == "assistant" {
+			for j := len(last.Parts) - 1; j >= 0; j-- {
+				p := last.Parts[j]
+				switch p.Kind {
+				case "tool":
+					if name := strings.TrimSpace(p.Name); name != "" {
+						return trimRoomProgressSnippet("正在调用工具: "+name, 1, 120)
+					}
+				case "log":
+					if snippet := trimRoomProgressSnippet(p.Text, 2, 220); snippet != "" {
+						return snippet
+					}
+				case "text":
+					if snippet := trimRoomProgressSnippet(p.Text, 2, 180); snippet != "" {
+						return "正在生成回复: " + snippet
+					}
+				}
+			}
+			if snippet := trimRoomProgressSnippet(last.Content, 2, 180); snippet != "" {
+				return "正在生成回复: " + snippet
+			}
+		}
+	}
+	if stage := trimRoomProgressSnippet(task.CurrentStage, 2, 220); stage != "" {
+		return stage
+	}
+	for i := len(task.LogSummary) - 1; i >= 0; i-- {
+		if snippet := trimRoomProgressSnippet(task.LogSummary[i], 2, 220); snippet != "" {
+			return snippet
+		}
+	}
+	return ""
+}
+
 func (c *BrokerClient) notifyRoomTaskFinished(task *model.Task, stopped bool) {
 	if c == nil || task == nil || task.RoomID == "" || task.RoomReplyMessageID == "" || task.RoomAgentID == "" {
 		return
 	}
 	switch {
 	case task.Status == model.StatusWaitingApproval:
-		c.sendRoomCallbackAsync(task.RoomID, task.RoomReplyMessageID, task.RoomAgentID, task.ID, "waiting_approval", "", "")
+		c.sendRoomCallbackAsync(task.RoomID, task.RoomReplyMessageID, task.RoomAgentID, task.ID, "waiting_approval", extractLiveRoomProgress(task), "")
 	case task.Status == model.StatusFailed:
 		c.sendRoomCallbackAsync(task.RoomID, task.RoomReplyMessageID, task.RoomAgentID, task.ID, "failed", "", extractFinalRoomError(task))
 	case stopped || task.Status == model.StatusPaused:
@@ -238,8 +321,10 @@ func (c *BrokerClient) syncRoomTaskStatuses(tasks []*model.Task) {
 		switch t.Status {
 		case model.StatusRunning:
 			targetStatus = "running"
+			content = extractLiveRoomProgress(t)
 		case model.StatusWaitingApproval:
 			targetStatus = "waiting_approval"
+			content = extractLiveRoomProgress(t)
 		case model.StatusFailed:
 			targetStatus = "failed"
 			errMsg = extractFinalRoomError(t)
@@ -265,21 +350,38 @@ func (c *BrokerClient) sendRoomCallbackAsync(roomID, messageID, agentID, localTa
 	if c == nil || c.cfg == nil || c.cfg.RemoteControl.ServerURL == "" {
 		return
 	}
+	throttle := c.roomProgressThrottle
+	if throttle == 0 {
+		throttle = defaultRoomProgressThrottle
+	}
+	now := time.Now()
 	c.roomReportedMu.Lock()
 	if c.roomReported == nil {
-		c.roomReported = make(map[string]string)
+		c.roomReported = make(map[string]roomCallbackReport)
 	}
-	prev := c.roomReported[messageID]
-	if prev == status {
-		c.roomReportedMu.Unlock()
-		return
+	prev, hasPrev := c.roomReported[messageID]
+	if hasPrev {
+		// 已完成/失败不再被旧状态回退
+		if (prev.status == "completed" || prev.status == "failed") && (status == "running" || status == "waiting_approval") {
+			c.roomReportedMu.Unlock()
+			return
+		}
+		if prev.status == status {
+			if status == "completed" || status == "failed" {
+				c.roomReportedMu.Unlock()
+				return
+			}
+			if content == "" || content == prev.content {
+				c.roomReportedMu.Unlock()
+				return
+			}
+			if throttle > 0 && now.Sub(prev.sentAt) < throttle {
+				c.roomReportedMu.Unlock()
+				return
+			}
+		}
 	}
-	// 已完成/失败不再被旧状态回退
-	if (prev == "completed" || prev == "failed") && (status == "running" || status == "waiting_approval") {
-		c.roomReportedMu.Unlock()
-		return
-	}
-	c.roomReported[messageID] = status
+	c.roomReported[messageID] = roomCallbackReport{status: status, content: content, sentAt: now}
 	if len(c.roomReported) > 500 {
 		for k := range c.roomReported {
 			if k != messageID {

@@ -2,8 +2,10 @@ package brokerclient
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -11,6 +13,10 @@ import (
 	"github.com/pandanrain/airhelm/local/model"
 	"github.com/pandanrain/airhelm/proto"
 )
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestExtractFinalRoomReplyOmitsParts(t *testing.T) {
 	task := &model.Task{
@@ -125,5 +131,116 @@ func TestNormalizeRoomApprovalMode(t *testing.T) {
 		if got := normalizeRoomApprovalMode(in); got != want {
 			t.Fatalf("normalizeRoomApprovalMode(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestExtractLiveRoomProgressAndThrottledSync(t *testing.T) {
+	// 1. Tool call part takes priority without leaking arguments/output
+	taskTool := &model.Task{
+		Status:       model.StatusRunning,
+		CurrentStage: "🚀 模型已启动",
+		ChatHistory: []model.ChatMessage{
+			{
+				Role: "assistant",
+				Parts: []model.ChatPart{
+					{Kind: "tool", Name: "read_file", Output: "secret content"},
+				},
+			},
+		},
+	}
+	if got := extractLiveRoomProgress(taskTool); got != "正在调用工具: read_file" {
+		t.Fatalf("expected tool progress, got %q", got)
+	}
+
+	// 2. Log part strips ANSI and keeps latest 2 meaningful lines
+	taskLog := &model.Task{
+		Status: model.StatusRunning,
+		ChatHistory: []model.ChatMessage{
+			{
+				Role: "assistant",
+				Parts: []model.ChatPart{
+					{Kind: "log", Text: "Reading additional input from stdin...\n\x1b[32mline1\x1b[0m\nline2\nline3"},
+				},
+			},
+		},
+	}
+	if got := extractLiveRoomProgress(taskLog); got != "line2\nline3" {
+		t.Fatalf("expected latest 2 cleaned log lines, got %q", got)
+	}
+
+	// 3. Fallback to CurrentStage when no assistant parts yet
+	taskStage := &model.Task{
+		Status:       model.StatusRunning,
+		CurrentStage: "🚀 已连接 Codex app-server，正在处理...",
+	}
+	if got := extractLiveRoomProgress(taskStage); got != "🚀 已连接 Codex app-server，正在处理..." {
+		t.Fatalf("expected CurrentStage fallback, got %q", got)
+	}
+
+	// 4. Live progress updates deduplicate identical content, send changed content, and allow completion overwrite
+	var calls atomic.Int32
+	gotCh := make(chan proto.RoomAgentCallbackRequest, 8)
+	httpClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == "/api/agent/rooms/callback" {
+				calls.Add(1)
+				var p proto.RoomAgentCallbackRequest
+				_ = json.NewDecoder(r.Body).Decode(&p)
+				gotCh <- p
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(`{"code":0,"data":{"ok":true}}`)),
+			}, nil
+		}),
+	}
+
+	client := &BrokerClient{
+		cfg: &config.AgentConfig{
+			RemoteControl: config.RemoteControlConfig{ServerURL: "http://mock-relay.local"},
+		},
+		deviceID:             "dev-live",
+		token:                "secret-live",
+		httpClient:           httpClient,
+		roomProgressThrottle: -1, // disable throttle for deterministic unit test
+	}
+
+	liveTask := &model.Task{
+		ID:                 "TASK-LIVE",
+		Status:             model.StatusRunning,
+		CurrentStage:       "正在连接引擎...",
+		RoomID:             "room-live",
+		RoomAgentID:        "rag-live",
+		RoomReplyMessageID: "rmsg-live",
+	}
+
+	client.syncRoomTaskStatuses([]*model.Task{liveTask})
+	client.syncRoomTaskStatuses([]*model.Task{liveTask}) // duplicate progress -> skipped
+	p1 := <-gotCh
+	if p1.Status != "running" || p1.Content != "正在连接引擎..." {
+		t.Fatalf("unexpected first live progress: %+v", p1)
+	}
+
+	liveTask.ChatHistory = []model.ChatMessage{
+		{Role: "assistant", Parts: []model.ChatPart{{Kind: "tool", Name: "grep_search"}}},
+	}
+	client.syncRoomTaskStatuses([]*model.Task{liveTask})
+	p2 := <-gotCh
+	if p2.Status != "running" || p2.Content != "正在调用工具: grep_search" {
+		t.Fatalf("unexpected second live progress: %+v", p2)
+	}
+
+	liveTask.Status = model.StatusFinished
+	liveTask.ChatHistory = []model.ChatMessage{
+		{Role: "assistant", Content: "最终结论：已定位问题。"},
+	}
+	client.syncRoomTaskStatuses([]*model.Task{liveTask})
+	p3 := <-gotCh
+	if p3.Status != "completed" || p3.Content != "最终结论：已定位问题。" {
+		t.Fatalf("unexpected completed callback: %+v", p3)
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("expected 3 callbacks (progress1, progress2, completed), got %d", calls.Load())
 	}
 }

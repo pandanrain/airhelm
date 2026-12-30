@@ -502,25 +502,78 @@ func codexHomeDir() string {
 	return filepath.Join(home, ".codex")
 }
 
+// readCodexConfigDefaultModel reads the top-level `model = "..."` setting from ~/.codex/config.toml.
+func readCodexConfigDefaultModel() string {
+	home := codexHomeDir()
+	if home == "" {
+		return ""
+	}
+	data, err := os.ReadFile(filepath.Join(home, "config.toml"))
+	if err != nil {
+		return ""
+	}
+	for _, rawLine := range strings.Split(string(data), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") {
+			// Only inspect top-level keys before the first TOML section header.
+			break
+		}
+		idx := strings.IndexByte(line, '=')
+		if idx <= 0 {
+			continue
+		}
+		key := strings.TrimSpace(line[:idx])
+		if key != "model" {
+			continue
+		}
+		val := strings.TrimSpace(line[idx+1:])
+		if commentIdx := strings.IndexByte(val, '#'); commentIdx >= 0 {
+			val = strings.TrimSpace(val[:commentIdx])
+		}
+		val = strings.Trim(val, `"'`)
+		if val != "" && validModelIDRe.MatchString(val) {
+			return val
+		}
+	}
+	return ""
+}
+
 // ResolveCodexModel replaces legacy/stale fallback defaults (e.g. gpt-6.2-astra)
-// with the first live discovered Codex model when available in models_cache.json.
+// with the user's ~/.codex/config.toml model or the first live discovered Codex model.
 func ResolveCodexModel(configured string) string {
 	trimmed := strings.TrimSpace(configured)
+	norm := strings.ToLower(trimmed)
+	isStaleDefault := norm == "" || norm == "default" || norm == "gpt-6.2-astra" || norm == "6.2 astra high"
+
 	live, _, _ := GetCachedEngineModels("codex")
 	if len(live) == 0 {
 		live, _ = readCodexModelsCache()
 	}
-	if len(live) == 0 {
+	if len(live) > 0 {
+		for _, m := range live {
+			if strings.EqualFold(trimmed, strings.TrimSpace(m.Value)) {
+				return m.Value
+			}
+		}
+		if isStaleDefault {
+			if cfgModel := readCodexConfigDefaultModel(); cfgModel != "" {
+				for _, m := range live {
+					if strings.EqualFold(cfgModel, strings.TrimSpace(m.Value)) {
+						return m.Value
+					}
+				}
+			}
+			return live[0].Value
+		}
 		return trimmed
 	}
-	for _, m := range live {
-		if strings.EqualFold(trimmed, strings.TrimSpace(m.Value)) {
-			return m.Value
+	if isStaleDefault {
+		if cfgModel := readCodexConfigDefaultModel(); cfgModel != "" {
+			return cfgModel
 		}
-	}
-	norm := strings.ToLower(trimmed)
-	if norm == "" || norm == "default" || norm == "gpt-6.2-astra" || norm == "6.2 astra high" {
-		return live[0].Value
 	}
 	return trimmed
 }

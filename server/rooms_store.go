@@ -467,11 +467,11 @@ func (s *brokerSQLiteStore) updateRoomMessageCallback(roomID, messageID, targetA
 	res, err := s.db.Exec(`
 		UPDATE room_messages SET
 			status = ?,
-			content = CASE WHEN ? != '' THEN ? ELSE content END,
+			content = CASE WHEN ? = 'failed' THEN '' WHEN ? != '' THEN ? ELSE content END,
 			error = ?,
 			updated_at_ns = ?
 		WHERE id = ? AND room_id = ? AND target_agent_id = ?
-	`, status, content, content, errMsg, updatedAt.UnixNano(), messageID, roomID, targetAgentID)
+	`, status, status, content, content, errMsg, updatedAt.UnixNano(), messageID, roomID, targetAgentID)
 	if err != nil {
 		return nil, err
 	}

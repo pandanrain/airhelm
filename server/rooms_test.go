@@ -1225,3 +1225,105 @@ func TestRoomSyncAcrossOwnerPeerSessionsAndShareIsolation(t *testing.T) {
 		t.Fatalf("expected room deleted after mobile dissolve, got err=%v", err)
 	}
 }
+
+func TestRoomCallbackLiveProgressUpdateAndOverwrite(t *testing.T) {
+	srv := New(Config{
+		DataDir: t.TempDir(),
+		BinDir:  t.TempDir(),
+	})
+	defer srv.Close()
+
+	mux := http.NewServeMux()
+	srv.RegisterRoutes(mux)
+
+	const devA = "live-log-dev-a"
+	const secretA = "secret-live-log-0123456789abcdef"
+
+	tokenA := pairTestDeviceAndSession(t, mux, devA, "Mac-A", secretA, "研发A")
+
+	createBody, _ := json.Marshal(proto.CreateRoomRequest{Name: "live-log-room", DisplayName: "研发A"})
+	createReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms", bytes.NewReader(createBody))
+	createReq.Header.Set("Authorization", "Bearer "+tokenA)
+	createRec := httptest.NewRecorder()
+	mux.ServeHTTP(createRec, createReq)
+	var createResp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(createRec.Body.Bytes(), &createResp)
+	roomID := createResp.Data.Room.ID
+
+	bindBody, _ := json.Marshal(proto.BindRoomAgentRequest{
+		DeviceID:    devA,
+		MentionName: "codexA",
+		Engine:      "codex",
+	})
+	bindReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/agents?roomId="+roomID, bytes.NewReader(bindBody))
+	bindReq.Header.Set("Authorization", "Bearer "+tokenA)
+	bindRec := httptest.NewRecorder()
+	mux.ServeHTTP(bindRec, bindReq)
+	var bindResp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(bindRec.Body.Bytes(), &bindResp)
+	agentID := bindResp.Data.Agents[0].ID
+
+	msgBody, _ := json.Marshal(proto.SendRoomMessageRequest{Content: "@codexA 查一下状态"})
+	msgReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/messages?roomId="+roomID, bytes.NewReader(msgBody))
+	msgReq.Header.Set("Authorization", "Bearer "+tokenA)
+	msgRec := httptest.NewRecorder()
+	mux.ServeHTTP(msgRec, msgReq)
+	var msgResp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(msgRec.Body.Bytes(), &msgResp)
+	var replyMsgID string
+	for _, m := range msgResp.Data.Messages {
+		if m.Kind == "agent_reply" {
+			replyMsgID = m.ID
+		}
+	}
+	if replyMsgID == "" {
+		t.Fatal("expected agent_reply placeholder message")
+	}
+
+	postCallback := func(status, content, errMsg string) {
+		t.Helper()
+		cbBody, _ := json.Marshal(proto.RoomAgentCallbackRequest{
+			RoomID:    roomID,
+			MessageID: replyMsgID,
+			AgentID:   agentID,
+			Status:    status,
+			Content:   content,
+			Error:     errMsg,
+		})
+		cbReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/callback", bytes.NewReader(cbBody))
+		cbReq.Header.Set("X-Agent-Device-ID", devA)
+		cbReq.Header.Set("Authorization", "Bearer "+secretA)
+		cbRec := httptest.NewRecorder()
+		mux.ServeHTTP(cbRec, cbReq)
+		if cbRec.Code != http.StatusOK {
+			t.Fatalf("callback(%s) failed: %d %s", status, cbRec.Code, cbRec.Body.String())
+		}
+	}
+
+	// 1. Running callback persists live progress snippet
+	postCallback("running", "正在调用工具: grep_search", "")
+	m1, _ := srv.broker.sqlite.getRoomMessage(roomID, replyMsgID)
+	if m1.Status != "running" || m1.Content != "正在调用工具: grep_search" {
+		t.Fatalf("expected live progress stored while running, got status=%q content=%q", m1.Status, m1.Content)
+	}
+
+	// 2. Subsequent running callback with empty content preserves previous progress
+	postCallback("running", "", "")
+	m2, _ := srv.broker.sqlite.getRoomMessage(roomID, replyMsgID)
+	if m2.Content != "正在调用工具: grep_search" {
+		t.Fatalf("expected empty running callback to preserve previous progress, got %q", m2.Content)
+	}
+
+	// 3. Completed callback overwrites progress with final reply
+	postCallback("completed", "一切正常。", "")
+	m3, _ := srv.broker.sqlite.getRoomMessage(roomID, replyMsgID)
+	if m3.Status != "completed" || m3.Content != "一切正常。" {
+		t.Fatalf("expected final reply to overwrite progress, got status=%q content=%q", m3.Status, m3.Content)
+	}
+}
