@@ -1494,3 +1494,95 @@ func TestRoomAgentHandoffMentionsAndGuardrails(t *testing.T) {
 		t.Fatalf("expected system notice when handoff depth cap is reached")
 	}
 }
+
+func TestRoomAgentEffortBindUpdateAndDispatch(t *testing.T) {
+	srv := New(Config{
+		DataDir: t.TempDir(),
+		BinDir:  t.TempDir(),
+	})
+	defer srv.Close()
+
+	mux := http.NewServeMux()
+	srv.RegisterRoutes(mux)
+
+	const dev = "effort-dev-1"
+	const secret = "secret-effort-0123456789abcdef01"
+	token := pairTestDeviceAndSession(t, mux, dev, "Mac-Effort", secret, "成员E")
+
+	createBody, _ := json.Marshal(proto.CreateRoomRequest{Name: "档位测试群", DisplayName: "成员E"})
+	createReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms", bytes.NewReader(createBody))
+	createReq.Header.Set("Authorization", "Bearer "+token)
+	createRec := httptest.NewRecorder()
+	mux.ServeHTTP(createRec, createReq)
+	var createResp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(createRec.Body.Bytes(), &createResp)
+	roomID := createResp.Data.Room.ID
+
+	bindBody, _ := json.Marshal(proto.BindRoomAgentRequest{
+		DeviceID:    dev,
+		MentionName: "fastAgy",
+		Engine:      "antigravity",
+		Model:       "gemini-4-hydrogen",
+		Effort:      "low",
+	})
+	bindReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/agents?roomId="+roomID, bytes.NewReader(bindBody))
+	bindReq.Header.Set("Authorization", "Bearer "+token)
+	bindRec := httptest.NewRecorder()
+	mux.ServeHTTP(bindRec, bindReq)
+	if bindRec.Code != http.StatusOK {
+		t.Fatalf("bind agent failed: %d %s", bindRec.Code, bindRec.Body.String())
+	}
+	var bindResp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(bindRec.Body.Bytes(), &bindResp)
+	if len(bindResp.Data.Agents) != 1 || bindResp.Data.Agents[0].Effort != "low" {
+		t.Fatalf("expected agent effort 'low', got %+v", bindResp.Data.Agents)
+	}
+	agentID := bindResp.Data.Agents[0].ID
+
+	nextEffort := "medium"
+	patchBody, _ := json.Marshal(proto.UpdateRoomAgentRequest{AgentID: agentID, Effort: &nextEffort})
+	patchReq := httptest.NewRequest(http.MethodPatch, "/api/agent/rooms/agents?roomId="+roomID, bytes.NewReader(patchBody))
+	patchReq.Header.Set("Authorization", "Bearer "+token)
+	patchRec := httptest.NewRecorder()
+	mux.ServeHTTP(patchRec, patchReq)
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("patch effort failed: %d %s", patchRec.Code, patchRec.Body.String())
+	}
+	var patchResp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(patchRec.Body.Bytes(), &patchResp)
+	if patchResp.Data.Agents[0].Effort != "medium" {
+		t.Fatalf("expected patched effort 'medium', got %q", patchResp.Data.Agents[0].Effort)
+	}
+
+	msgBody, _ := json.Marshal(proto.SendRoomMessageRequest{Content: "@fastAgy 报数"})
+	msgReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/messages?roomId="+roomID, bytes.NewReader(msgBody))
+	msgReq.Header.Set("Authorization", "Bearer "+token)
+	msgRec := httptest.NewRecorder()
+	mux.ServeHTTP(msgRec, msgReq)
+	if msgRec.Code != http.StatusOK {
+		t.Fatalf("send room message failed: %d %s", msgRec.Code, msgRec.Body.String())
+	}
+
+	hbBody, _ := json.Marshal(proto.HeartbeatRequest{DeviceID: dev})
+	hbReq := httptest.NewRequest(http.MethodPost, "/api/agent/heartbeat", bytes.NewReader(hbBody))
+	hbReq.Header.Set("X-Agent-Device-ID", dev)
+	hbReq.Header.Set("Authorization", "Bearer "+secret)
+	hbRec := httptest.NewRecorder()
+	mux.ServeHTTP(hbRec, hbReq)
+	var hbResp struct {
+		Actions []*proto.ActionCommand `json:"actions"`
+	}
+	_ = json.Unmarshal(hbRec.Body.Bytes(), &hbResp)
+	if len(hbResp.Actions) != 1 {
+		t.Fatalf("expected 1 room_prompt action, got %d", len(hbResp.Actions))
+	}
+	if got, _ := hbResp.Actions[0].Payload["effort"].(string); got != "medium" {
+		t.Fatalf("expected dispatched room_prompt effort 'medium', got %q", got)
+	}
+}

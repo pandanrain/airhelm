@@ -118,6 +118,7 @@ type SubmitOptions struct {
 	Effort         string
 	Env            string
 	ApprovalPolicy string
+	SandboxPolicy  map[string]any
 }
 
 const legacyTurnCursorPrefix = "gov-legacy-turn:"
@@ -261,6 +262,9 @@ func (c *Client) SubmitWithOptions(ctx context.Context, threadID, commandID, pro
 		}
 		if options.ApprovalPolicy != "" {
 			params["approvalPolicy"] = options.ApprovalPolicy
+		}
+		if len(options.SandboxPolicy) > 0 {
+			params["sandboxPolicy"] = options.SandboxPolicy
 		}
 		return c.Call(ctx, "turn/start", params, nil)
 	default:

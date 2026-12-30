@@ -295,6 +295,7 @@
                       <strong class="rc-bound-mention">@{{ ag.mentionName }}</strong>
                       <span class="rc-engine-pill">{{ ag.engine }}</span>
                       <span v-if="ag.model" class="rc-model-pill">{{ ag.model }}</span>
+                      <span v-if="ag.effort" class="rc-effort-pill">{{ effortLabel(ag.effort) }}</span>
                       <span v-if="ag.repoName" class="rc-repo-pill">{{ ag.repoName }}</span>
                       <span
                         v-if="ag.ownerSessionId === snapshot.mySessionId && (ag.maxReplies || 0) > 0"
@@ -307,7 +308,7 @@
                     <span class="rc-owner-label">{{ formatRoomSenderName(ag.ownerName) }} · {{ ag.deviceName || t('roomChat.localDevice') }}</span>
                   </div>
 
-                  <!-- 设备主人本人可调整权限、模型、回复次数上限或移除 -->
+                  <!-- 设备主人本人可调整权限、模型、思考档位、回复次数上限或移除 -->
                   <div v-if="ag.ownerSessionId === snapshot.mySessionId" class="rc-owner-controls">
                     <div class="rc-perm-segmented" role="group" :aria-label="t('roomChat.switchPermAria')">
                       <button
@@ -332,6 +333,18 @@
                         <option value="">{{ t('roomChat.defaultModel') }}</option>
                         <option v-for="m in modelsForEngine(ag.engine)" :key="m.value" :value="m.value">
                           {{ localizeModelLabel(m.label) }}
+                        </option>
+                      </select>
+                      <select
+                        v-if="effortsForAgent(ag.engine, ag.model).length > 0"
+                        class="rc-card-effort-select"
+                        :value="ag.effort || ''"
+                        :aria-label="t('roomChat.switchEffortAria')"
+                        @change="handleUpdateAgentEffort(ag, ($event.target as HTMLSelectElement).value)"
+                      >
+                        <option value="">{{ t('roomChat.defaultEffort') }}</option>
+                        <option v-for="ef in effortsForAgent(ag.engine, ag.model)" :key="ef" :value="ef">
+                          {{ effortLabel(ef) }}
                         </option>
                       </select>
                       <label class="rc-quota-input-wrap" :title="t('roomChat.maxRepliesTitle')">
@@ -396,7 +409,7 @@
                 <div class="rc-form-grid">
                   <label class="rc-field">
                     <span>{{ t('roomChat.engineLabel') }}</span>
-                    <select v-model="bindForm.engine" @change="bindForm.model = ''">
+                    <select v-model="bindForm.engine" @change="bindForm.model = ''; bindForm.effort = ''">
                       <option v-for="eng in availableEngines" :key="eng.value" :value="eng.value">
                         {{ eng.label }} ({{ eng.value }})
                       </option>
@@ -405,12 +418,22 @@
 
                   <label class="rc-field">
                     <span>{{ t('roomChat.modelLabel') }}</span>
-                    <select v-model="bindForm.model">
+                    <select v-model="bindForm.model" @change="handleBindModelChange">
                       <option value="">
                         {{ t('roomChat.defaultModel') }}{{ currentEngineDefaultModel ? ` (${currentEngineDefaultModel})` : '' }}
                       </option>
                       <option v-for="m in selectedEngineModels" :key="m.value" :value="m.value">
                         {{ localizeModelLabel(m.label) }}
+                      </option>
+                    </select>
+                  </label>
+
+                  <label v-if="selectedBindEfforts.length > 0" class="rc-field">
+                    <span>{{ t('roomChat.effortLabel') }}</span>
+                    <select v-model="bindForm.effort">
+                      <option value="">{{ t('roomChat.defaultEffort') }}</option>
+                      <option v-for="ef in selectedBindEfforts" :key="ef" :value="ef">
+                        {{ effortLabel(ef) }}
                       </option>
                     </select>
                   </label>
@@ -538,6 +561,7 @@ import {
   type RoomAgent,
   type RoomApprovalMode,
   type RoomAttachment,
+  type RoomReasoningEffort,
   type RoomMessage,
   type RoomSnapshot
 } from '@agent/api/rooms'
@@ -650,6 +674,7 @@ const bindForm = ref({
   mentionName: '',
   engine: 'claude',
   model: '',
+  effort: '' as RoomReasoningEffort,
   repoName: '',
   approvalMode: 'read-only' as RoomApprovalMode,
   maxReplies: 0,
@@ -663,6 +688,45 @@ const currentEngineDefaultModel = computed(() => selectedEngineInfo.value?.model
 
 function modelsForEngine(engineValue: string) {
   return availableEngines.value.find((e) => e.value === engineValue)?.models || []
+}
+
+function effortsForAgent(engineValue: string, modelValue?: string): string[] {
+  const eng = availableEngines.value.find((e) => e.value === engineValue)
+  const models = eng?.models || []
+  const targetModel = (modelValue || eng?.model || '').trim().toLowerCase()
+  const matched = targetModel
+    ? models.find((m) => m.value.toLowerCase() === targetModel)
+    : models[0]
+  if (matched) {
+    if (matched.effortMode === 'none') return []
+    if (matched.efforts && matched.efforts.length > 0) return matched.efforts
+  }
+  if (engineValue === 'antigravity' || engineValue === 'codex') {
+    return ['low', 'medium', 'high', 'xhigh']
+  }
+  return []
+}
+
+const selectedBindEfforts = computed(() =>
+  effortsForAgent(bindForm.value.engine, bindForm.value.model)
+)
+
+function handleBindModelChange() {
+  const allowed = effortsForAgent(bindForm.value.engine, bindForm.value.model)
+  if (bindForm.value.effort && !allowed.includes(bindForm.value.effort)) {
+    bindForm.value.effort = ''
+  }
+}
+
+function effortLabel(effort?: string): string {
+  switch ((effort || '').trim().toLowerCase()) {
+    case 'low': return t('engine.effortLow')
+    case 'medium': return t('engine.effortMedium')
+    case 'high': return t('engine.effortHigh')
+    case 'xhigh': return t('engine.effortXhigh')
+    case 'max': return t('engine.effortMax')
+    default: return t('roomChat.defaultEffort')
+  }
 }
 
 const onlineAgentsCount = computed(() => (snapshot.value?.agents || []).filter((a) => a.online).length)
@@ -1139,6 +1203,7 @@ async function handleBindAgent() {
       mentionName: bindForm.value.mentionName.trim(),
       engine: bindForm.value.engine,
       model: bindForm.value.model || undefined,
+      effort: bindForm.value.effort || undefined,
       repoName: bindForm.value.repoName,
       approvalMode: bindForm.value.approvalMode,
       maxReplies: Math.max(0, Math.floor(Number(bindForm.value.maxReplies) || 0)),
@@ -1146,6 +1211,7 @@ async function handleBindAgent() {
     snapshot.value = snap
     bindForm.value.mentionName = ''
     bindForm.value.model = ''
+    bindForm.value.effort = ''
     bindForm.value.approvalMode = 'read-only'
     toast.success(t('roomChat.boundSuccess'))
   } catch (e: any) {
@@ -1174,6 +1240,17 @@ async function handleUpdateAgentModel(ag: RoomAgent, model: string) {
     toast.success(t('roomChat.modelSwitched', { name: ag.mentionName, model: model || t('roomChat.defaultModel') }))
   } catch (e: any) {
     toast.error(e?.message || t('roomChat.modelSwitchFail'))
+  }
+}
+
+async function handleUpdateAgentEffort(ag: RoomAgent, effort: string) {
+  if (!roomId.value) return
+  try {
+    const snap = await updateRoomAgent(roomId.value, { agentId: ag.id, effort: effort as RoomReasoningEffort })
+    snapshot.value = snap
+    toast.success(t('roomChat.effortSwitched', { name: ag.mentionName, effort: effort ? effortLabel(effort) : t('roomChat.defaultEffort') }))
+  } catch (e: any) {
+    toast.error(e?.message || t('roomChat.effortSwitchFail'))
   }
 }
 
@@ -1991,6 +2068,14 @@ onUnmounted(() => {
   color: var(--theme-primary-text, #4338ca);
 }
 
+.rc-effort-pill {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.12);
+  color: #059669;
+}
+
 .rc-quota-pill {
   font-size: 11px;
   padding: 1px 7px;
@@ -2041,7 +2126,8 @@ onUnmounted(() => {
   cursor: pointer;
 }
 
-.rc-card-model-select {
+.rc-card-model-select,
+.rc-card-effort-select {
   -webkit-appearance: none;
   appearance: none;
   width: 176px;
@@ -2061,7 +2147,12 @@ onUnmounted(() => {
   outline: none;
 }
 
-.rc-card-model-select:focus {
+.rc-card-effort-select {
+  width: 128px;
+}
+
+.rc-card-model-select:focus,
+.rc-card-effort-select:focus {
   border-color: var(--theme-primary, #4f46e5);
 }
 
@@ -2436,7 +2527,8 @@ onUnmounted(() => {
     width: 100%;
     justify-content: flex-end;
   }
-  .rc-card-model-select {
+  .rc-card-model-select,
+  .rc-card-effort-select {
     flex: 1;
     width: auto;
     min-width: 0;

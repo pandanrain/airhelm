@@ -134,6 +134,21 @@ func TestNormalizeRoomApprovalMode(t *testing.T) {
 	}
 }
 
+func TestResolveRoomReasoningEffortDefaultsToLow(t *testing.T) {
+	if got := resolveRoomReasoningEffort("antigravity", "gemini-4-hydrogen", ""); got != "low" {
+		t.Fatalf("default room effort = %q, want %q", got, "low")
+	}
+	if got := resolveRoomReasoningEffort("antigravity", "gemini-4-hydrogen", "high"); got != "high" {
+		t.Fatalf("explicit room effort = %q, want %q", got, "high")
+	}
+	if got := resolveRoomReasoningEffort("antigravity", "gemini-4-hydrogen-medium", ""); got != "medium" {
+		t.Fatalf("model suffix room effort = %q, want %q", got, "medium")
+	}
+	if got := resolveRoomReasoningEffort("codex", "", ""); got != "low" {
+		t.Fatalf("default codex room effort = %q, want %q", got, "low")
+	}
+}
+
 func TestExtractLiveRoomProgressAndThrottledSync(t *testing.T) {
 	// 1. Tool call part takes priority without leaking arguments/output
 	taskTool := &model.Task{

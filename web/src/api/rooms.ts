@@ -18,6 +18,7 @@ export interface RoomMember {
 }
 
 export type RoomApprovalMode = 'read-only' | 'ask' | 'auto'
+export type RoomReasoningEffort = '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
 export interface RoomAgent {
   id: string
@@ -29,6 +30,7 @@ export interface RoomAgent {
   mentionName: string
   engine: string
   model?: string
+  effort?: RoomReasoningEffort
   repoName?: string
   approvalMode: RoomApprovalMode
   maxReplies?: number
@@ -109,6 +111,7 @@ export const bindRoomAgent = (
     mentionName: string
     engine: string
     model?: string
+    effort?: RoomReasoningEffort
     repoName?: string
     approvalMode?: RoomApprovalMode
     maxReplies?: number
@@ -123,6 +126,7 @@ export const updateRoomAgent = (
     mentionName?: string
     engine?: string
     model?: string
+    effort?: RoomReasoningEffort
     repoName?: string
     approvalMode?: RoomApprovalMode
     maxReplies?: number

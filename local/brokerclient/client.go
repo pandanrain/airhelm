@@ -1384,6 +1384,9 @@ func (c *BrokerClient) handleExecutionFinished(taskID string, stopped bool) {
 	if nextItem.Model != "" {
 		extraMap["model"] = nextItem.Model
 	}
+	if nextItem.Effort != "" {
+		extraMap["effort"] = nextItem.Effort
+	}
 	if nextItem.MessageKind != "" {
 		extraMap["message_kind"] = nextItem.MessageKind
 	}

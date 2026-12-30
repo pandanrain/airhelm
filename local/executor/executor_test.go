@@ -658,3 +658,91 @@ func TestResolveWorkspacePathAndPrepareDirFallbackToSessionDir(t *testing.T) {
 		t.Fatalf("prepareChildCommandEnvAndDir(stale) dir = %q, want existing %q", dir, wantStale)
 	}
 }
+
+func TestAntigravityRoomReadOnlySkipsPlanMode(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+	t.Setenv("AIRHELM_DIR", filepath.Join(tempHome, ".airhelm"))
+
+	workDir := filepath.Join(tempHome, "repo")
+	if err := os.MkdirAll(workDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeBin := filepath.Join(tempHome, "fake-agy.sh")
+	argsLog := filepath.Join(tempHome, "args.txt")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"" + argsLog + "\"\nprintf '%s\\n' '{\"type\":\"result\",\"result\":\"ok\"}'\n"
+	if err := os.WriteFile(fakeBin, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANTIGRAVITY_BIN", fakeBin)
+
+	testStore := store.NewLocalStore(filepath.Join(tempHome, "tasks.json"))
+	store.SetDefaultStoreForTest(testStore)
+
+	runAndReadArgs := func(task *model.Task) string {
+		t.Helper()
+		_ = os.Remove(argsLog)
+		if err := testStore.SaveTask(task); err != nil {
+			t.Fatal(err)
+		}
+		mgr := &ExecutorManager{
+			processes:      make(map[string]*ProcessInstance),
+			pendingRunners: make(map[string]func() error),
+			pendingMeta:    make(map[string]slotMeta),
+		}
+		if err := mgr.StartExecution(task, false); err != nil {
+			t.Fatalf("StartExecution(%s) error = %v", task.ID, err)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(argsLog); err == nil {
+				got, gErr := testStore.GetTask(task.ID)
+				if gErr == nil && got.Status != model.StatusRunning {
+					break
+				}
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+		b, err := os.ReadFile(argsLog)
+		if err != nil {
+			t.Fatalf("expected fake agy CLI invoked for %s: %v", task.ID, err)
+		}
+		return string(b)
+	}
+
+	roomArgs := runAndReadArgs(&model.Task{
+		ID:              "TASK-ROOM-AGY",
+		RoomID:          "room-123",
+		Engine:          "antigravity",
+		Model:           "gemini-4-hydrogen",
+		ReasoningEffort: "low",
+		ApprovalMode:    ApprovalModeReadOnly,
+		RepoPath:        workDir,
+		CurrentPrompt:   "报数",
+		Status:          model.StatusRunning,
+		CreatedAt:       time.Now(),
+		UpdatedAt:       time.Now(),
+	})
+	if strings.Contains(roomArgs, "--mode plan") {
+		t.Fatalf("room read-only antigravity task should skip --mode plan, got: %q", roomArgs)
+	}
+	if !strings.Contains(roomArgs, "--model gemini-4-hydrogen-low") {
+		t.Fatalf("expected low effort model suffix for room task, got: %q", roomArgs)
+	}
+
+	soloArgs := runAndReadArgs(&model.Task{
+		ID:            "TASK-SOLO-AGY",
+		Engine:        "antigravity",
+		Model:         "gemini-4-hydrogen",
+		ApprovalMode:  ApprovalModeReadOnly,
+		RepoPath:      workDir,
+		CurrentPrompt: "只读分析",
+		Status:        model.StatusRunning,
+		CreatedAt:     time.Now(),
+		UpdatedAt:     time.Now(),
+	})
+	if !strings.Contains(soloArgs, "--mode plan") {
+		t.Fatalf("non-room read-only antigravity task should keep --mode plan, got: %q", soloArgs)
+	}
+}

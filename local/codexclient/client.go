@@ -881,6 +881,11 @@ func (c *Client) StartThreadWithPolicy(ctx context.Context, cwd, model, approval
 
 // StartThreadWithOptions creates a Codex thread with optional approval policy and per-thread config overrides.
 func (c *Client) StartThreadWithOptions(ctx context.Context, cwd, model, approvalPolicy string, configOverrides map[string]any) (*ThreadInfo, error) {
+	return c.StartThreadWithSandbox(ctx, cwd, model, approvalPolicy, "", configOverrides)
+}
+
+// StartThreadWithSandbox creates a Codex thread with optional approval policy, sandbox mode, and per-thread config overrides.
+func (c *Client) StartThreadWithSandbox(ctx context.Context, cwd, model, approvalPolicy, sandbox string, configOverrides map[string]any) (*ThreadInfo, error) {
 	params := map[string]interface{}{}
 	if cwd != "" {
 		params["cwd"] = cwd
@@ -890,6 +895,9 @@ func (c *Client) StartThreadWithOptions(ctx context.Context, cwd, model, approva
 	}
 	if approvalPolicy != "" {
 		params["approvalPolicy"] = approvalPolicy
+	}
+	if sandbox != "" {
+		params["sandbox"] = sandbox
 	}
 	if len(configOverrides) > 0 {
 		params["config"] = configOverrides

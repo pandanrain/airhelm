@@ -32,6 +32,7 @@ type RoomAgent struct {
 	MentionName       string    `json:"mentionName"`
 	Engine            string    `json:"engine"`
 	Model             string    `json:"model,omitempty"`
+	Effort            string    `json:"effort,omitempty"`
 	RepoName          string    `json:"repoName,omitempty"`
 	ApprovalMode      string    `json:"approvalMode"`         // "read-only"（默认）| "ask" | "auto"
 	MaxReplies        int       `json:"maxReplies,omitempty"` // 0 表示不限制回复次数
@@ -102,6 +103,7 @@ type BindRoomAgentRequest struct {
 	MentionName  string `json:"mentionName"`
 	Engine       string `json:"engine"`
 	Model        string `json:"model,omitempty"`
+	Effort       string `json:"effort,omitempty"`
 	RepoName     string `json:"repoName,omitempty"`
 	ApprovalMode string `json:"approvalMode,omitempty"` // "read-only"（默认）| "ask" | "auto"
 	MaxReplies   int    `json:"maxReplies,omitempty"`   // 0 表示不限
@@ -112,6 +114,7 @@ type UpdateRoomAgentRequest struct {
 	MentionName     string  `json:"mentionName,omitempty"`
 	Engine          string  `json:"engine,omitempty"`
 	Model           *string `json:"model,omitempty"`
+	Effort          *string `json:"effort,omitempty"`
 	RepoName        *string `json:"repoName,omitempty"`
 	ApprovalMode    string  `json:"approvalMode,omitempty"`
 	MaxReplies      *int    `json:"maxReplies,omitempty"`

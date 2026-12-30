@@ -251,6 +251,7 @@ func codexParamString(m map[string]any, keys ...string) string {
 // allowing fallback to `codex exec` or `codex queue`.
 func (m *ExecutorManager) tryExecuteCodexOnSharedHost(task *model.Task, promptMsg, workspacePath, modelName, approvalMode string) (bool, error) {
 	isAskMode := approvalMode == ApprovalModeAsk
+	isReadOnly := approvalMode == ApprovalModeReadOnly
 	if !isAskMode && codexclient.DetectSharedSocket() == "" {
 		return false, nil
 	}
@@ -265,8 +266,14 @@ func (m *ExecutorManager) tryExecuteCodexOnSharedHost(task *model.Task, promptMs
 	m.ensureCodexApprovalHandler(host)
 
 	approvalPolicy := ""
-	if isAskMode {
+	if isAskMode || isReadOnly {
 		approvalPolicy = "on-request"
+	}
+	sandboxMode := ""
+	var sandboxPolicy map[string]any
+	if isReadOnly {
+		sandboxMode = "read-only"
+		sandboxPolicy = map[string]any{"type": "readOnly"}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -289,9 +296,15 @@ func (m *ExecutorManager) tryExecuteCodexOnSharedHost(task *model.Task, promptMs
 		}
 	} else {
 		threadConfig := codexMCPThreadConfigMap(approvalMode)
-		th, sErr := host.StartThreadWithOptions(ctx, workspacePath, modelName, approvalPolicy, threadConfig)
+		if isReadOnly {
+			if threadConfig == nil {
+				threadConfig = map[string]any{}
+			}
+			threadConfig["sandbox_mode"] = "read-only"
+		}
+		th, sErr := host.StartThreadWithSandbox(ctx, workspacePath, modelName, approvalPolicy, sandboxMode, threadConfig)
 		if sErr != nil && modelName != "" {
-			th, sErr = host.StartThreadWithOptions(ctx, workspacePath, "", approvalPolicy, threadConfig)
+			th, sErr = host.StartThreadWithSandbox(ctx, workspacePath, "", approvalPolicy, sandboxMode, threadConfig)
 		}
 		if sErr != nil || th == nil || th.ID == "" {
 			log.Printf("⚠️ [Codex SharedHost] 创建原生 Thread 失败，回退 codex exec: %v", sErr)
@@ -317,6 +330,7 @@ func (m *ExecutorManager) tryExecuteCodexOnSharedHost(task *model.Task, promptMs
 		Effort:         task.ReasoningEffort,
 		Env:            task.Env,
 		ApprovalPolicy: approvalPolicy,
+		SandboxPolicy:  sandboxPolicy,
 	}); err != nil {
 		m.mu.Lock()
 		delete(m.codexThreadTasks, threadID)

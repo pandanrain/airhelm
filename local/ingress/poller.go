@@ -349,6 +349,8 @@ func (m *IngressManager) CorrectAndResumeTask(taskID string, prompt string, repo
 	var rawAttachments any
 	var targetEngine string
 	var targetModel string
+	var targetEffort string
+	var hasEffort bool
 	var targetApprovalMode string
 	var messageKind, senderTaskID, senderEngine, senderLabel string
 	var roomID, roomAgentID, roomReplyMsgID, roomMentionName string
@@ -362,6 +364,10 @@ func (m *IngressManager) CorrectAndResumeTask(taskID string, prompt string, repo
 			}
 			if mdl, ok := m["model"].(string); ok && mdl != "" {
 				targetModel = mdl
+			}
+			if eff, ok := m["effort"].(string); ok {
+				targetEffort = strings.ToLower(strings.TrimSpace(eff))
+				hasEffort = true
 			}
 			if am, ok := m["approval_mode"].(string); ok && am != "" {
 				targetApprovalMode = executor.NormalizeApprovalMode(am)
@@ -428,6 +434,9 @@ func (m *IngressManager) CorrectAndResumeTask(taskID string, prompt string, repo
 		}
 		if targetModel != "" {
 			t.Model = targetModel
+		}
+		if hasEffort {
+			t.ReasoningEffort = targetEffort
 		}
 		if targetApprovalMode != "" {
 			t.ApprovalMode = targetApprovalMode

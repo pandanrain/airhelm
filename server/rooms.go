@@ -57,6 +57,15 @@ func normalizeRoomApprovalMode(raw string) string {
 	}
 }
 
+func normalizeRoomEffort(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "low", "medium", "high", "xhigh", "max":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+
 func roomApprovalModeLabel(mode string) string {
 	switch normalizeRoomApprovalMode(mode) {
 	case "ask":
@@ -640,6 +649,7 @@ func (s *Server) HandleRoomAgents(w http.ResponseWriter, r *http.Request) {
 			MentionName:    mentionName,
 			Engine:         engine,
 			Model:          strings.TrimSpace(req.Model),
+			Effort:         normalizeRoomEffort(req.Effort),
 			RepoName:       strings.TrimSpace(req.RepoName),
 			ApprovalMode:   approvalMode,
 			MaxReplies:     req.MaxReplies,
@@ -709,6 +719,9 @@ func (s *Server) HandleRoomAgents(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Model != nil {
 			existing.Model = strings.TrimSpace(*req.Model)
+		}
+		if req.Effort != nil {
+			existing.Effort = normalizeRoomEffort(*req.Effort)
 		}
 		if req.RepoName != nil {
 			existing.RepoName = strings.TrimSpace(*req.RepoName)
@@ -1170,6 +1183,7 @@ func (s *Server) dispatchRoomTargets(room *proto.Room, senderName string, allAge
 				"prompt":         prompt,
 				"engine":         tg.Engine,
 				"model":          tg.Model,
+				"effort":         normalizeRoomEffort(tg.Effort),
 				"repo":           tg.RepoName,
 				"approvalMode":   normalizeRoomApprovalMode(tg.ApprovalMode),
 				"localTaskId":    localTaskID,

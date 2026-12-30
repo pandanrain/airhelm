@@ -693,7 +693,7 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 		}
 		modelName = config.ResolveCodexModel(modelName)
 		modelName = mapCodexModel(modelName)
-		if !interactive && !readOnly {
+		if !interactive {
 			m.mu.Unlock()
 			handled, err := m.tryExecuteCodexOnSharedHost(task, promptMsg, workspacePath, modelName, approvalMode)
 			if handled {
@@ -846,9 +846,9 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 			args = append(args, "--conversation", task.NativeSessionID)
 		}
 		args = append(args, "-p", promptMsg, "--output-format", "stream-json")
-		if readOnly {
-			// `--mode plan` sets system /plan guidance, while `--dangerously-skip-permissions`
-			// prevents headless agy from auto-denying read-only inspection commands (e.g. git show/diff).
+		if readOnly && strings.TrimSpace(task.RoomID) == "" {
+			// `--mode plan` sets system /plan guidance for standalone read-only tasks, while
+			// room chat tasks already carry explicit read-only instructions and skip heavy /plan mode.
 			args = append(args, "--mode", "plan", "--dangerously-skip-permissions")
 		} else {
 			args = append(args, "--dangerously-skip-permissions")

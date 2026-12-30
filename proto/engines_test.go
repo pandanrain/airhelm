@@ -26,3 +26,24 @@ func TestExtractSmartTitleLengthAndTrimming(t *testing.T) {
 		t.Fatalf("title rune length %d exceeds max %d+3", len([]rune(gotLong)), maxSmartTitleRunes)
 	}
 }
+
+func TestResolveModelEffortPrefersMediumFallback(t *testing.T) {
+	opt := EngineModelOption{
+		Value:   "gemini-4-hydrogen",
+		Efforts: []string{"low", "medium", "high", "xhigh"},
+	}
+	if got := ResolveModelEffort(opt, ""); got != "medium" {
+		t.Fatalf("ResolveModelEffort(empty default) = %q, want %q", got, "medium")
+	}
+	if got := ResolveModelEffort(opt, "low"); got != "low" {
+		t.Fatalf("ResolveModelEffort(low) = %q, want %q", got, "low")
+	}
+	optExplicit := EngineModelOption{
+		Value:         "gemini-4-hydrogen",
+		Efforts:       []string{"low", "medium", "high"},
+		DefaultEffort: "low",
+	}
+	if got := ResolveModelEffort(optExplicit, ""); got != "low" {
+		t.Fatalf("ResolveModelEffort(explicit default) = %q, want %q", got, "low")
+	}
+}

@@ -40,6 +40,15 @@ func normalizeRoomApprovalMode(raw string) string {
 	}
 }
 
+func resolveRoomReasoningEffort(engine, modelName, effort string) string {
+	// 群聊日常问答默认优先轻量低延迟思考档位，除非主人显式指定 effort 或模型名已带档位后缀
+	_, resolvedEffort := model.NormalizeRuntime(engine, modelName, effort)
+	if resolvedEffort == "" {
+		return "low"
+	}
+	return resolvedEffort
+}
+
 func (c *BrokerClient) handleRoomPromptAction(act *model.ActionCommand) {
 	roomID, _ := act.Payload["roomId"].(string)
 	replyMessageID, _ := act.Payload["replyMessageId"].(string)
@@ -48,6 +57,7 @@ func (c *BrokerClient) handleRoomPromptAction(act *model.ActionCommand) {
 	prompt, _ := act.Payload["prompt"].(string)
 	engine, _ := act.Payload["engine"].(string)
 	modelName, _ := act.Payload["model"].(string)
+	effort, _ := act.Payload["effort"].(string)
 	repo, _ := act.Payload["repo"].(string)
 	approvalMode, _ := act.Payload["approvalMode"].(string)
 	if strings.TrimSpace(approvalMode) == "" {
@@ -78,6 +88,7 @@ func (c *BrokerClient) handleRoomPromptAction(act *model.ActionCommand) {
 	if strings.TrimSpace(engine) == "" {
 		engine = "claude"
 	}
+	resolvedEffort := resolveRoomReasoningEffort(engine, modelName, effort)
 
 	var existing *model.Task
 	if localTaskID != "" {
@@ -95,6 +106,7 @@ func (c *BrokerClient) handleRoomPromptAction(act *model.ActionCommand) {
 				Repo:               repo,
 				Engine:             engine,
 				Model:              modelName,
+				Effort:             resolvedEffort,
 				CreatedAt:          time.Now(),
 				Attachments:        taskAtts,
 				RoomReplyMessageID: replyMessageID,
@@ -114,6 +126,7 @@ func (c *BrokerClient) handleRoomPromptAction(act *model.ActionCommand) {
 		resumed, err := c.ingressMgr.CorrectAndResumeTask(existing.ID, prompt, repo, map[string]any{
 			"engine":                engine,
 			"model":                 modelName,
+			"effort":                resolvedEffort,
 			"approval_mode":         normApproval,
 			"attachments":           rawAtts,
 			"room_id":               roomID,
@@ -142,6 +155,7 @@ func (c *BrokerClient) handleRoomPromptAction(act *model.ActionCommand) {
 	}
 	extraParams := map[string]any{
 		"model":                 modelName,
+		"effort":                resolvedEffort,
 		"approval_mode":         normApproval,
 		"title":                 title,
 		"room_id":               roomID,

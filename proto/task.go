@@ -577,6 +577,9 @@ func ResolveModelEffort(opt EngineModelOption, requested string) string {
 	if def := strings.ToLower(strings.TrimSpace(opt.DefaultEffort)); def != "" && contains(def) {
 		return def
 	}
+	if contains("medium") {
+		return "medium"
+	}
 	if contains("high") {
 		return "high"
 	}
