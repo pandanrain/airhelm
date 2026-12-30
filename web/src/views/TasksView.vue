@@ -3,18 +3,7 @@
     <!-- 1. 顶部极简导航栏（未配对时隐藏，避免顶部残留孤立设置图标） -->
     <header v-if="agentAuth.authenticated" class="home-navbar">
       <div class="navbar-inner">
-        <button
-          type="button"
-          class="btn-nav-action btn-nav-rooms"
-          :title="t('nav.rooms')"
-          :aria-label="t('nav.rooms')"
-          @click="router.push('/rooms')"
-        >
-          <svg class="nav-rooms-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M14 10a2 2 0 0 1-2 2H6l-4 4V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z" />
-            <path d="M14 8h6a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-3" />
-          </svg>
-        </button>
+        <WorkspaceModeSwitcher active-mode="console" class="nav-mode-switcher" />
 
         <!-- 中间平台下拉切换器 (Codex ▾ / Antigravity ▾ / DeepSeek ▾ / CodeBuddy ▾) -->
         <button type="button" class="platform-center-selector" @click="showPlatformSheet = true">
@@ -742,6 +731,7 @@ const router = useRouter()
 import { deviceDisplayName } from '@agent/stores/agentAuth'
 import AgentPlatformLogo from '@agent/components/common/AgentPlatformLogo.vue'
 import SettingsMenuButton from '@agent/components/common/SettingsMenuButton.vue'
+import WorkspaceModeSwitcher from '@agent/components/common/WorkspaceModeSwitcher.vue'
 import ChatInputBar, { type AttachedFile } from '@agent/components/detail/ChatInputBar.vue'
 
 const SourceInboxDrawer = defineAsyncComponent(() => import('@agent/components/tasks/SourceInboxDrawer.vue'))

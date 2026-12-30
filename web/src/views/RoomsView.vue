@@ -2,13 +2,7 @@
   <div class="rooms-page">
     <header class="rooms-header">
       <div class="rooms-header-inner">
-        <button type="button" class="btn-back-home" :title="t('nav.backToConsole')" :aria-label="t('nav.backToConsole')" @click="router.push('/')">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="3" y="4" width="18" height="16" rx="3"></rect>
-            <polyline points="8 9 11 12 8 15"></polyline>
-            <line x1="13" y1="15" x2="16" y2="15"></line>
-          </svg>
-        </button>
+        <WorkspaceModeSwitcher active-mode="rooms" />
         <h1 class="rooms-title">{{ t('rooms.title') }}</h1>
         <div class="rooms-header-tools">
           <SettingsMenuButton v-if="agentAuth.authenticated" />
@@ -245,6 +239,7 @@ import { clearPendingRoomJoin, getPendingRoomJoin, normalizeRoomJoinCode, savePe
 import { toast } from '@agent/utils/toast'
 import SettingsMenuButton from '@agent/components/common/SettingsMenuButton.vue'
 import AgentPairCard from '@agent/components/common/AgentPairCard.vue'
+import WorkspaceModeSwitcher from '@agent/components/common/WorkspaceModeSwitcher.vue'
 import { t } from '@agent/i18n'
 import { formatRoomMessageContent, formatRoomMessageError, formatRoomSenderColon, formatRoomSenderName } from '@agent/utils/roomI18n'
 
@@ -417,44 +412,25 @@ onUnmounted(() => {
 }
 
 .rooms-header-inner {
+  position: relative;
   max-width: 880px;
   margin: 0 auto;
-  padding: 12px 16px;
+  padding: 10px 16px;
+  min-height: 36px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
 
-.btn-back-home {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 34px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--agent-text-secondary, #4b5563);
-  border-radius: 8px;
-  cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
-}
-
-.btn-back-home:hover {
-  background: var(--agent-soft, #f3f4f6);
-  color: var(--agent-text, #111827);
-}
-
-.btn-back-home svg {
-  width: 20px;
-  height: 20px;
-}
-
 .rooms-title {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
   margin: 0;
   font-size: 16px;
   font-weight: 600;
+  pointer-events: none;
 }
 
 .rooms-header-tools {

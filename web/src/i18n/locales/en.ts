@@ -46,6 +46,11 @@ const en: Record<string, string> = {
   'app.swUpdateDismiss': 'Dismiss',
 
   'nav.rooms': 'Agent Rooms',
+  'nav.modeSwitcherAria': 'Switch workspace mode',
+  'nav.modeConsole': 'Console',
+  'nav.modeRooms': 'Rooms',
+  'nav.switchToRooms': 'Switch to Agent Rooms',
+  'nav.switchToConsole': 'Switch to Console',
   'nav.settings': 'Settings',
   'nav.backToConsole': 'Back to Console',
   'nav.backToRooms': 'Back to Rooms',

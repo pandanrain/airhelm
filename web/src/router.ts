@@ -1,6 +1,8 @@
 import { watch } from 'vue'
 import { createRouter, createWebHistory } from 'vue-router'
 import { locale, t } from '@agent/i18n'
+import { useAgentAuthStore } from '@agent/stores/agentAuth'
+import { saveWorkspaceModePreference, shouldRedirectRootToRooms } from '@agent/utils/workspaceMode'
 
 export const agentPageBase = import.meta.env.BASE_URL
 export const isStaticSite = import.meta.env.VITE_STATIC_SITE === '1'
@@ -78,6 +80,24 @@ export function createAgentRouter() {
     history: createWebHistory(agentPageBase),
     routes,
   })
+
+  if (!isStaticSite) {
+    router.beforeEach(async (to) => {
+      if (to.path !== '/') return true
+      if (!shouldRedirectRootToRooms({ authenticated: true, query: to.query })) return true
+      try {
+        const agentAuth = useAgentAuthStore()
+        const ok = agentAuth.initialized ? agentAuth.authenticated : await agentAuth.ensureSession()
+        if (ok) {
+          saveWorkspaceModePreference('rooms')
+          return { path: '/rooms', replace: true }
+        }
+      } catch {
+        // Pinia 未挂载或会话检查异常时保持原路由
+      }
+      return true
+    })
+  }
 
   const applyRouteTitle = (titleKey?: unknown) => {
     document.title = typeof titleKey === 'string' ? t(titleKey) : t('route.home')

@@ -51,21 +51,8 @@
   position: relative;
 }
 
-.btn-nav-rooms {
+.nav-mode-switcher {
   margin-inline-end: auto;
-  color: var(--agent-text-secondary, #4b5563);
-}
-
-.btn-nav-rooms:hover {
-  background: var(--agent-soft, #f3f4f6);
-  color: var(--agent-text, #111827);
-}
-
-.nav-rooms-svg {
-  width: 19px;
-  height: 19px;
-  flex-shrink: 0;
-  display: block;
 }
 
 /* 顶部中间平台选择器 (Codex ▾ / Antigravity ▾ / DeepSeek ▾ / CodeBuddy ▾) */

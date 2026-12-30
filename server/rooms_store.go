@@ -460,27 +460,44 @@ func (s *brokerSQLiteStore) insertRoomMessage(msg proto.RoomMessage) error {
 	return tx.Commit()
 }
 
-func (s *brokerSQLiteStore) updateRoomMessageCallback(roomID, messageID, targetAgentID, status, content, errMsg string, updatedAt time.Time) (*proto.RoomMessage, error) {
+func (s *brokerSQLiteStore) updateRoomMessageCallback(roomID, messageID, targetAgentID, status, content, errMsg string, updatedAt time.Time) (*proto.RoomMessage, bool, error) {
 	if s == nil || s.db == nil {
-		return nil, errors.New("sqlite store unavailable")
+		return nil, false, errors.New("sqlite store unavailable")
 	}
-	res, err := s.db.Exec(`
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var prevStatus string
+	if err := tx.QueryRow(`
+		SELECT status FROM room_messages
+		WHERE id = ? AND room_id = ? AND target_agent_id = ?
+	`, messageID, roomID, targetAgentID).Scan(&prevStatus); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, false, errors.New("room message not found")
+		}
+		return nil, false, err
+	}
+
+	if _, err := tx.Exec(`
 		UPDATE room_messages SET
 			status = ?,
 			content = CASE WHEN ? = 'failed' THEN '' WHEN ? != '' THEN ? ELSE content END,
 			error = ?,
 			updated_at_ns = ?
 		WHERE id = ? AND room_id = ? AND target_agent_id = ?
-	`, status, status, content, content, errMsg, updatedAt.UnixNano(), messageID, roomID, targetAgentID)
-	if err != nil {
-		return nil, err
+	`, status, status, content, content, errMsg, updatedAt.UnixNano(), messageID, roomID, targetAgentID); err != nil {
+		return nil, false, err
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return nil, errors.New("room message not found")
+	_, _ = tx.Exec(`UPDATE rooms SET updated_at = ? WHERE id = ?`, updatedAt.UnixNano(), roomID)
+	if err := tx.Commit(); err != nil {
+		return nil, false, err
 	}
-	_, _ = s.db.Exec(`UPDATE rooms SET updated_at = ? WHERE id = ?`, updatedAt.UnixNano(), roomID)
-	return s.getRoomMessage(roomID, messageID)
+	msg, err := s.getRoomMessage(roomID, messageID)
+	justCompleted := status == "completed" && prevStatus != "completed"
+	return msg, justCompleted, err
 }
 
 func (s *brokerSQLiteStore) getRoomMessage(roomID, messageID string) (*proto.RoomMessage, error) {

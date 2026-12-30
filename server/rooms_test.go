@@ -1327,3 +1327,170 @@ func TestRoomCallbackLiveProgressUpdateAndOverwrite(t *testing.T) {
 		t.Fatalf("expected final reply to overwrite progress, got status=%q content=%q", m3.Status, m3.Content)
 	}
 }
+
+func TestRoomAgentHandoffMentionsAndGuardrails(t *testing.T) {
+	srv := New(Config{
+		DataDir: t.TempDir(),
+		BinDir:  t.TempDir(),
+	})
+	defer srv.Close()
+
+	mux := http.NewServeMux()
+	srv.RegisterRoutes(mux)
+
+	const dev = "handoff-dev-1"
+	const secret = "secret-handoff-0123456789abcdef01"
+	token := pairTestDeviceAndSession(t, mux, dev, "Mac-Handoff", secret, "成员K")
+
+	createBody, _ := json.Marshal(proto.CreateRoomRequest{Name: "接力群", DisplayName: "成员K"})
+	createReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms", bytes.NewReader(createBody))
+	createReq.Header.Set("Authorization", "Bearer "+token)
+	createRec := httptest.NewRecorder()
+	mux.ServeHTTP(createRec, createReq)
+	var createResp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(createRec.Body.Bytes(), &createResp)
+	roomID := createResp.Data.Room.ID
+
+	bindAgent := func(name string) string {
+		t.Helper()
+		b, _ := json.Marshal(proto.BindRoomAgentRequest{
+			DeviceID:    dev,
+			MentionName: name,
+			Engine:      "codex",
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/agents?roomId="+roomID, bytes.NewReader(b))
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("bind %s failed: %d %s", name, rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Data proto.RoomSnapshot `json:"data"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		for _, ag := range out.Data.Agents {
+			if ag.MentionName == name {
+				return ag.ID
+			}
+		}
+		t.Fatalf("agent %s not found after bind", name)
+		return ""
+	}
+
+	idA := bindAgent("agentA")
+	idB := bindAgent("agentB")
+	idC := bindAgent("agentC")
+	idD := bindAgent("agentD")
+	_ = bindAgent("agentE")
+
+	var pendingAcks []proto.ActionACK
+	pullActions := func() []*proto.ActionCommand {
+		t.Helper()
+		hbBody, _ := json.Marshal(proto.HeartbeatRequest{
+			DeviceID:         dev,
+			CompletedActions: pendingAcks,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/agent/heartbeat", bytes.NewReader(hbBody))
+		req.Header.Set("X-Agent-Device-ID", dev)
+		req.Header.Set("Authorization", "Bearer "+secret)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		var out struct {
+			Actions []*proto.ActionCommand `json:"actions"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		pendingAcks = nil
+		for _, a := range out.Actions {
+			pendingAcks = append(pendingAcks, proto.ActionACK{ID: a.ID, Status: "ACKED"})
+		}
+		return out.Actions
+	}
+
+	postCompleted := func(msgID, agentID, content string) {
+		t.Helper()
+		cbBody, _ := json.Marshal(proto.RoomAgentCallbackRequest{
+			RoomID:    roomID,
+			MessageID: msgID,
+			AgentID:   agentID,
+			Status:    "completed",
+			Content:   content,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/callback", bytes.NewReader(cbBody))
+		req.Header.Set("X-Agent-Device-ID", dev)
+		req.Header.Set("Authorization", "Bearer "+secret)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("callback failed: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+
+	// User triggers @agentA
+	sendBody, _ := json.Marshal(proto.SendRoomMessageRequest{Content: "@agentA 大家依次报数"})
+	sendReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/messages?roomId="+roomID, bytes.NewReader(sendBody))
+	sendReq.Header.Set("Authorization", "Bearer "+token)
+	sendRec := httptest.NewRecorder()
+	mux.ServeHTTP(sendRec, sendReq)
+	if sendRec.Code != http.StatusOK {
+		t.Fatalf("send failed: %d %s", sendRec.Code, sendRec.Body.String())
+	}
+
+	acts1 := pullActions()
+	if len(acts1) != 1 || acts1[0].Payload["mentionName"] != "agentA" {
+		t.Fatalf("expected 1 action for agentA, got %+v", acts1)
+	}
+	msgAID, _ := acts1[0].Payload["replyMessageId"].(string)
+
+	// Hop 1 -> 2: agentA mentions self (@agentA), inline code (`@agentC`), fenced code (```@agentD```), @all, and @agentB.
+	// Only @agentB should be dispatched.
+	replyA := "@agentA 报数：1\n引用 `@agentC` 和\n```\n@agentD\n```\n以及 @all 都不能误触发，@agentB 请接 2。"
+	postCompleted(msgAID, idA, replyA)
+
+	// Duplicate completed callback must be idempotent (no duplicate dispatch).
+	postCompleted(msgAID, idA, replyA)
+
+	acts2 := pullActions()
+	if len(acts2) != 1 || acts2[0].Payload["mentionName"] != "agentB" {
+		t.Fatalf("expected exactly 1 handoff action for agentB, got %d: %+v", len(acts2), acts2)
+	}
+	if promptB, _ := acts2[0].Payload["prompt"].(string); !strings.Contains(promptB, "@agentA") || !strings.Contains(promptB, "群内其他协作 Agent") {
+		t.Fatalf("expected handoff prompt to reference @agentA and peers, got %q", promptB)
+	}
+	msgBID, _ := acts2[0].Payload["replyMessageId"].(string)
+
+	// Hop 2 -> 3: agentB politely mentions @agentA (ping-pong must be blocked) and @agentC (dispatched).
+	postCompleted(msgBID, idB, "收到 @agentA，报数：2，@agentC 请接 3。")
+	acts3 := pullActions()
+	if len(acts3) != 1 || acts3[0].Payload["mentionName"] != "agentC" {
+		t.Fatalf("expected 1 handoff action for agentC (agentA blocked), got %d: %+v", len(acts3), acts3)
+	}
+	msgCID, _ := acts3[0].Payload["replyMessageId"].(string)
+
+	// Hop 3 -> 4: agentC hands off to @agentD.
+	postCompleted(msgCID, idC, "报数：3，@agentD 请接 4。")
+	acts4 := pullActions()
+	if len(acts4) != 1 || acts4[0].Payload["mentionName"] != "agentD" {
+		t.Fatalf("expected 1 handoff action for agentD, got %d: %+v", len(acts4), acts4)
+	}
+	msgDID, _ := acts4[0].Payload["replyMessageId"].(string)
+
+	// Hop 4 -> 5 exceeds maxAgentHandoffDepth (4): @agentE must NOT be auto-dispatched and system notice is added.
+	postCompleted(msgDID, idD, "报数：4，@agentE 请接 5。")
+	if acts5 := pullActions(); len(acts5) != 0 {
+		t.Fatalf("expected 0 actions after hitting handoff depth cap, got %d", len(acts5))
+	}
+
+	msgs, _ := srv.broker.sqlite.listRoomMessages(roomID, 50)
+	foundCapNotice := false
+	for _, m := range msgs {
+		if m.Kind == "system" && strings.Contains(m.Content, "自动接力上限") {
+			foundCapNotice = true
+		}
+	}
+	if !foundCapNotice {
+		t.Fatalf("expected system notice when handoff depth cap is reached")
+	}
+}

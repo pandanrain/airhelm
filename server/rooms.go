@@ -18,7 +18,13 @@ import (
 	"github.com/pandanrain/airhelm/proto"
 )
 
-var validMentionNameRe = regexp.MustCompile(`^[\p{L}\p{N}_\-]{1,32}$`)
+const maxAgentHandoffDepth = 4
+
+var (
+	validMentionNameRe = regexp.MustCompile(`^[\p{L}\p{N}_\-]{1,32}$`)
+	fencedCodeBlockRe  = regexp.MustCompile("(?s)```.*?```")
+	inlineCodeSpanRe   = regexp.MustCompile("`[^`\n]*`")
+)
 
 func randomRoomToken(prefix string, byteLen int) string {
 	b := make([]byte, byteLen)
@@ -840,7 +846,130 @@ func extractMentionedAgents(content string, explicitIDs []string, agents []proto
 	return result
 }
 
-func buildRoomAgentPrompt(room proto.Room, target proto.RoomAgent, senderName string, allMsgs []proto.RoomMessage, triggerMsg proto.RoomMessage) string {
+func stripCodeForMentionScan(content string) string {
+	cleaned := fencedCodeBlockRe.ReplaceAllString(content, " ")
+	cleaned = inlineCodeSpanRe.ReplaceAllString(cleaned, " ")
+	return cleaned
+}
+
+func extractAgentHandoffTargets(content, senderAgentID string, agents []proto.RoomAgent) []proto.RoomAgent {
+	cleaned := stripCodeForMentionScan(content)
+	byLowerName := make(map[string]proto.RoomAgent, len(agents))
+	for _, ag := range agents {
+		byLowerName[strings.ToLower(ag.MentionName)] = ag
+	}
+
+	seen := make(map[string]bool)
+	var result []proto.RoomAgent
+	runes := []rune(cleaned)
+	for i := 0; i < len(runes); i++ {
+		if runes[i] != '@' {
+			continue
+		}
+		if i > 0 && (unicode.IsLetter(runes[i-1]) || unicode.IsDigit(runes[i-1]) || runes[i-1] == '_' || runes[i-1] == '.') {
+			continue
+		}
+		j := i + 1
+		for j < len(runes) && (unicode.IsLetter(runes[j]) || unicode.IsDigit(runes[j]) || runes[j] == '_' || runes[j] == '-') {
+			j++
+		}
+		if j == i+1 {
+			continue
+		}
+		token := strings.ToLower(string(runes[i+1 : j]))
+		if token == "all" {
+			// Agent 回复中禁止展开 @all，避免扇出风暴
+			continue
+		}
+		ag, ok := byLowerName[token]
+		if !ok || ag.ID == senderAgentID || seen[ag.ID] {
+			continue
+		}
+		seen[ag.ID] = true
+		result = append(result, ag)
+	}
+	return result
+}
+
+// analyzeAgentHandoffChain 沿 ReplyToMessageID 回溯当前连续 Agent 接力链的跳数，
+// 并收集同一条根用户消息子树下已参与过（含运行中/已完成）的 Agent ID，防止乒乓循环与同级重复唤醒。
+func analyzeAgentHandoffChain(allMsgs []proto.RoomMessage, triggerMsg proto.RoomMessage) (int, map[string]bool) {
+	byID := make(map[string]proto.RoomMessage, len(allMsgs))
+	for _, m := range allMsgs {
+		byID[m.ID] = m
+	}
+
+	depth := 0
+	rootID := triggerMsg.ID
+	cur := triggerMsg
+	seenMsg := map[string]bool{cur.ID: true}
+	for cur.Kind == "agent_reply" {
+		depth++
+		parentID := strings.TrimSpace(cur.ReplyToMessageID)
+		if parentID == "" || seenMsg[parentID] {
+			break
+		}
+		parent, ok := byID[parentID]
+		if !ok {
+			rootID = parentID
+			break
+		}
+		seenMsg[parent.ID] = true
+		rootID = parent.ID
+		if parent.Kind != "agent_reply" {
+			break
+		}
+		cur = parent
+	}
+
+	resolveRoot := func(m proto.RoomMessage) string {
+		c := m
+		seen := map[string]bool{c.ID: true}
+		rID := c.ID
+		for c.Kind == "agent_reply" {
+			pid := strings.TrimSpace(c.ReplyToMessageID)
+			if pid == "" || seen[pid] {
+				break
+			}
+			p, ok := byID[pid]
+			if !ok {
+				return pid
+			}
+			seen[p.ID] = true
+			rID = p.ID
+			if p.Kind != "agent_reply" {
+				break
+			}
+			c = p
+		}
+		return rID
+	}
+
+	visitedAgents := make(map[string]bool)
+	if triggerMsg.SenderAgentID != "" {
+		visitedAgents[triggerMsg.SenderAgentID] = true
+	}
+	if triggerMsg.TargetAgentID != "" {
+		visitedAgents[triggerMsg.TargetAgentID] = true
+	}
+	for _, m := range allMsgs {
+		if m.Kind != "agent_reply" {
+			continue
+		}
+		if resolveRoot(m) != rootID {
+			continue
+		}
+		if m.SenderAgentID != "" {
+			visitedAgents[m.SenderAgentID] = true
+		}
+		if m.TargetAgentID != "" {
+			visitedAgents[m.TargetAgentID] = true
+		}
+	}
+	return depth, visitedAgents
+}
+
+func buildRoomAgentPrompt(room proto.Room, target proto.RoomAgent, senderName string, allAgents []proto.RoomAgent, allMsgs []proto.RoomMessage, triggerMsg proto.RoomMessage) string {
 	var recent []proto.RoomMessage
 	seenAnchor := target.LastSeenMessageID == ""
 	for _, m := range allMsgs {
@@ -887,6 +1016,22 @@ func buildRoomAgentPrompt(room proto.Room, target proto.RoomAgent, senderName st
 		scopeNote = fmt.Sprintf("关联本地代码仓库 `%s`。", target.RepoName)
 	}
 
+	var peers []string
+	for _, ag := range allAgents {
+		if ag.ID == target.ID {
+			continue
+		}
+		desc := "@" + ag.MentionName
+		if ag.Engine != "" {
+			desc += " (" + ag.Engine + ")"
+		}
+		peers = append(peers, desc)
+	}
+	peerNote := ""
+	if len(peers) > 0 {
+		peerNote = fmt.Sprintf("\n群内其他协作 Agent：%s。如需将下一步明确移交给其他 Agent，可在回复中使用 @名称 触发对方接力；若只是复述、引用或致谢，请勿加 @ 符号以免误触发。", strings.Join(peers, "、"))
+	}
+
 	questionText := strings.TrimSpace(triggerMsg.Content)
 	if questionText == "" && len(triggerMsg.Attachments) > 0 {
 		questionText = fmt.Sprintf("请查看附带的 %d 张图片/附件并给出分析回复。", len(triggerMsg.Attachments))
@@ -902,14 +1047,19 @@ func buildRoomAgentPrompt(room proto.Room, target proto.RoomAgent, senderName st
 		modeInstruction = "当前处于群聊「安全只读模式」（可读代码文件，可执行 git show/diff/log、grep 等只读检查命令；严禁修改/写入任何文件或切换分支）"
 	}
 
+	triggerLine := fmt.Sprintf("现在由「%s」在群里直接 @%s 向你提问：", senderName, target.MentionName)
+	if triggerMsg.Kind == "agent_reply" {
+		triggerLine = fmt.Sprintf("现在由协作 Agent「%s」在群里 @%s 移交给你继续处理：", senderName, target.MentionName)
+	}
+
 	return fmt.Sprintf(`你正在参与 Airhelm 团队群聊「%s」，你作为成员 %s 设备上的协作 Agent（群内点名 ID: @%s）。
-%s，%s
+%s，%s%s
 
 以下是你自上次发言以来群聊中新增的对话记录：
 ---
 %s---
 
-现在由「%s」在群里直接 @%s 向你提问：
+%s
 %s
 
 请直接给出面向群聊协作成员的最终回答（清晰、准确、简洁；群聊展示区会自动隐藏中间工具调用细节，因此请在最终回复中直接给出结论与关键依据）。`,
@@ -918,11 +1068,176 @@ func buildRoomAgentPrompt(room proto.Room, target proto.RoomAgent, senderName st
 		target.MentionName,
 		modeInstruction,
 		scopeNote,
+		peerNote,
 		transcript.String(),
-		senderName,
-		target.MentionName,
+		triggerLine,
 		questionText,
 	)
+}
+
+func (s *Server) dispatchRoomTargets(room *proto.Room, senderName string, allAgents []proto.RoomAgent, targets []proto.RoomAgent, allMsgs []proto.RoomMessage, triggerMsg proto.RoomMessage, attachments []proto.TaskAttachment) int {
+	if room == nil || len(targets) == 0 {
+		return 0
+	}
+	now := time.Now()
+	dispatchedDevices := make(map[string]bool)
+	dispatchedCount := 0
+
+	for idx, tg := range targets {
+		replyTime := now.Add(time.Duration(idx+1) * time.Microsecond)
+		online, _, _ := s.broker.DeviceStatus(tg.DeviceID)
+		if !online {
+			_ = s.broker.sqlite.insertRoomMessage(proto.RoomMessage{
+				ID:               randomRoomToken("rmsg-", 8),
+				RoomID:           room.ID,
+				Kind:             "agent_reply",
+				SenderType:       "agent",
+				SenderAgentID:    tg.ID,
+				SenderName:       "@" + tg.MentionName,
+				SenderEngine:     tg.Engine,
+				ReplyToMessageID: triggerMsg.ID,
+				TargetAgentID:    tg.ID,
+				Status:           "failed",
+				Content:          "",
+				Error:            fmt.Sprintf("%s 的设备当前离线，无法响应", tg.OwnerName),
+				CreatedAt:        replyTime,
+				UpdatedAt:        replyTime,
+			})
+			continue
+		}
+
+		allowed, curCount, maxLim, reserveErr := s.broker.sqlite.tryReserveRoomAgentReply(room.ID, tg.ID, triggerMsg.ID)
+		if reserveErr == nil && !allowed {
+			_ = s.broker.sqlite.insertRoomMessage(proto.RoomMessage{
+				ID:               randomRoomToken("rmsg-", 8),
+				RoomID:           room.ID,
+				Kind:             "agent_reply",
+				SenderType:       "agent",
+				SenderAgentID:    tg.ID,
+				SenderName:       "@" + tg.MentionName,
+				SenderEngine:     tg.Engine,
+				ReplyToMessageID: triggerMsg.ID,
+				TargetAgentID:    tg.ID,
+				Status:           "failed",
+				Content:          "",
+				Error:            fmt.Sprintf("已达到主人设置的最多回复上限（%d/%d 次），请联系 @%s 主人调高上限或重置次数", curCount, maxLim, tg.MentionName),
+				CreatedAt:        replyTime,
+				UpdatedAt:        replyTime,
+			})
+			continue
+		}
+
+		replyMsg := proto.RoomMessage{
+			ID:               randomRoomToken("rmsg-", 8),
+			RoomID:           room.ID,
+			Kind:             "agent_reply",
+			SenderType:       "agent",
+			SenderAgentID:    tg.ID,
+			SenderName:       "@" + tg.MentionName,
+			SenderEngine:     tg.Engine,
+			ReplyToMessageID: triggerMsg.ID,
+			TargetAgentID:    tg.ID,
+			Status:           "pending",
+			Content:          "",
+			CreatedAt:        replyTime,
+			UpdatedAt:        replyTime,
+		}
+		if err := s.broker.sqlite.insertRoomMessage(replyMsg); err != nil {
+			continue
+		}
+
+		prompt := buildRoomAgentPrompt(*room, tg, senderName, allAgents, allMsgs, triggerMsg)
+		localTaskID := tg.LocalTaskID
+		s.broker.mu.Lock()
+		if localTaskID != "" && s.broker.isTaskDeletedLocked(tg.DeviceID, &proto.Task{ID: localTaskID}) {
+			localTaskID = ""
+		}
+
+		// 注意：repo 与 approvalMode 必须强制取自设备主人在 RoomAgent 中的配置，严禁由提问者覆盖
+		cmd := &proto.ActionCommand{
+			ID:        randomRoomToken("act-room-", 6),
+			TaskID:    localTaskID,
+			Action:    "room_prompt",
+			Status:    "pending",
+			CreatedAt: time.Now(),
+			Payload: map[string]any{
+				"roomId":         room.ID,
+				"roomName":       room.Name,
+				"replyMessageId": replyMsg.ID,
+				"agentId":        tg.ID,
+				"mentionName":    tg.MentionName,
+				"senderName":     senderName,
+				"prompt":         prompt,
+				"engine":         tg.Engine,
+				"model":          tg.Model,
+				"repo":           tg.RepoName,
+				"approvalMode":   normalizeRoomApprovalMode(tg.ApprovalMode),
+				"localTaskId":    localTaskID,
+				"attachments":    attachments,
+			},
+		}
+		s.broker.pendingActions[tg.DeviceID] = append(s.broker.pendingActions[tg.DeviceID], cmd)
+		s.broker.actionHistory[cmd.ID] = cmd
+		s.broker.persistDeviceLocked(tg.DeviceID, true)
+		s.broker.mu.Unlock()
+		dispatchedDevices[tg.DeviceID] = true
+		dispatchedCount++
+	}
+
+	for devID := range dispatchedDevices {
+		s.broker.NotifyDeviceAction(devID)
+	}
+	return dispatchedCount
+}
+
+func (s *Server) triggerAgentHandoffMentions(roomID string, senderAgent *proto.RoomAgent, completedMsg proto.RoomMessage) {
+	if s == nil || s.broker == nil || s.broker.sqlite == nil || senderAgent == nil {
+		return
+	}
+	room, err := s.broker.sqlite.getRoomByID(roomID)
+	if err != nil || room == nil {
+		return
+	}
+	agents, err := s.broker.sqlite.listRoomAgents(roomID)
+	if err != nil || len(agents) <= 1 {
+		return
+	}
+	candidates := extractAgentHandoffTargets(completedMsg.Content, senderAgent.ID, agents)
+	if len(candidates) == 0 {
+		return
+	}
+
+	allMsgs, _ := s.broker.sqlite.listRoomMessages(roomID, 200)
+	depth, visitedAgents := analyzeAgentHandoffChain(allMsgs, completedMsg)
+
+	var nextTargets []proto.RoomAgent
+	for _, cand := range candidates {
+		if visitedAgents[cand.ID] {
+			continue
+		}
+		nextTargets = append(nextTargets, cand)
+	}
+	if len(nextTargets) == 0 {
+		return
+	}
+	if depth >= maxAgentHandoffDepth {
+		now := time.Now()
+		_ = s.broker.sqlite.insertRoomMessage(proto.RoomMessage{
+			ID:               randomRoomToken("rmsg-", 8),
+			RoomID:           roomID,
+			Kind:             "system",
+			SenderType:       "system",
+			SenderName:       "系统",
+			ReplyToMessageID: completedMsg.ID,
+			Content:          fmt.Sprintf("已达到 Agent 自动接力上限（%d 轮），如需继续请由成员手动 @ 对应 Agent。", maxAgentHandoffDepth),
+			CreatedAt:        now,
+			UpdatedAt:        now,
+		})
+		return
+	}
+
+	senderLabel := "@" + senderAgent.MentionName
+	s.dispatchRoomTargets(room, senderLabel, agents, nextTargets, allMsgs, completedMsg, nil)
 }
 
 func (s *Server) HandleRoomMessages(w http.ResponseWriter, r *http.Request) {
@@ -1009,111 +1324,7 @@ func (s *Server) HandleRoomMessages(w http.ResponseWriter, r *http.Request) {
 	}
 
 	allMsgs, _ := s.broker.sqlite.listRoomMessages(roomID, 200)
-	dispatchedDevices := make(map[string]bool)
-
-	for idx, tg := range targets {
-		replyTime := now.Add(time.Duration(idx+1) * time.Microsecond)
-		online, _, _ := s.broker.DeviceStatus(tg.DeviceID)
-		if !online {
-			_ = s.broker.sqlite.insertRoomMessage(proto.RoomMessage{
-				ID:               randomRoomToken("rmsg-", 8),
-				RoomID:           roomID,
-				Kind:             "agent_reply",
-				SenderType:       "agent",
-				SenderAgentID:    tg.ID,
-				SenderName:       "@" + tg.MentionName,
-				SenderEngine:     tg.Engine,
-				ReplyToMessageID: userMsg.ID,
-				TargetAgentID:    tg.ID,
-				Status:           "failed",
-				Content:          "",
-				Error:            fmt.Sprintf("%s 的设备当前离线，无法响应", tg.OwnerName),
-				CreatedAt:        replyTime,
-				UpdatedAt:        replyTime,
-			})
-			continue
-		}
-
-		allowed, curCount, maxLim, reserveErr := s.broker.sqlite.tryReserveRoomAgentReply(roomID, tg.ID, userMsg.ID)
-		if reserveErr == nil && !allowed {
-			_ = s.broker.sqlite.insertRoomMessage(proto.RoomMessage{
-				ID:               randomRoomToken("rmsg-", 8),
-				RoomID:           roomID,
-				Kind:             "agent_reply",
-				SenderType:       "agent",
-				SenderAgentID:    tg.ID,
-				SenderName:       "@" + tg.MentionName,
-				SenderEngine:     tg.Engine,
-				ReplyToMessageID: userMsg.ID,
-				TargetAgentID:    tg.ID,
-				Status:           "failed",
-				Content:          "",
-				Error:            fmt.Sprintf("已达到主人设置的最多回复上限（%d/%d 次），请联系 @%s 主人调高上限或重置次数", curCount, maxLim, tg.MentionName),
-				CreatedAt:        replyTime,
-				UpdatedAt:        replyTime,
-			})
-			continue
-		}
-
-		replyMsg := proto.RoomMessage{
-			ID:               randomRoomToken("rmsg-", 8),
-			RoomID:           roomID,
-			Kind:             "agent_reply",
-			SenderType:       "agent",
-			SenderAgentID:    tg.ID,
-			SenderName:       "@" + tg.MentionName,
-			SenderEngine:     tg.Engine,
-			ReplyToMessageID: userMsg.ID,
-			TargetAgentID:    tg.ID,
-			Status:           "pending",
-			Content:          "",
-			CreatedAt:        replyTime,
-			UpdatedAt:        replyTime,
-		}
-		if err := s.broker.sqlite.insertRoomMessage(replyMsg); err != nil {
-			continue
-		}
-
-		prompt := buildRoomAgentPrompt(*room, tg, member.DisplayName, allMsgs, userMsg)
-		localTaskID := tg.LocalTaskID
-		s.broker.mu.Lock()
-		if localTaskID != "" && s.broker.isTaskDeletedLocked(tg.DeviceID, &proto.Task{ID: localTaskID}) {
-			localTaskID = ""
-		}
-
-		// 注意：repo 与 approvalMode 必须强制取自设备主人在 RoomAgent 中的配置，严禁由提问者覆盖
-		cmd := &proto.ActionCommand{
-			ID:        randomRoomToken("act-room-", 6),
-			TaskID:    localTaskID,
-			Action:    "room_prompt",
-			Status:    "pending",
-			CreatedAt: time.Now(),
-			Payload: map[string]any{
-				"roomId":         roomID,
-				"roomName":       room.Name,
-				"replyMessageId": replyMsg.ID,
-				"agentId":        tg.ID,
-				"mentionName":    tg.MentionName,
-				"senderName":     member.DisplayName,
-				"prompt":         prompt,
-				"engine":         tg.Engine,
-				"model":          tg.Model,
-				"repo":           tg.RepoName,
-				"approvalMode":   normalizeRoomApprovalMode(tg.ApprovalMode),
-				"localTaskId":    localTaskID,
-				"attachments":    attachments,
-			},
-		}
-		s.broker.pendingActions[tg.DeviceID] = append(s.broker.pendingActions[tg.DeviceID], cmd)
-		s.broker.actionHistory[cmd.ID] = cmd
-		s.broker.persistDeviceLocked(tg.DeviceID, true)
-		s.broker.mu.Unlock()
-		dispatchedDevices[tg.DeviceID] = true
-	}
-
-	for devID := range dispatchedDevices {
-		s.broker.NotifyDeviceAction(devID)
-	}
+	s.dispatchRoomTargets(room, member.DisplayName, agents, targets, allMsgs, userMsg, attachments)
 	s.broker.NotifyRoomEvent(roomID, "message")
 
 	snap, err := s.buildRoomSnapshot(roomID, sess)
@@ -1350,9 +1561,13 @@ func (s *Server) HandleRoomCallback(w http.ResponseWriter, r *http.Request) {
 		errMsg = ""
 	}
 
-	if _, err := s.broker.sqlite.updateRoomMessageCallback(req.RoomID, req.MessageID, req.AgentID, status, content, errMsg, time.Now()); err != nil {
+	updatedMsg, justCompleted, err := s.broker.sqlite.updateRoomMessageCallback(req.RoomID, req.MessageID, req.AgentID, status, content, errMsg, time.Now())
+	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
+	}
+	if justCompleted && updatedMsg != nil {
+		s.triggerAgentHandoffMentions(req.RoomID, ag, *updatedMsg)
 	}
 	s.broker.NotifyRoomEvent(req.RoomID, "callback_"+status)
 	writeSuccess(w, map[string]any{"ok": true})

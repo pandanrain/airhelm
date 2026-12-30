@@ -46,6 +46,11 @@ const zh: Record<string, string> = {
   'app.swUpdateDismiss': '关闭提示',
 
   'nav.rooms': 'Agent 群聊',
+  'nav.modeSwitcherAria': '切换工作模式',
+  'nav.modeConsole': '控制台',
+  'nav.modeRooms': '群聊',
+  'nav.switchToRooms': '切换到 Agent 群聊',
+  'nav.switchToConsole': '切换到单人控制台',
   'nav.settings': '设置',
   'nav.backToConsole': '返回控制台',
   'nav.backToRooms': '返回群聊列表',
