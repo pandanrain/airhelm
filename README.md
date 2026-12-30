@@ -20,7 +20,7 @@ Run on your computer as a **Desktop App** or **CLI daemon**, then pair your **ph
 
 ## Mobile Companion Preview
 
-https://github.com/user-attachments/assets/c6cd5a76-5ef3-4184-b602-6e39d590deae
+https://github.com/user-attachments/assets/3730414f-1e17-4d5d-b153-c6c76fc34c3c
 
 ---
 
