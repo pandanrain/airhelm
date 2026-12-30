@@ -1273,6 +1273,51 @@ func (ps *PairingStore) ListDeviceSessions(deviceID string) []proto.PairedSessio
 	return list
 }
 
+// OwnerPeerSessionIDs returns sess.SessionID plus any other active sessions that
+// share at least one owner-granted device with sess (excluding restricted share grants).
+// This allows a user's desktop browser and mobile browser paired to the same owned
+// machine to seamlessly share room memberships and room-agent management.
+func (ps *PairingStore) OwnerPeerSessionIDs(sess *SessionRecord) []string {
+	if sess == nil || sess.SessionID == "" {
+		return nil
+	}
+	seen := map[string]bool{sess.SessionID: true}
+	out := []string{sess.SessionID}
+	if ps == nil {
+		return out
+	}
+
+	nowUnix := time.Now().Unix()
+	ownedDevices := make(map[string]bool)
+	for _, devID := range sess.DeviceIDs {
+		if devID != "" && sess.IsDeviceOwner(devID) {
+			ownedDevices[devID] = true
+		}
+	}
+	if len(ownedDevices) == 0 {
+		return out
+	}
+
+	ps.mu.RLock()
+	defer ps.mu.RUnlock()
+	for sid, peer := range ps.sessions {
+		if peer == nil || sid == "" || seen[sid] {
+			continue
+		}
+		if peer.LastActiveAt > 0 && nowUnix-peer.LastActiveAt > int64(sessionTTL.Seconds()) {
+			continue
+		}
+		for _, devID := range peer.DeviceIDs {
+			if ownedDevices[devID] && peer.IsDeviceOwner(devID) && !peer.isGrantExpired(devID, nowUnix) {
+				seen[sid] = true
+				out = append(out, sid)
+				break
+			}
+		}
+	}
+	return out
+}
+
 // ListSessionPeers returns all active browser/mobile sessions that share any owned device
 // (or the specified targetDeviceID) with currentSession, marking Current=true on the caller.
 func (ps *PairingStore) ListSessionPeers(currentSession *SessionRecord, targetDeviceID string) []proto.PairedSessionSummary {

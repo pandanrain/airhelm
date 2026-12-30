@@ -157,6 +157,43 @@ func (b *Broker) NotifyRoomEvent(roomID, reason string) {
 	}
 }
 
+func (s *Server) roomPeerSessionIDs(sess *SessionRecord) []string {
+	if sess == nil || sess.SessionID == "" {
+		return nil
+	}
+	if s.pairing == nil {
+		return []string{sess.SessionID}
+	}
+	return s.pairing.OwnerPeerSessionIDs(sess)
+}
+
+func roomPeerSessionSet(peerIDs []string) map[string]bool {
+	set := make(map[string]bool, len(peerIDs))
+	for _, id := range peerIDs {
+		if id != "" {
+			set[id] = true
+		}
+	}
+	return set
+}
+
+// findRoomMemberForSessions 在房间成员列表中查找当前会话或其同设备 owner peer 会话对应的成员记录；
+// 优先匹配精确的 currentSessionID，其次优先匹配 role=="owner" 的 peer 记录。
+func findRoomMemberForSessions(members []proto.RoomMember, currentSessionID string, peerSet map[string]bool) *proto.RoomMember {
+	var fallback *proto.RoomMember
+	for i := range members {
+		if members[i].SessionID == currentSessionID {
+			return &members[i]
+		}
+		if peerSet[members[i].SessionID] {
+			if fallback == nil || (fallback.Role != "owner" && members[i].Role == "owner") {
+				fallback = &members[i]
+			}
+		}
+	}
+	return fallback
+}
+
 func (s *Server) buildRoomSnapshot(roomID string, sess *SessionRecord) (*proto.RoomSnapshot, error) {
 	if s.broker == nil || s.broker.sqlite == nil {
 		return nil, errors.New("room store unavailable")
@@ -169,13 +206,8 @@ func (s *Server) buildRoomSnapshot(roomID string, sess *SessionRecord) (*proto.R
 	if err != nil {
 		return nil, err
 	}
-	var myMember *proto.RoomMember
-	for i := range members {
-		if members[i].SessionID == sess.SessionID {
-			myMember = &members[i]
-			break
-		}
-	}
+	peerSet := roomPeerSessionSet(s.roomPeerSessionIDs(sess))
+	myMember := findRoomMemberForSessions(members, sess.SessionID, peerSet)
 	if myMember == nil {
 		return nil, errors.New("forbidden: not a member of this room")
 	}
@@ -193,7 +225,9 @@ func (s *Server) buildRoomSnapshot(roomID string, sess *SessionRecord) (*proto.R
 		} else if agents[i].DeviceName == "" && hostname != "" {
 			agents[i].DeviceName = hostname
 		}
-		if agents[i].OwnerSessionID != sess.SessionID {
+		if peerSet[agents[i].OwnerSessionID] {
+			agents[i].OwnerSessionID = myMember.SessionID
+		} else {
 			agents[i].MaxReplies = 0
 			agents[i].ReplyCount = 0
 		}
@@ -218,7 +252,7 @@ func (s *Server) buildRoomSnapshot(roomID string, sess *SessionRecord) (*proto.R
 		Members:       members,
 		Agents:        agents,
 		Messages:      messages,
-		MySessionID:   sess.SessionID,
+		MySessionID:   myMember.SessionID,
 		MyRole:        myMember.Role,
 		MyDisplayName: myMember.DisplayName,
 	}, nil
@@ -236,7 +270,9 @@ func (s *Server) HandleRooms(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet:
-		rooms, err := s.broker.sqlite.listRoomsForSession(sess.SessionID)
+		peerIDs := s.roomPeerSessionIDs(sess)
+		peerSet := roomPeerSessionSet(peerIDs)
+		rooms, err := s.broker.sqlite.listRoomsForSessions(peerIDs)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -265,12 +301,9 @@ func (s *Server) HandleRooms(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			var myRole, myName string
-			for _, mem := range members {
-				if mem.SessionID == sess.SessionID {
-					myRole = mem.Role
-					myName = mem.DisplayName
-					break
-				}
+			if mem := findRoomMemberForSessions(members, sess.SessionID, peerSet); mem != nil {
+				myRole = mem.Role
+				myName = mem.DisplayName
 			}
 			summaries = append(summaries, proto.RoomSummary{
 				Room:             rm,
@@ -381,7 +414,13 @@ func (s *Server) HandleRoomJoin(w http.ResponseWriter, r *http.Request) {
 	}
 	s.pairing.ClearPairFailures(r)
 
-	existing, _ := s.broker.sqlite.getRoomMember(room.ID, sess.SessionID)
+	members, _ := s.broker.sqlite.listRoomMembers(room.ID)
+	peerSet := roomPeerSessionSet(s.roomPeerSessionIDs(sess))
+	existing := findRoomMemberForSessions(members, sess.SessionID, peerSet)
+	memberSessionID := sess.SessionID
+	if existing != nil {
+		memberSessionID = existing.SessionID
+	}
 	displayName := strings.TrimSpace(req.DisplayName)
 	if displayName == "" {
 		if existing != nil && existing.DisplayName != "" {
@@ -397,7 +436,7 @@ func (s *Server) HandleRoomJoin(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	if err := s.broker.sqlite.upsertRoomMember(proto.RoomMember{
 		RoomID:      room.ID,
-		SessionID:   sess.SessionID,
+		SessionID:   memberSessionID,
 		DisplayName: displayName,
 		Role:        role,
 		JoinedAt:    now,
@@ -543,7 +582,9 @@ func (s *Server) HandleRoomAgents(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "缺少 roomId")
 			return
 		}
-		member, err := s.broker.sqlite.getRoomMember(roomID, sess.SessionID)
+		members, err := s.broker.sqlite.listRoomMembers(roomID)
+		peerSet := roomPeerSessionSet(s.roomPeerSessionIDs(sess))
+		member := findRoomMemberForSessions(members, sess.SessionID, peerSet)
 		if err != nil || member == nil {
 			writeError(w, http.StatusForbidden, "你不是该群聊成员")
 			return
@@ -586,7 +627,7 @@ func (s *Server) HandleRoomAgents(w http.ResponseWriter, r *http.Request) {
 		agent := proto.RoomAgent{
 			ID:             randomRoomToken("rag-", 8),
 			RoomID:         roomID,
-			OwnerSessionID: sess.SessionID,
+			OwnerSessionID: member.SessionID,
 			OwnerName:      member.DisplayName,
 			DeviceID:       deviceID,
 			DeviceName:     devName,
@@ -644,7 +685,8 @@ func (s *Server) HandleRoomAgents(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "未找到该群 Agent")
 			return
 		}
-		if existing.OwnerSessionID != sess.SessionID {
+		peerSet := roomPeerSessionSet(s.roomPeerSessionIDs(sess))
+		if !peerSet[existing.OwnerSessionID] {
 			writeError(w, http.StatusForbidden, "仅设备主人本人可以修改自己在群内的 Agent 权限或配置")
 			return
 		}
@@ -701,7 +743,9 @@ func (s *Server) HandleRoomAgents(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "缺少 roomId 或 agentId")
 			return
 		}
-		member, err := s.broker.sqlite.getRoomMember(roomID, sess.SessionID)
+		members, err := s.broker.sqlite.listRoomMembers(roomID)
+		peerSet := roomPeerSessionSet(s.roomPeerSessionIDs(sess))
+		member := findRoomMemberForSessions(members, sess.SessionID, peerSet)
 		if err != nil || member == nil {
 			writeError(w, http.StatusForbidden, "你不是该群聊成员")
 			return
@@ -711,7 +755,7 @@ func (s *Server) HandleRoomAgents(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "未找到该群 Agent")
 			return
 		}
-		if existing.OwnerSessionID != sess.SessionID && member.Role != "owner" {
+		if !peerSet[existing.OwnerSessionID] && member.Role != "owner" {
 			writeError(w, http.StatusForbidden, "无权移除其他成员的 Agent")
 			return
 		}
@@ -904,7 +948,9 @@ func (s *Server) HandleRoomMessages(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "群聊不存在")
 		return
 	}
-	member, err := s.broker.sqlite.getRoomMember(roomID, sess.SessionID)
+	members, err := s.broker.sqlite.listRoomMembers(roomID)
+	peerSet := roomPeerSessionSet(s.roomPeerSessionIDs(sess))
+	member := findRoomMemberForSessions(members, sess.SessionID, peerSet)
 	if err != nil || member == nil {
 		writeError(w, http.StatusForbidden, "你不是该群聊成员")
 		return
@@ -1154,7 +1200,10 @@ func (s *Server) HandleRoomLeave(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "缺少 roomId")
 		return
 	}
-	member, err := s.broker.sqlite.getRoomMember(roomID, sess.SessionID)
+	peerIDs := s.roomPeerSessionIDs(sess)
+	peerSet := roomPeerSessionSet(peerIDs)
+	members, err := s.broker.sqlite.listRoomMembers(roomID)
+	member := findRoomMemberForSessions(members, sess.SessionID, peerSet)
 	if err != nil || member == nil {
 		writeError(w, http.StatusForbidden, "你不是该群聊成员")
 		return
@@ -1170,7 +1219,7 @@ func (s *Server) HandleRoomLeave(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:  now,
 		UpdatedAt:  now,
 	})
-	dissolved, assetKeys, err := s.broker.sqlite.leaveOrDeleteRoom(roomID, sess.SessionID)
+	dissolved, assetKeys, err := s.broker.sqlite.leaveOrDeleteRoomForSessions(roomID, peerIDs)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -1212,8 +1261,10 @@ func (s *Server) HandleRoomDissolve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	isAdmin := s.pairing != nil && s.pairing.IsAdminSession(sess.SessionID)
-	member, _ := s.broker.sqlite.getRoomMember(roomID, sess.SessionID)
-	isOwner := room.CreatedBySessionID == sess.SessionID || (member != nil && member.Role == "owner")
+	peerSet := roomPeerSessionSet(s.roomPeerSessionIDs(sess))
+	members, _ := s.broker.sqlite.listRoomMembers(roomID)
+	member := findRoomMemberForSessions(members, sess.SessionID, peerSet)
+	isOwner := peerSet[room.CreatedBySessionID] || (member != nil && member.Role == "owner")
 	if !isOwner && !isAdmin {
 		writeError(w, http.StatusForbidden, "仅群主或管理员可解散群聊")
 		return
