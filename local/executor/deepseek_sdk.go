@@ -55,14 +55,13 @@ func prepareChildCommandEnvAndDir(baseEnv []string, task *model.Task, nativeCont
 		"AIRHELM_SOCKET="+daemonipc.GetSocketPath(),
 	)
 
-	dir = task.WorktreePath
-	if dir == "" {
-		if task.RepoPath != "" {
-			dir = task.RepoPath
-		} else {
-			dir = paths.TaskSessionDir(task.ID)
-			_ = os.MkdirAll(dir, 0755)
-		}
+	dir = strings.TrimSpace(task.WorktreePath)
+	if !isExistingDir(dir) {
+		dir = strings.TrimSpace(task.RepoPath)
+	}
+	if !isExistingDir(dir) {
+		dir = paths.TaskSessionDir(task.ID)
+		_ = os.MkdirAll(dir, 0755)
 	}
 	return env, dir, cleanup
 }
@@ -333,7 +332,7 @@ func (m *ExecutorManager) executeDeepSeekSDK(
 	if err := cmd.Start(); err != nil {
 		_ = stdinPipe.Close()
 		combinedCleanup()
-		return fmt.Errorf("启动模型进程 (deepseek) 失败: %v", err)
+		return fmt.Errorf("启动模型进程 (deepseek) 失败 (dir=%s): %v", cmd.Dir, err)
 	}
 
 	pgid, err := syscall.Getpgid(cmd.Process.Pid)

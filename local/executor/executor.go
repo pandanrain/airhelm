@@ -22,6 +22,7 @@ import (
 	"github.com/pandanrain/airhelm/local/engines"
 	"github.com/pandanrain/airhelm/local/hubclient"
 	"github.com/pandanrain/airhelm/local/model"
+	"github.com/pandanrain/airhelm/local/paths"
 	"github.com/pandanrain/airhelm/local/safego"
 	"github.com/pandanrain/airhelm/local/store"
 	"github.com/pandanrain/airhelm/local/worktree"
@@ -914,7 +915,7 @@ func (m *ExecutorManager) executeInternal(task *model.Task, interactive bool, cf
 	if err := cmd.Start(); err != nil {
 		combinedCleanup()
 		m.mu.Unlock()
-		return fmt.Errorf("启动模型进程 (%s) 失败: %v", engine, err)
+		return fmt.Errorf("启动模型进程 (%s) 失败 (dir=%s): %v", engine, cmd.Dir, err)
 	}
 
 	if nativeContinuation {
@@ -1287,32 +1288,66 @@ func (m *ExecutorManager) KillAllRemainingProcesses() {
 	m.processes = make(map[string]*ProcessInstance)
 }
 
-// resolveWorkspacePath 原生对齐桌面 App 习惯：直接定位真实主项目根目录，零 Worktree 开销与磁盘垃圾
+func isExistingDir(p string) bool {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return false
+	}
+	fi, err := os.Stat(p)
+	return err == nil && fi.IsDir()
+}
+
+// resolveWorkspacePath 原生对齐桌面 App 习惯：绑了仓库直接定位真实项目根目录，
+// 未绑定仓库（纯聊天/房间助手）或目录不存在时回退到自动创建的独立会话目录，不依赖 ~/workspace。
 func resolveWorkspacePath(task *model.Task, cfg *config.AgentConfig) string {
-	if task.RepoPath != "" {
-		if fi, err := os.Stat(task.RepoPath); err == nil && fi.IsDir() {
+	if task != nil {
+		if isExistingDir(task.RepoPath) {
 			return task.RepoPath
 		}
-	}
-	if task.WorktreePath != "" {
-		if fi, err := os.Stat(task.WorktreePath); err == nil && fi.IsDir() {
+		if isExistingDir(task.WorktreePath) {
 			return task.WorktreePath
 		}
 	}
 
-	workspaceRoot := cfg.WorkspaceRoot
-	if workspaceRoot == "" {
-		home, _ := os.UserHomeDir()
-		workspaceRoot = filepath.Join(home, "www", "workspace")
+	workspaceRoot := ""
+	if cfg != nil {
+		workspaceRoot = strings.TrimSpace(cfg.WorkspaceRoot)
 	}
 
-	if task.RepoName != "" && task.RepoName != "未指定仓库" {
-		target := filepath.Join(workspaceRoot, task.RepoName)
-		if fi, err := os.Stat(target); err == nil && fi.IsDir() {
-			return target
+	hasRepo := task != nil &&
+		strings.TrimSpace(task.RepoName) != "" &&
+		task.RepoName != "none" &&
+		task.RepoName != "未指定仓库"
+	if hasRepo {
+		if cfg != nil && cfg.Repos != nil {
+			if rc, ok := cfg.Repos[task.RepoName]; ok && isExistingDir(rc.Path) {
+				return rc.Path
+			}
+		}
+		if workspaceRoot != "" {
+			target := filepath.Join(workspaceRoot, task.RepoName)
+			if isExistingDir(target) {
+				return target
+			}
+		}
+		if isExistingDir(workspaceRoot) {
+			return workspaceRoot
 		}
 	}
-	return workspaceRoot
+
+	if task != nil && strings.TrimSpace(task.ID) != "" {
+		sessionDir := paths.TaskSessionDir(task.ID)
+		if err := os.MkdirAll(sessionDir, 0755); err == nil {
+			return sessionDir
+		}
+	}
+	if isExistingDir(workspaceRoot) {
+		return workspaceRoot
+	}
+	if home, err := os.UserHomeDir(); err == nil && isExistingDir(home) {
+		return home
+	}
+	return os.TempDir()
 }
 
 // executeCodexViaQueue 在会话已被活跃桌面进程 (ChatGPT.app) 占用时，走官方无锁消息队列注入

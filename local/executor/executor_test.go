@@ -16,7 +16,9 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/pandanrain/airhelm/local/codexclient"
+	"github.com/pandanrain/airhelm/local/config"
 	"github.com/pandanrain/airhelm/local/model"
+	"github.com/pandanrain/airhelm/local/paths"
 	"github.com/pandanrain/airhelm/local/store"
 )
 
@@ -603,5 +605,56 @@ func TestStartNativeContinuationBypassesApprovalGateInAskMode(t *testing.T) {
 	}
 	if got.Status == model.StatusWaitingApproval || got.PendingApproval != nil {
 		t.Fatalf("native continuation entered approval gate: status=%s pending=%+v", got.Status, got.PendingApproval)
+	}
+}
+
+func TestResolveWorkspacePathAndPrepareDirFallbackToSessionDir(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+	t.Setenv("AIRHELM_DIR", filepath.Join(tempHome, ".airhelm"))
+
+	missingRoot := filepath.Join(tempHome, "workspace")
+	cfg := &config.AgentConfig{WorkspaceRoot: missingRoot}
+
+	// 1. 未绑定仓库的任务（如 Room Agent/纯聊天）应直接落到自动创建的独立会话目录，不依赖 ~/workspace
+	unboundTask := &model.Task{ID: "room-unbound-1", RepoName: ""}
+	gotUnbound := resolveWorkspacePath(unboundTask, cfg)
+	wantUnbound := paths.TaskSessionDir(unboundTask.ID)
+	if gotUnbound != wantUnbound {
+		t.Fatalf("resolveWorkspacePath(unbound) = %q, want %q", gotUnbound, wantUnbound)
+	}
+	if !isExistingDir(gotUnbound) {
+		t.Fatalf("expected session dir %q to exist", gotUnbound)
+	}
+
+	// 2. 绑定了不存在的仓库且 workspace_root 也不存在时，同样安全回退到独立会话目录
+	missingRepoTask := &model.Task{ID: "missing-repo-1", RepoName: "ghost-repo"}
+	gotMissing := resolveWorkspacePath(missingRepoTask, cfg)
+	wantMissing := paths.TaskSessionDir(missingRepoTask.ID)
+	if gotMissing != wantMissing || !isExistingDir(gotMissing) {
+		t.Fatalf("resolveWorkspacePath(missing repo) = %q, want existing %q", gotMissing, wantMissing)
+	}
+
+	// 3. 绑定了已存在仓库时，优先定位真实仓库根目录
+	realRepo := filepath.Join(tempHome, "projects", "demo")
+	if err := os.MkdirAll(realRepo, 0755); err != nil {
+		t.Fatal(err)
+	}
+	cfgWithRepo := &config.AgentConfig{
+		WorkspaceRoot: missingRoot,
+		Repos:         map[string]config.RepoConfig{"demo": {Path: realRepo}},
+	}
+	boundTask := &model.Task{ID: "bound-1", RepoName: "demo"}
+	if gotBound := resolveWorkspacePath(boundTask, cfgWithRepo); gotBound != realRepo {
+		t.Fatalf("resolveWorkspacePath(bound) = %q, want %q", gotBound, realRepo)
+	}
+
+	// 4. prepareChildCommandEnvAndDir 遇到已失效的 RepoPath 时应兜底回退到独立会话目录
+	staleTask := &model.Task{ID: "stale-dir-1", RepoPath: filepath.Join(tempHome, "deleted-dir")}
+	_, dir, cleanup := prepareChildCommandEnvAndDir(os.Environ(), staleTask, false, nil)
+	defer cleanup()
+	wantStale := paths.TaskSessionDir(staleTask.ID)
+	if dir != wantStale || !isExistingDir(dir) {
+		t.Fatalf("prepareChildCommandEnvAndDir(stale) dir = %q, want existing %q", dir, wantStale)
 	}
 }
