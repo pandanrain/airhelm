@@ -88,16 +88,34 @@ func (s *brokerSQLiteStore) getRoomByInviteCode(code string) (*proto.Room, error
 }
 
 func (s *brokerSQLiteStore) listRoomsForSession(sessionID string) ([]proto.Room, error) {
-	if s == nil || s.db == nil {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, nil
+	}
+	return s.listRoomsForSessions([]string{sessionID})
+}
+
+func (s *brokerSQLiteStore) listRoomsForSessions(sessionIDs []string) ([]proto.Room, error) {
+	if s == nil || s.db == nil || len(sessionIDs) == 0 {
+		return nil, nil
+	}
+	placeholders := make([]string, 0, len(sessionIDs))
+	args := make([]any, 0, len(sessionIDs))
+	for _, sid := range sessionIDs {
+		if clean := strings.TrimSpace(sid); clean != "" {
+			placeholders = append(placeholders, "?")
+			args = append(args, clean)
+		}
+	}
+	if len(args) == 0 {
 		return nil, nil
 	}
 	rows, err := s.db.Query(`
-		SELECT r.id, r.name, r.invite_code, r.created_by_session_id, r.created_at, r.updated_at
+		SELECT DISTINCT r.id, r.name, r.invite_code, r.created_by_session_id, r.created_at, r.updated_at
 		FROM rooms r
 		INNER JOIN room_members m ON m.room_id = r.id
-		WHERE m.session_id = ?
+		WHERE m.session_id IN (`+strings.Join(placeholders, ",")+`)
 		ORDER BY r.updated_at DESC
-	`, sessionID)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -629,19 +647,37 @@ func (s *brokerSQLiteStore) deleteRoomByID(roomID string) ([]string, error) {
 }
 
 func (s *brokerSQLiteStore) leaveOrDeleteRoom(roomID, sessionID string) (bool, []string, error) {
+	return s.leaveOrDeleteRoomForSessions(roomID, []string{sessionID})
+}
+
+func (s *brokerSQLiteStore) leaveOrDeleteRoomForSessions(roomID string, sessionIDs []string) (bool, []string, error) {
 	if s == nil || s.db == nil {
 		return false, nil, errors.New("sqlite store unavailable")
 	}
+	placeholders := make([]string, 0, len(sessionIDs))
+	args := make([]any, 0, len(sessionIDs)+1)
+	args = append(args, roomID)
+	for _, sid := range sessionIDs {
+		if clean := strings.TrimSpace(sid); clean != "" {
+			placeholders = append(placeholders, "?")
+			args = append(args, clean)
+		}
+	}
+	if len(placeholders) == 0 {
+		return false, nil, nil
+	}
+	inClause := strings.Join(placeholders, ",")
+
 	tx, err := s.db.Begin()
 	if err != nil {
 		return false, nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.Exec(`DELETE FROM room_agents WHERE room_id = ? AND owner_session_id = ?`, roomID, sessionID); err != nil {
+	if _, err := tx.Exec(`DELETE FROM room_agents WHERE room_id = ? AND owner_session_id IN (`+inClause+`)`, args...); err != nil {
 		return false, nil, err
 	}
-	if _, err := tx.Exec(`DELETE FROM room_members WHERE room_id = ? AND session_id = ?`, roomID, sessionID); err != nil {
+	if _, err := tx.Exec(`DELETE FROM room_members WHERE room_id = ? AND session_id IN (`+inClause+`)`, args...); err != nil {
 		return false, nil, err
 	}
 	var remaining int
@@ -694,7 +730,26 @@ func (s *brokerSQLiteStore) registerRoomAssets(roomID string, keys []string) err
 }
 
 func (s *brokerSQLiteStore) canSessionAccessRoomAsset(key, sessionID string) bool {
-	if s == nil || s.db == nil || key == "" || sessionID == "" {
+	if strings.TrimSpace(sessionID) == "" {
+		return false
+	}
+	return s.canSessionsAccessRoomAsset(key, []string{sessionID})
+}
+
+func (s *brokerSQLiteStore) canSessionsAccessRoomAsset(key string, sessionIDs []string) bool {
+	if s == nil || s.db == nil || key == "" || len(sessionIDs) == 0 {
+		return false
+	}
+	placeholders := make([]string, 0, len(sessionIDs))
+	args := make([]any, 0, len(sessionIDs)+1)
+	args = append(args, key)
+	for _, sid := range sessionIDs {
+		if clean := strings.TrimSpace(sid); clean != "" {
+			placeholders = append(placeholders, "?")
+			args = append(args, clean)
+		}
+	}
+	if len(placeholders) == 0 {
 		return false
 	}
 	var hit int
@@ -702,9 +757,9 @@ func (s *brokerSQLiteStore) canSessionAccessRoomAsset(key, sessionID string) boo
 		SELECT 1
 		FROM room_assets a
 		INNER JOIN room_members m ON m.room_id = a.room_id
-		WHERE a.asset_key = ? AND m.session_id = ?
+		WHERE a.asset_key = ? AND m.session_id IN (`+strings.Join(placeholders, ",")+`)
 		LIMIT 1
-	`, key, sessionID).Scan(&hit)
+	`, args...).Scan(&hit)
 	return err == nil && hit == 1
 }
 

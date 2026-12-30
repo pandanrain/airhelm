@@ -968,3 +968,260 @@ func TestDissolveRoomOwnerAndAdminPermissions(t *testing.T) {
 		t.Fatalf("expected room2 deleted by admin, got err=%v", err)
 	}
 }
+
+func TestRoomSyncAcrossOwnerPeerSessionsAndShareIsolation(t *testing.T) {
+	srv := New(Config{
+		DataDir: t.TempDir(),
+		BinDir:  t.TempDir(),
+	})
+	defer srv.Close()
+
+	mux := http.NewServeMux()
+	srv.RegisterRoutes(mux)
+
+	const devOwner = "sync-dev-owner"
+	const secretOwner = "secret-sync-owner-0123456789abcdef"
+
+	// 1. Desktop pairs as owner
+	tokenDesktop := pairTestDeviceAndSession(t, mux, devOwner, "My-Mac", secretOwner, "Mac桌面端")
+	desktopSessID, _, _ := strings.Cut(tokenDesktop, ".")
+
+	// 2. Desktop creates a room, uploads an image, sends a message, and binds @myBot
+	createBody, _ := json.Marshal(proto.CreateRoomRequest{Name: "多端同步测试群", DisplayName: "我"})
+	createReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms", bytes.NewReader(createBody))
+	createReq.Header.Set("Authorization", "Bearer "+tokenDesktop)
+	createRec := httptest.NewRecorder()
+	mux.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusOK {
+		t.Fatalf("desktop create room failed: %d %s", createRec.Code, createRec.Body.String())
+	}
+	var createResp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(createRec.Body.Bytes(), &createResp)
+	roomID := createResp.Data.Room.ID
+	inviteCode := createResp.Data.Room.InviteCode
+
+	var mp bytes.Buffer
+	mw := multipart.NewWriter(&mp)
+	_ = mw.WriteField("taskId", "room_"+roomID)
+	fw, _ := mw.CreateFormFile("file", "sync.png")
+	_, _ = fw.Write([]byte("sync-png-bytes"))
+	_ = mw.Close()
+
+	upReq := httptest.NewRequest(http.MethodPost, "/api/agent/assets/upload", &mp)
+	upReq.Header.Set("Authorization", "Bearer "+tokenDesktop)
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upRec := httptest.NewRecorder()
+	mux.ServeHTTP(upRec, upReq)
+	if upRec.Code != http.StatusOK {
+		t.Fatalf("desktop upload failed: %d %s", upRec.Code, upRec.Body.String())
+	}
+	var upResp struct {
+		Data proto.TaskAttachment `json:"data"`
+	}
+	_ = json.Unmarshal(upRec.Body.Bytes(), &upResp)
+
+	msgBody, _ := json.Marshal(proto.SendRoomMessageRequest{
+		Content:     "桌面端发图",
+		Attachments: []proto.TaskAttachment{upResp.Data},
+	})
+	msgReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/messages?roomId="+roomID, bytes.NewReader(msgBody))
+	msgReq.Header.Set("Authorization", "Bearer "+tokenDesktop)
+	msgRec := httptest.NewRecorder()
+	mux.ServeHTTP(msgRec, msgReq)
+	if msgRec.Code != http.StatusOK {
+		t.Fatalf("desktop send message failed: %d %s", msgRec.Code, msgRec.Body.String())
+	}
+
+	bindBody, _ := json.Marshal(proto.BindRoomAgentRequest{
+		DeviceID:    devOwner,
+		MentionName: "myBot",
+		Engine:      "codex",
+		MaxReplies:  5,
+	})
+	bindReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/agents?roomId="+roomID, bytes.NewReader(bindBody))
+	bindReq.Header.Set("Authorization", "Bearer "+tokenDesktop)
+	bindRec := httptest.NewRecorder()
+	mux.ServeHTTP(bindRec, bindReq)
+	if bindRec.Code != http.StatusOK {
+		t.Fatalf("desktop bind agent failed: %d %s", bindRec.Code, bindRec.Body.String())
+	}
+	var bindResp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(bindRec.Body.Bytes(), &bindResp)
+	agentID := bindResp.Data.Agents[0].ID
+
+	// 3. Mobile pairs as owner to the same device
+	tokenMobile := pairTestDeviceAndSession(t, mux, devOwner, "My-Mac", secretOwner, "iPhone手机端")
+
+	// 4. Restricted share session pairs to the same device
+	shareStartBody, _ := json.Marshal(proto.PairStartRequest{
+		DeviceID: devOwner,
+		Hostname: "My-Mac",
+		ShareGrant: &proto.DeviceGrant{
+			Role:            "share",
+			ApprovalCeiling: "read-only",
+		},
+	})
+	shareStartReq := httptest.NewRequest(http.MethodPost, "/api/agent/pair/start", bytes.NewReader(shareStartBody))
+	shareStartReq.Header.Set("X-Agent-Device-ID", devOwner)
+	shareStartReq.Header.Set("Authorization", "Bearer "+secretOwner)
+	shareStartRec := httptest.NewRecorder()
+	mux.ServeHTTP(shareStartRec, shareStartReq)
+	if shareStartRec.Code != http.StatusOK {
+		t.Fatalf("share pair start failed: %d %s", shareStartRec.Code, shareStartRec.Body.String())
+	}
+	var shareStartResp struct {
+		Data proto.PairStartResponse `json:"data"`
+	}
+	_ = json.Unmarshal(shareStartRec.Body.Bytes(), &shareStartResp)
+
+	shareConfirmBody, _ := json.Marshal(proto.PairConfirmRequest{Code: shareStartResp.Data.Code, Label: "受限分享端"})
+	shareConfirmReq := httptest.NewRequest(http.MethodPost, "/api/agent/pair/confirm", bytes.NewReader(shareConfirmBody))
+	shareConfirmRec := httptest.NewRecorder()
+	mux.ServeHTTP(shareConfirmRec, shareConfirmReq)
+	if shareConfirmRec.Code != http.StatusOK {
+		t.Fatalf("share pair confirm failed: %d %s", shareConfirmRec.Code, shareConfirmRec.Body.String())
+	}
+	var shareConfirmResp struct {
+		Data proto.PairConfirmResponse `json:"data"`
+	}
+	_ = json.Unmarshal(shareConfirmRec.Body.Bytes(), &shareConfirmResp)
+	tokenShare := shareConfirmResp.Data.SessionToken
+
+	// 5. Mobile sees the room in GET /api/agent/rooms automatically
+	listReq := httptest.NewRequest(http.MethodGet, "/api/agent/rooms", nil)
+	listReq.Header.Set("Authorization", "Bearer "+tokenMobile)
+	listRec := httptest.NewRecorder()
+	mux.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("mobile list rooms failed: %d %s", listRec.Code, listRec.Body.String())
+	}
+	var listResp struct {
+		Data struct {
+			Rooms []proto.RoomSummary `json:"rooms"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(listRec.Body.Bytes(), &listResp)
+	if len(listResp.Data.Rooms) != 1 || listResp.Data.Rooms[0].Room.ID != roomID || listResp.Data.Rooms[0].MyRole != "owner" {
+		t.Fatalf("expected mobile to see synced owner room %s, got %+v", roomID, listResp.Data.Rooms)
+	}
+
+	// 6. Mobile gets canonical MySessionID & normalized OwnerSessionID + unredacted MaxReplies
+	detailReq := httptest.NewRequest(http.MethodGet, "/api/agent/rooms/detail?id="+roomID, nil)
+	detailReq.Header.Set("Authorization", "Bearer "+tokenMobile)
+	detailRec := httptest.NewRecorder()
+	mux.ServeHTTP(detailRec, detailReq)
+	if detailRec.Code != http.StatusOK {
+		t.Fatalf("mobile room detail failed: %d %s", detailRec.Code, detailRec.Body.String())
+	}
+	var detailResp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(detailRec.Body.Bytes(), &detailResp)
+	if detailResp.Data.MySessionID != desktopSessID || detailResp.Data.MyRole != "owner" {
+		t.Fatalf("expected canonical MySessionID=%s MyRole=owner, got %q / %q", desktopSessID, detailResp.Data.MySessionID, detailResp.Data.MyRole)
+	}
+	if len(detailResp.Data.Agents) != 1 || detailResp.Data.Agents[0].OwnerSessionID != desktopSessID || detailResp.Data.Agents[0].MaxReplies != 5 {
+		t.Fatalf("expected mobile to see normalized owner agent with maxReplies=5, got %+v", detailResp.Data.Agents)
+	}
+
+	// 7. Mobile can view room image asset
+	viewURL := "/api/agent/assets/view?key=" + url.QueryEscape(upResp.Data.Key)
+	viewMobileReq := httptest.NewRequest(http.MethodGet, viewURL, nil)
+	viewMobileReq.Header.Set("Authorization", "Bearer "+tokenMobile)
+	viewMobileRec := httptest.NewRecorder()
+	mux.ServeHTTP(viewMobileRec, viewMobileReq)
+	if viewMobileRec.Code != http.StatusOK {
+		t.Fatalf("expected mobile to view room image (200), got %d", viewMobileRec.Code)
+	}
+
+	// 8. Mobile joining via invite code reuses existing member row instead of duplicating
+	joinBody, _ := json.Marshal(proto.JoinRoomRequest{InviteCode: inviteCode})
+	joinReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/join", bytes.NewReader(joinBody))
+	joinReq.Header.Set("Authorization", "Bearer "+tokenMobile)
+	joinRec := httptest.NewRecorder()
+	mux.ServeHTTP(joinRec, joinReq)
+	if joinRec.Code != http.StatusOK {
+		t.Fatalf("mobile join failed: %d %s", joinRec.Code, joinRec.Body.String())
+	}
+	var joinResp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(joinRec.Body.Bytes(), &joinResp)
+	if len(joinResp.Data.Members) != 1 {
+		t.Fatalf("expected no duplicate member row when mobile joins existing room, got %d members", len(joinResp.Data.Members))
+	}
+
+	// 9. Mobile can PATCH agent bound on desktop and send messages
+	patchBody, _ := json.Marshal(proto.UpdateRoomAgentRequest{AgentID: agentID, ApprovalMode: "ask"})
+	patchReq := httptest.NewRequest(http.MethodPatch, "/api/agent/rooms/agents?roomId="+roomID, bytes.NewReader(patchBody))
+	patchReq.Header.Set("Authorization", "Bearer "+tokenMobile)
+	patchRec := httptest.NewRecorder()
+	mux.ServeHTTP(patchRec, patchReq)
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("mobile patch agent failed: %d %s", patchRec.Code, patchRec.Body.String())
+	}
+
+	mMsgBody, _ := json.Marshal(proto.SendRoomMessageRequest{Content: "手机端发消息"})
+	mMsgReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/messages?roomId="+roomID, bytes.NewReader(mMsgBody))
+	mMsgReq.Header.Set("Authorization", "Bearer "+tokenMobile)
+	mMsgRec := httptest.NewRecorder()
+	mux.ServeHTTP(mMsgRec, mMsgReq)
+	if mMsgRec.Code != http.StatusOK {
+		t.Fatalf("mobile send message failed: %d %s", mMsgRec.Code, mMsgRec.Body.String())
+	}
+
+	// 10. Restricted share session must NOT inherit owner rooms, detail, asset, or dissolve permission
+	shareListReq := httptest.NewRequest(http.MethodGet, "/api/agent/rooms", nil)
+	shareListReq.Header.Set("Authorization", "Bearer "+tokenShare)
+	shareListRec := httptest.NewRecorder()
+	mux.ServeHTTP(shareListRec, shareListReq)
+	var shareListResp struct {
+		Data struct {
+			Rooms []proto.RoomSummary `json:"rooms"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(shareListRec.Body.Bytes(), &shareListResp)
+	if len(shareListResp.Data.Rooms) != 0 {
+		t.Fatalf("expected share session to see 0 rooms, got %d", len(shareListResp.Data.Rooms))
+	}
+
+	shareDetailReq := httptest.NewRequest(http.MethodGet, "/api/agent/rooms/detail?id="+roomID, nil)
+	shareDetailReq.Header.Set("Authorization", "Bearer "+tokenShare)
+	shareDetailRec := httptest.NewRecorder()
+	mux.ServeHTTP(shareDetailRec, shareDetailReq)
+	if shareDetailRec.Code != http.StatusForbidden {
+		t.Fatalf("expected share session 403 on room detail, got %d", shareDetailRec.Code)
+	}
+
+	shareViewReq := httptest.NewRequest(http.MethodGet, viewURL, nil)
+	shareViewReq.Header.Set("Authorization", "Bearer "+tokenShare)
+	shareViewRec := httptest.NewRecorder()
+	mux.ServeHTTP(shareViewRec, shareViewReq)
+	if shareViewRec.Code != http.StatusForbidden {
+		t.Fatalf("expected share session 403 on room asset view, got %d", shareViewRec.Code)
+	}
+
+	shareDissolveReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/dissolve?roomId="+roomID, nil)
+	shareDissolveReq.Header.Set("Authorization", "Bearer "+tokenShare)
+	shareDissolveRec := httptest.NewRecorder()
+	mux.ServeHTTP(shareDissolveRec, shareDissolveReq)
+	if shareDissolveRec.Code != http.StatusForbidden {
+		t.Fatalf("expected share session 403 on room dissolve, got %d", shareDissolveRec.Code)
+	}
+
+	// 11. Mobile owner peer can dissolve the room created on desktop
+	dissolveReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/dissolve?roomId="+roomID, nil)
+	dissolveReq.Header.Set("Authorization", "Bearer "+tokenMobile)
+	dissolveRec := httptest.NewRecorder()
+	mux.ServeHTTP(dissolveRec, dissolveReq)
+	if dissolveRec.Code != http.StatusOK {
+		t.Fatalf("expected mobile owner peer to dissolve room (200), got %d %s", dissolveRec.Code, dissolveRec.Body.String())
+	}
+	if _, err := srv.broker.sqlite.getRoomByID(roomID); !errors.Is(err, errRoomNotFound) {
+		t.Fatalf("expected room deleted after mobile dissolve, got err=%v", err)
+	}
+}

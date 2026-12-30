@@ -185,7 +185,8 @@ func (s *Server) HandleGetAssetView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if sess != nil {
-		if !s.broker.CanSessionAccessAsset(key, sess) {
+		if !s.broker.CanSessionAccessAsset(key, sess) &&
+			!(s.broker.sqlite != nil && s.broker.sqlite.canSessionsAccessRoomAsset(key, s.roomPeerSessionIDs(sess))) {
 			writeError(w, http.StatusForbidden, "越权访问: 您没有权限查看此任务附件")
 			return
 		}
