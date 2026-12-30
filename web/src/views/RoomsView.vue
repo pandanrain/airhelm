@@ -397,6 +397,9 @@ onUnmounted(() => {
 <style scoped>
 .rooms-page {
   min-height: 100vh;
+  width: 100%;
+  max-width: 100vw;
+  overflow-x: hidden;
   background: var(--agent-canvas, #f8fafc);
   color: var(--agent-text, #111827);
   display: flex;
@@ -427,6 +430,10 @@ onUnmounted(() => {
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
+  max-width: calc(100% - 170px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   margin: 0;
   font-size: 16px;
   font-weight: 600;
@@ -604,6 +611,7 @@ onUnmounted(() => {
 .room-card-meta {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   font-size: 12px;
   color: var(--agent-text-muted, #6b7280);
