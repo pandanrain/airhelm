@@ -1045,7 +1045,7 @@ const {
 }
 
 .approval-gate-badge {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.05em;
   color: #b45309;
@@ -1104,8 +1104,8 @@ const {
 }
 
 .btn-approval-approve {
-  background: #0f172a;
-  color: #ffffff;
+  background: var(--agent-cta-bg, #18181b);
+  color: var(--agent-cta-text, #ffffff);
 }
 
 .btn-approval-readonly {

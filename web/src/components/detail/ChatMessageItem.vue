@@ -958,7 +958,7 @@ function formatMsgTime(ts?: string | Date): string {
 
 .user-bubble {
   max-width: 100%;
-  background: #2563eb;
+  background: var(--theme-primary, #2563eb);
   color: #ffffff;
   padding: 10px 14px;
   border-radius: 18px 18px 4px 18px;
@@ -966,20 +966,20 @@ function formatMsgTime(ts?: string | Date): string {
   line-height: 1.5;
   word-break: break-word;
   white-space: pre-wrap;
-  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.2);
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.18);
 }
 
 .user-bubble.is-orch-report {
-  background: var(--agent-surface, #f8fafc);
-  color: var(--agent-text, #1e293b);
-  border: 1px solid rgba(99, 102, 241, 0.35);
-  box-shadow: 0 2px 8px rgba(99, 102, 241, 0.08);
+  background: var(--agent-surface, #ffffff);
+  color: var(--agent-text, #18181b);
+  border: 1px solid var(--theme-primary-border, #bfdbfe);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
 }
 
 .user-bubble.is-orch-directive {
   background: #334155;
   color: #f8fafc;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.16);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
 }
 
 .orch-msg-header {
@@ -987,12 +987,12 @@ function formatMsgTime(ts?: string | Date): string {
   align-items: center;
   gap: 4px;
   margin-bottom: 6px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11.5px;
+  padding: 3px 8px;
+  border-radius: var(--agent-radius-pill, 999px);
+  font-size: 12px;
   font-weight: 600;
-  background: rgba(99, 102, 241, 0.14);
-  color: #6366f1;
+  background: var(--theme-primary-light, #eff6ff);
+  color: var(--theme-primary-text, #1d4ed8);
 }
 
 .user-bubble.is-orch-directive .orch-msg-header {
@@ -1012,8 +1012,8 @@ function formatMsgTime(ts?: string | Date): string {
 
 .user-bubble-time {
   font-size: 11px;
-  color: var(--agent-text-quiet, #94a3b8);
-  line-height: 1;
+  color: var(--agent-text-quiet, #a1a1aa);
+  line-height: 1.3;
 }
 
 .btn-user-quick-copy {
@@ -1025,10 +1025,10 @@ function formatMsgTime(ts?: string | Date): string {
   border: 1px solid transparent;
   border-radius: 4px;
   font-size: 11px;
-  color: var(--agent-text-quiet, #94a3b8);
+  color: var(--agent-text-quiet, #a1a1aa);
   cursor: pointer;
   transition: all 0.15s ease;
-  line-height: 1;
+  line-height: 1.3;
   outline: none;
 }
 
@@ -1115,13 +1115,13 @@ function formatMsgTime(ts?: string | Date): string {
   bottom: 2px;
   background: rgba(0, 0, 0, 0.6);
   color: #ffffff;
-  width: 16px;
-  height: 16px;
-  border-radius: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 9px;
+  font-size: 11px;
   pointer-events: none;
 }
 
@@ -1386,20 +1386,20 @@ function formatMsgTime(ts?: string | Date): string {
 }
 
 .tool-sec-label {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
-  color: var(--agent-text-muted, #64748b);
+  color: var(--agent-text-muted, #71717a);
   text-transform: uppercase;
   letter-spacing: 0.5px;
 }
 
 .btn-copy-tool-output {
   background: transparent;
-  border: 1px solid var(--agent-border, #e2e8f0);
+  border: 1px solid var(--agent-border, #e4e4e7);
   border-radius: 4px;
   padding: 1px 7px;
-  font-size: 10.5px;
-  color: var(--agent-text-muted, #64748b);
+  font-size: 11px;
+  color: var(--agent-text-muted, #71717a);
   cursor: pointer;
   transition: all 0.15s ease;
   user-select: none;
@@ -1496,8 +1496,7 @@ function formatMsgTime(ts?: string | Date): string {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #3b82f6;
-  box-shadow: 0 0 6px rgba(59, 130, 246, 0.5);
+  background: var(--theme-primary, #2563eb);
   animation: stage-pulse 1.4s ease-in-out infinite;
   flex-shrink: 0;
 }
@@ -1680,11 +1679,11 @@ function formatMsgTime(ts?: string | Date): string {
 }
 
 .log-count-pill {
-  font-size: 10.5px;
-  background: var(--agent-hover, #e5e7eb);
-  color: var(--agent-text-secondary, #4b5563);
+  font-size: 11px;
+  background: var(--agent-hover, #e8eaed);
+  color: var(--agent-text-secondary, #3f3f46);
   padding: 1px 6px;
-  border-radius: 8px;
+  border-radius: var(--agent-radius-sm, 8px);
 }
 
 .worked-arrow {
@@ -1755,9 +1754,8 @@ function formatMsgTime(ts?: string | Date): string {
 }
 
 .card-failed {
-  background: var(--agent-canvas, #f8fafc);
-  border: 1px solid var(--agent-border, #e2e8f0);
-  border-left: 3px solid var(--agent-border-strong, #cbd5e1);
+  background: var(--agent-canvas, #f7f7f8);
+  border: 1px solid var(--agent-border-strong, #d4d4d8);
   padding: 10px 12px;
 }
 
@@ -1847,7 +1845,7 @@ function formatMsgTime(ts?: string | Date): string {
 
 .btn-diff-stats {
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--agent-blue-text, #2563eb);
 }
 
@@ -1959,8 +1957,8 @@ function formatMsgTime(ts?: string | Date): string {
 }
 
 .react-timestamp {
-  font-size: 11.5px;
-  color: var(--agent-text-quiet, #94a3b8);
+  font-size: 12px;
+  color: var(--agent-text-quiet, #a1a1aa);
 }
 
 </style>

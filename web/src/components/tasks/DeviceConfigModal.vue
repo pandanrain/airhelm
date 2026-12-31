@@ -875,9 +875,9 @@ async function handleSave() {
 
 .dc-hint {
   margin: 0;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.45;
-  color: var(--agent-text-muted, #6b7280);
+  color: var(--agent-text-muted, #71717a);
 }
 
 .dc-hint.is-warn {
@@ -891,20 +891,20 @@ async function handleSave() {
 }
 
 .dc-mini-btn {
-  height: 26px;
-  padding: 0 9px;
-  border-radius: 8px;
-  border: 1px solid var(--agent-border, #d1d5db);
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--agent-radius-sm, 8px);
+  border: 1px solid var(--agent-border, #e4e4e7);
   background: var(--agent-surface, #ffffff);
-  color: var(--agent-text-secondary, #374151);
-  font-size: 11.5px;
+  color: var(--agent-text-secondary, #3f3f46);
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
 }
 
 .dc-mini-btn:hover:not(:disabled) {
-  background: var(--agent-soft, #f3f4f6);
+  background: var(--agent-soft, #f1f2f4);
 }
 
 .dc-mini-btn:disabled {
@@ -914,8 +914,13 @@ async function handleSave() {
 
 .dc-mini-btn.is-primary {
   border: none;
-  background: #111827;
-  color: #ffffff;
+  background: var(--agent-cta-bg, #18181b);
+  color: var(--agent-cta-text, #ffffff);
+}
+
+.dc-mini-btn.is-primary:hover:not(:disabled) {
+  background: var(--agent-cta-bg-hover, #27272a);
+  color: var(--agent-cta-text, #ffffff);
 }
 
 /* Inline browser */
@@ -945,10 +950,10 @@ async function handleSave() {
   overflow-x: auto;
   white-space: nowrap;
   padding: 3px 8px;
-  border-radius: 8px;
-  border: 1px solid var(--agent-border, #e5e7eb);
+  border-radius: var(--agent-radius-sm, 8px);
+  border: 1px solid var(--agent-border, #e4e4e7);
   background: var(--agent-surface, #ffffff);
-  font-size: 11.5px;
+  font-size: 12px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
@@ -1027,10 +1032,10 @@ async function handleSave() {
 }
 
 .dc-git-tag {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
-  padding: 2px 6px;
-  border-radius: 999px;
+  padding: 2px 7px;
+  border-radius: var(--agent-radius-pill, 999px);
   background: rgba(16, 185, 129, 0.12);
   color: #059669;
   flex-shrink: 0;
@@ -1137,8 +1142,8 @@ async function handleSave() {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11.5px;
-  color: var(--agent-text-secondary, #374151);
+  font-size: 12px;
+  color: var(--agent-text-secondary, #3f3f46);
   cursor: pointer;
 }
 
@@ -1187,25 +1192,21 @@ async function handleSave() {
 
 .dc-btn-save {
   border: none;
-  background: #111827;
-  color: #ffffff;
+  background: var(--agent-cta-bg, #18181b);
+  color: var(--agent-cta-text, #ffffff);
   font-size: 13.5px;
   font-weight: 600;
   min-width: 112px;
   text-align: center;
   padding: 9px 18px;
-  border-radius: 10px;
+  border-radius: var(--agent-radius-sm, 8px);
   cursor: pointer;
   transition: background-color 0.15s ease;
   -webkit-tap-highlight-color: transparent;
 }
 
 .dc-btn-save:hover:not(:disabled) {
-  background: #1f2937;
-}
-
-.dc-btn-save:active:not(:disabled) {
-  background: #0f172a;
+  background: var(--agent-cta-bg-hover, #27272a);
 }
 
 .dc-btn-save:disabled {
@@ -1216,16 +1217,6 @@ async function handleSave() {
 .dc-btn-save.is-saving:disabled {
   opacity: 0.85;
   cursor: progress;
-}
-
-:global([data-agent-theme='dark']) .dc-btn-save,
-:global([data-agent-theme='dark']) .dc-mini-btn.is-primary {
-  background: #f8fafc;
-  color: #0f172a;
-}
-
-:global([data-agent-theme='dark']) .dc-btn-save:hover:not(:disabled) {
-  background: #e2e8f0;
 }
 
 .dc-fade-enter-active,

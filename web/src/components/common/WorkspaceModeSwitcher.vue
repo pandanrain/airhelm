@@ -106,9 +106,9 @@ function switchMode(target: WorkspaceMode) {
   align-items: center;
   gap: 2px;
   padding: 2px;
-  border-radius: 10px;
-  background: var(--agent-soft, #f3f4f6);
-  border: 1px solid var(--agent-border, #e5e7eb);
+  border-radius: var(--agent-radius-sm, 8px);
+  background: var(--agent-soft, #f1f2f4);
+  border: 1px solid var(--agent-border, #e4e4e7);
 }
 
 .ws-mode-seg-btn {
@@ -118,12 +118,12 @@ function switchMode(target: WorkspaceMode) {
   height: 28px;
   padding: 0 10px;
   border: none;
-  border-radius: 7px;
+  border-radius: 6px;
   background: transparent;
-  color: var(--agent-text-muted, #6b7280);
+  color: var(--agent-text-muted, #71717a);
   font-size: 12.5px;
   font-weight: 500;
-  line-height: 1;
+  line-height: 1.3;
   white-space: nowrap;
   cursor: pointer;
   transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
@@ -146,13 +146,13 @@ function switchMode(target: WorkspaceMode) {
   gap: 5px;
   height: 30px;
   padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid var(--agent-border, #e5e7eb);
-  background: var(--agent-soft, #f3f4f6);
-  color: var(--agent-text-secondary, #374151);
+  border-radius: var(--agent-radius-pill, 999px);
+  border: 1px solid var(--agent-border, #e4e4e7);
+  background: var(--agent-soft, #f1f2f4);
+  color: var(--agent-text-secondary, #3f3f46);
   font-size: 12.5px;
   font-weight: 600;
-  line-height: 1;
+  line-height: 1.3;
   white-space: nowrap;
   cursor: pointer;
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;

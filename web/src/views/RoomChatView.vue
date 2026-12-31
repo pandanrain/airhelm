@@ -21,18 +21,32 @@
           <button
             v-if="snapshot"
             type="button"
-            class="rc-pill-btn"
+            class="rc-pill-btn rc-invite-btn"
             :title="t('roomChat.copyInviteTitle')"
+            :aria-label="t('roomChat.copyInviteTitle')"
             @click="copyInviteLink"
           >
-            {{ t('roomChat.inviteCodePrefix', { code: snapshot.room.inviteCode }) }}
+            <svg class="rc-pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+              <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+            </svg>
+            <span class="rc-pill-text-full">{{ t('roomChat.inviteCodePrefix', { code: snapshot.room.inviteCode }) }}</span>
           </button>
           <button
             type="button"
-            class="rc-pill-btn is-primary"
+            class="rc-pill-btn rc-manage-btn is-primary"
+            :title="t('roomChat.manageBtn', { members: snapshot?.members.length || 0, agents: snapshot?.agents.length || 0 })"
+            :aria-label="t('roomChat.manageBtn', { members: snapshot?.members.length || 0, agents: snapshot?.agents.length || 0 })"
             @click="openManageDrawer"
           >
-            {{ t('roomChat.manageBtn', { members: snapshot?.members.length || 0, agents: snapshot?.agents.length || 0 }) }}
+            <svg class="rc-pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+              <circle cx="9" cy="7" r="4" />
+              <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+              <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+            </svg>
+            <span class="rc-pill-text-full">{{ t('roomChat.manageBtn', { members: snapshot?.members.length || 0, agents: snapshot?.agents.length || 0 }) }}</span>
+            <span class="rc-pill-text-short">{{ snapshot?.agents.length || 0 }}</span>
           </button>
           <SettingsMenuButton v-if="agentAuth.authenticated" />
         </div>
@@ -227,7 +241,7 @@
           <textarea
             ref="composerRef"
             v-model="draft"
-            rows="2"
+            rows="1"
             class="rc-textarea"
             :placeholder="t('roomChat.composerPlaceholder')"
             @input="handleDraftInput"
@@ -853,6 +867,14 @@ function closeSSE() {
   }
 }
 
+function resizeComposer() {
+  const el = composerRef.value
+  if (!el) return
+  el.style.height = 'auto'
+  const nextHeight = Math.min(Math.max(el.scrollHeight, 38), 120)
+  el.style.height = `${nextHeight}px`
+}
+
 function insertMention(name: string) {
   const token = `@${name} `
   if (!draft.value.endsWith(' ') && draft.value.length > 0) {
@@ -860,10 +882,14 @@ function insertMention(name: string) {
   }
   draft.value += token
   showMentionMenu.value = false
-  nextTick(() => composerRef.value?.focus())
+  nextTick(() => {
+    resizeComposer()
+    composerRef.value?.focus()
+  })
 }
 
 function handleDraftInput() {
+  resizeComposer()
   const el = composerRef.value
   const pos = el?.selectionStart ?? draft.value.length
   const before = draft.value.slice(0, pos)
@@ -886,6 +912,7 @@ function applyMentionAutocomplete(mentionName: string) {
   draft.value = replaced + after
   showMentionMenu.value = false
   nextTick(() => {
+    resizeComposer()
     if (composerRef.value) {
       composerRef.value.focus()
       composerRef.value.setSelectionRange(replaced.length, replaced.length)
@@ -936,6 +963,7 @@ async function handleSend() {
     const snap = await sendRoomMessage(roomId.value, text, undefined, atts.length > 0 ? atts : undefined)
     snapshot.value = snap
     draft.value = ''
+    nextTick(() => resizeComposer())
     for (const img of pendingImages.value) {
       if (img.previewUrl.startsWith('blob:')) {
         try { URL.revokeObjectURL(img.previewUrl) } catch {}
@@ -1390,21 +1418,26 @@ onUnmounted(() => {
 
 .rc-new-msg-pill {
   pointer-events: auto;
-  border: 1px solid var(--theme-primary-border, #c7d2fe);
-  background: var(--theme-primary, #4f46e5);
-  color: #ffffff;
-  border-radius: 999px;
+  border: 1px solid transparent;
+  background: var(--agent-cta-bg, #18181b);
+  color: var(--agent-cta-text, #ffffff);
+  border-radius: var(--agent-radius-pill, 999px);
   padding: 5px 14px;
   font-size: 12px;
   font-weight: 600;
-  box-shadow: 0 4px 12px rgba(79, 70, 229, 0.25);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.16);
   cursor: pointer;
 }
 
 .rc-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
   flex-shrink: 0;
-  background: var(--agent-surface, #ffffff);
-  border-bottom: 1px solid var(--agent-border, #e5e7eb);
+  background: rgba(var(--agent-surface-rgb, 255, 255, 255), 0.88);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--agent-border, #e4e4e7);
 }
 
 .rc-header-inner {
@@ -1448,8 +1481,8 @@ onUnmounted(() => {
 }
 
 .rc-subtitle {
-  font-size: 11.5px;
-  color: var(--agent-text-muted, #6b7280);
+  font-size: 12px;
+  color: var(--agent-text-muted, #71717a);
   display: flex;
   align-items: center;
   gap: 5px;
@@ -1466,21 +1499,41 @@ onUnmounted(() => {
 }
 
 .rc-pill-btn {
-  border: 1px solid var(--agent-border, #d1d5db);
-  background: var(--agent-soft, #f3f4f6);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 1px solid var(--agent-border, #e4e4e7);
+  background: var(--agent-soft, #f1f2f4);
   color: inherit;
-  border-radius: 999px;
+  border-radius: var(--agent-radius-pill, 999px);
   padding: 6px 11px;
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.rc-pill-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  display: none;
+}
+
+.rc-pill-text-short {
+  display: none;
 }
 
 .rc-pill-btn.is-primary {
-  background: var(--theme-primary, #4f46e5);
-  border-color: var(--theme-primary, #4f46e5);
-  color: #ffffff;
+  background: var(--agent-cta-bg, #18181b);
+  border-color: transparent;
+  color: var(--agent-cta-text, #ffffff);
+}
+
+.rc-pill-btn.is-primary:hover {
+  background: var(--agent-cta-bg-hover, #27272a);
 }
 
 .rc-agent-bar {
@@ -1490,6 +1543,12 @@ onUnmounted(() => {
   display: flex;
   gap: 6px;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.rc-agent-bar::-webkit-scrollbar {
+  display: none;
 }
 
 .rc-agent-chip {
@@ -1569,10 +1628,10 @@ onUnmounted(() => {
 
 .rc-onboard-btn {
   border: none;
-  border-radius: 999px;
+  border-radius: var(--agent-radius-pill, 999px);
   padding: 7px 14px;
-  background: var(--theme-primary, #4f46e5);
-  color: #fff;
+  background: var(--agent-cta-bg, #18181b);
+  color: var(--agent-cta-text, #ffffff);
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
@@ -1585,10 +1644,10 @@ onUnmounted(() => {
 
 .rc-system-pill {
   font-size: 12px;
-  color: var(--agent-text-muted, #6b7280);
-  background: var(--agent-soft, #e5e7eb);
+  color: var(--agent-text-muted, #71717a);
+  background: var(--agent-soft, #f1f2f4);
   padding: 4px 12px;
-  border-radius: 999px;
+  border-radius: var(--agent-radius-pill, 999px);
 }
 
 .rc-user-bubble-wrap {
@@ -1605,14 +1664,14 @@ onUnmounted(() => {
   flex-wrap: wrap;
   gap: 6px;
   max-width: 100%;
-  font-size: 11.5px;
-  color: var(--agent-text-muted, #6b7280);
+  font-size: 12px;
+  color: var(--agent-text-muted, #71717a);
   margin-bottom: 4px;
 }
 
 .rc-user-bubble {
   max-width: min(80%, 640px);
-  background: #2563eb;
+  background: var(--theme-primary, #2563eb);
   color: #ffffff;
   border-radius: 18px 18px 4px 18px;
   padding: 10px 14px;
@@ -1620,7 +1679,7 @@ onUnmounted(() => {
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
-  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.2);
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.18);
 }
 
 .rc-agent-bubble-wrap {
@@ -1932,16 +1991,19 @@ onUnmounted(() => {
   flex: 1;
   min-width: 0;
   width: 100%;
+  min-height: 38px;
+  max-height: 120px;
+  overflow-y: auto;
   box-sizing: border-box;
   resize: none;
   border: 1px solid var(--agent-border, #d1d5db);
   background: var(--agent-canvas, #f9fafb);
   color: var(--agent-text, #111827);
   border-radius: 12px;
-  padding: 9px 12px;
+  padding: 8px 12px;
   font-size: 14px;
   font-family: inherit;
-  line-height: 1.4;
+  line-height: 1.45;
   outline: none;
 }
 
@@ -1952,14 +2014,20 @@ onUnmounted(() => {
 .rc-send-btn {
   flex-shrink: 0;
   white-space: nowrap;
+  height: 38px;
   border: none;
-  border-radius: 12px;
-  padding: 10px 18px;
-  background: var(--theme-primary, #4f46e5);
+  border-radius: var(--agent-radius-sm, 8px);
+  padding: 0 18px;
+  background: var(--theme-primary, #2563eb);
   color: #ffffff;
   font-size: 13.5px;
   font-weight: 600;
   cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.rc-send-btn:hover:not(:disabled) {
+  background: var(--theme-primary-hover, #1d4ed8);
 }
 
 .rc-send-btn:disabled {
@@ -2064,7 +2132,7 @@ onUnmounted(() => {
 }
 
 .rc-sec-hint {
-  font-size: 11.5px;
+  font-size: 12px;
   color: #10b981;
   font-weight: 500;
 }
@@ -2302,13 +2370,13 @@ onUnmounted(() => {
 }
 
 .rc-perm-pill small {
-  font-size: 10.5px;
+  font-size: 11px;
   opacity: 0.85;
 }
 
 .rc-perm-pill.is-active {
-  background: var(--theme-primary, #4f46e5);
-  color: #ffffff;
+  background: var(--agent-cta-bg, #18181b);
+  color: var(--agent-cta-text, #ffffff);
   font-weight: 600;
 }
 
@@ -2469,13 +2537,18 @@ onUnmounted(() => {
 
 .rc-bind-submit {
   border: none;
-  border-radius: 11px;
+  border-radius: var(--agent-radius-sm, 8px);
   padding: 10px 16px;
-  background: var(--theme-primary, #4f46e5);
-  color: #ffffff;
+  background: var(--agent-cta-bg, #18181b);
+  color: var(--agent-cta-text, #ffffff);
   font-size: 13.5px;
   font-weight: 600;
   cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.rc-bind-submit:hover:not(:disabled) {
+  background: var(--agent-cta-bg-hover, #27272a);
 }
 
 .rc-bind-submit:disabled {
@@ -2588,33 +2661,47 @@ onUnmounted(() => {
 @media (max-width: 640px) {
   .rc-header-inner {
     padding: 8px 10px;
-    gap: 6px;
+    gap: 8px;
   }
   .rc-icon-btn {
     width: 32px;
     height: 32px;
   }
   .rc-title {
-    font-size: 14px;
+    font-size: 15px;
   }
   .rc-subtitle {
-    font-size: 11px;
+    font-size: 12px;
   }
   .rc-header-actions {
-    gap: 5px;
+    gap: 6px;
   }
-  .rc-pill-btn {
-    padding: 5px 8px;
-    font-size: 11px;
-    max-width: 124px;
-    overflow: hidden;
-    text-overflow: ellipsis;
+  .rc-pill-icon {
+    display: block;
+  }
+  .rc-pill-text-full {
+    display: none;
+  }
+  .rc-pill-text-short {
+    display: inline;
+  }
+  .rc-invite-btn {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border-radius: 10px;
+  }
+  .rc-manage-btn {
+    height: 32px;
+    padding: 0 10px;
+    font-size: 12px;
+    font-weight: 600;
   }
   .rc-agent-bar {
     padding: 0 10px 8px;
   }
   .rc-messages-scroll {
-    padding: 12px 10px;
+    padding: 12px 10px 16px;
   }
   .rc-user-bubble {
     max-width: 88%;
@@ -2634,18 +2721,22 @@ onUnmounted(() => {
   }
   .rc-composer-inner {
     gap: 6px;
+    align-items: flex-end;
   }
   .rc-attach-btn {
-    width: 36px;
-    height: 36px;
+    width: 38px;
+    height: 38px;
   }
   .rc-textarea {
-    padding: 8px 10px;
+    min-height: 38px;
+    padding: 7px 10px;
     font-size: 16px;
+    line-height: 1.4;
   }
   .rc-send-btn {
-    padding: 9px 14px;
-    font-size: 13px;
+    height: 38px;
+    padding: 0 14px;
+    font-size: 13.5px;
   }
 }
 

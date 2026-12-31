@@ -736,10 +736,10 @@ async function toggleAlerts() {
 .nd-btn {
   height: 32px;
   padding: 0 12px;
-  border-radius: 9px;
-  border: 1px solid var(--agent-border, #d1d5db);
+  border-radius: var(--agent-radius-sm, 8px);
+  border: 1px solid var(--agent-border, #e4e4e7);
   background: var(--agent-surface, #ffffff);
-  color: var(--agent-text-secondary, #374151);
+  color: var(--agent-text-secondary, #3f3f46);
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
@@ -748,7 +748,7 @@ async function toggleAlerts() {
 }
 
 .nd-btn:hover:not(:disabled) {
-  background: var(--agent-soft, #f3f4f6);
+  background: var(--agent-soft, #f1f2f4);
 }
 
 .nd-btn:disabled {
@@ -758,19 +758,19 @@ async function toggleAlerts() {
 
 .nd-btn.is-primary {
   border: none;
-  background: #111827;
-  color: #ffffff;
+  background: var(--agent-cta-bg, #18181b);
+  color: var(--agent-cta-text, #ffffff);
+}
+
+.nd-btn.is-primary:hover:not(:disabled) {
+  background: var(--agent-cta-bg-hover, #27272a);
+  color: var(--agent-cta-text, #ffffff);
 }
 
 .nd-btn.is-active {
   border-color: rgba(16, 185, 129, 0.35);
   background: rgba(16, 185, 129, 0.12);
   color: #059669;
-}
-
-:global([data-agent-theme='dark']) .nd-btn.is-primary {
-  background: #f8fafc;
-  color: #0f172a;
 }
 
 
@@ -913,15 +913,15 @@ async function toggleAlerts() {
 }
 
 .nd-group-label {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
-  color: var(--agent-text-muted, #6b7280);
+  color: var(--agent-text-muted, #71717a);
 }
 
 .nd-group-count {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
-  color: var(--agent-text-quiet, #9ca3af);
+  color: var(--agent-text-quiet, #a1a1aa);
 }
 
 .nd-alert-list {
@@ -957,7 +957,7 @@ async function toggleAlerts() {
 }
 
 .nd-task-tag {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 650;
   padding: 2px 6px;
   border-radius: 6px;
@@ -1023,8 +1023,8 @@ async function toggleAlerts() {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.5px;
-  color: var(--agent-text-muted, #6b7280);
+  font-size: 12px;
+  color: var(--agent-text-muted, #71717a);
 }
 
 .nd-fade-enter-active,

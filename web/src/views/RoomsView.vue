@@ -410,8 +410,10 @@ onUnmounted(() => {
   position: sticky;
   top: 0;
   z-index: 20;
-  background: var(--agent-surface, #ffffff);
-  border-bottom: 1px solid var(--agent-border, #e5e7eb);
+  background: rgba(var(--agent-surface-rgb, 255, 255, 255), 0.88);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--agent-border, #e4e4e7);
 }
 
 .rooms-header-inner {
@@ -505,28 +507,33 @@ onUnmounted(() => {
 
 .btn-action-primary,
 .btn-action-secondary {
-  border-radius: 999px;
+  border-radius: var(--agent-radius-pill, 999px);
   padding: 6px 13px;
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: opacity 0.15s ease, border-color 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .btn-action-primary {
   border: 1px solid transparent;
-  background: var(--theme-primary, #4f46e5);
-  color: #ffffff;
+  background: var(--agent-cta-bg, #18181b);
+  color: var(--agent-cta-text, #ffffff);
+}
+
+.btn-action-primary:hover {
+  background: var(--agent-cta-bg-hover, #27272a);
 }
 
 .btn-action-secondary {
-  border: 1px solid var(--agent-border, #d1d5db);
+  border: 1px solid var(--agent-border, #e4e4e7);
   background: var(--agent-surface, #ffffff);
-  color: var(--agent-text, #111827);
+  color: var(--agent-text, #18181b);
 }
 
 .btn-action-secondary:hover {
-  border-color: var(--theme-primary, #4f46e5);
+  border-color: var(--agent-border-strong, #d4d4d8);
+  background: var(--agent-soft, #f1f2f4);
 }
 
 .rooms-empty-card {
@@ -571,23 +578,35 @@ onUnmounted(() => {
 
 .room-list-card {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow: hidden;
   text-align: left;
   background: var(--agent-surface, #ffffff);
-  border: 1px solid var(--agent-border, #e5e7eb);
-  border-radius: 14px;
+  border: 1px solid var(--agent-border, #e4e4e7);
+  border-radius: var(--agent-radius-md, 12px);
   padding: 14px 16px;
   cursor: pointer;
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: 6px;
   color: inherit;
+  font: inherit;
+  -webkit-appearance: none;
+  appearance: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .room-list-card:hover {
-  border-color: var(--theme-primary, #4f46e5);
+  border-color: var(--agent-border-strong, #d4d4d8);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
 }
 
 .room-card-top {
+  width: 100%;
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -595,20 +614,27 @@ onUnmounted(() => {
 }
 
 .room-card-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 15px;
   font-weight: 600;
 }
 
 .room-invite-badge {
+  flex-shrink: 0;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11.5px;
+  font-size: 12px;
   padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--agent-soft, #f3f4f6);
-  color: var(--agent-text-muted, #6b7280);
+  border-radius: var(--agent-radius-pill, 999px);
+  background: var(--agent-soft, #f1f2f4);
+  color: var(--agent-text-muted, #71717a);
 }
 
 .room-card-meta {
+  width: 100%;
+  min-width: 0;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -626,7 +652,13 @@ onUnmounted(() => {
 }
 
 .room-last-msg {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   font-size: 12.5px;
+  line-height: 1.45;
   color: var(--agent-text-secondary, #4b5563);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -767,29 +799,34 @@ onUnmounted(() => {
 .btn-primary,
 .btn-secondary,
 .btn-cancel {
-  border-radius: 10px;
+  border-radius: var(--agent-radius-sm, 8px);
   padding: 9px 16px;
   font-size: 13.5px;
   font-weight: 600;
   cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .btn-primary {
   border: none;
-  background: var(--theme-primary, #4f46e5);
-  color: #ffffff;
+  background: var(--agent-cta-bg, #18181b);
+  color: var(--agent-cta-text, #ffffff);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--agent-cta-bg-hover, #27272a);
 }
 
 .btn-secondary {
-  background: var(--agent-soft, #eef2ff);
-  color: var(--theme-primary-text, #4338ca);
-  border: 1px solid var(--agent-border, #c7d2fe);
+  background: var(--agent-soft, #f1f2f4);
+  color: var(--agent-text, #18181b);
+  border: 1px solid var(--agent-border, #e4e4e7);
 }
 
 .btn-cancel {
-  border: 1px solid var(--agent-border, #e5e7eb);
+  border: 1px solid var(--agent-border, #e4e4e7);
   background: transparent;
-  color: var(--agent-text-muted, #6b7280);
+  color: var(--agent-text-muted, #71717a);
 }
 
 .btn-primary:disabled,
@@ -934,7 +971,7 @@ onUnmounted(() => {
 }
 
 .install-token-label {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--agent-amber-text, #92400e);
 }
@@ -943,17 +980,17 @@ onUnmounted(() => {
   width: 100%;
   box-sizing: border-box;
   padding: 8px 10px;
-  border-radius: 8px;
+  border-radius: var(--agent-radius-sm, 8px);
   border: 1px solid var(--agent-amber-border, #fcd34d);
-  background: var(--agent-canvas, #f9fafb);
-  color: var(--agent-text, #111827);
+  background: var(--agent-canvas, #f7f7f8);
+  color: var(--agent-text, #18181b);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
   outline: none;
 }
 
 .install-token-input:focus {
-  border-color: var(--theme-primary, #4f46e5);
+  border-color: var(--theme-primary, #2563eb);
 }
 
 .install-cmd-box {
@@ -962,7 +999,7 @@ onUnmounted(() => {
   justify-content: space-between;
   gap: 8px;
   padding: 9px 11px;
-  border-radius: 10px;
+  border-radius: var(--agent-radius-sm, 8px);
   background: #0f172a;
   border: 1px solid #1e293b;
 }
@@ -971,7 +1008,7 @@ onUnmounted(() => {
   flex: 1;
   min-width: 0;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.45;
   color: #38bdf8;
   word-break: break-all;
@@ -984,7 +1021,7 @@ onUnmounted(() => {
   color: #f8fafc;
   border-radius: 6px;
   padding: 5px 10px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
