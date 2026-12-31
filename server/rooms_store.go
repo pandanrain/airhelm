@@ -201,18 +201,39 @@ func (s *brokerSQLiteStore) listRoomMembers(roomID string) ([]proto.RoomMember, 
 	return out, rows.Err()
 }
 
+func marshalRoomRepoNames(repoName string, repoNames []string) (string, string) {
+	primary, all := normalizeRoomRepos(repoName, repoNames)
+	if len(all) == 0 {
+		return "", "[]"
+	}
+	b, err := json.Marshal(all)
+	if err != nil {
+		return primary, "[]"
+	}
+	return primary, string(b)
+}
+
+func unmarshalRoomRepoNames(repoName, rawJSON string) (string, []string) {
+	var parsed []string
+	if strings.TrimSpace(rawJSON) != "" && strings.TrimSpace(rawJSON) != "[]" {
+		_ = json.Unmarshal([]byte(rawJSON), &parsed)
+	}
+	return normalizeRoomRepos(repoName, parsed)
+}
+
 func (s *brokerSQLiteStore) createRoomAgent(a proto.RoomAgent) error {
 	if s == nil || s.db == nil {
 		return errors.New("sqlite store unavailable")
 	}
+	primaryRepo, repoNamesJSON := marshalRoomRepoNames(a.RepoName, a.RepoNames)
 	_, err := s.db.Exec(`
 		INSERT INTO room_agents (
 			id, room_id, owner_session_id, owner_name, device_id, device_name,
-			mention_name, engine, model, effort, repo_name, approval_mode, max_replies, reply_count,
+			mention_name, engine, model, effort, repo_name, repo_names_json, approval_mode, max_replies, reply_count,
 			last_seen_message_id, local_task_id, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, a.ID, a.RoomID, a.OwnerSessionID, a.OwnerName, a.DeviceID, a.DeviceName,
-		a.MentionName, a.Engine, a.Model, a.Effort, a.RepoName, a.ApprovalMode, a.MaxReplies, a.ReplyCount,
+		a.MentionName, a.Engine, a.Model, a.Effort, primaryRepo, repoNamesJSON, a.ApprovalMode, a.MaxReplies, a.ReplyCount,
 		a.LastSeenMessageID, a.LocalTaskID, a.CreatedAt.UnixNano(), a.UpdatedAt.UnixNano())
 	if err != nil && strings.Contains(strings.ToLower(err.Error()), "unique") {
 		return errMentionNameConflict
@@ -224,12 +245,13 @@ func (s *brokerSQLiteStore) updateRoomAgent(a proto.RoomAgent) error {
 	if s == nil || s.db == nil {
 		return errors.New("sqlite store unavailable")
 	}
+	primaryRepo, repoNamesJSON := marshalRoomRepoNames(a.RepoName, a.RepoNames)
 	res, err := s.db.Exec(`
 		UPDATE room_agents SET
-			mention_name = ?, engine = ?, model = ?, effort = ?, repo_name = ?, approval_mode = ?,
+			mention_name = ?, engine = ?, model = ?, effort = ?, repo_name = ?, repo_names_json = ?, approval_mode = ?,
 			max_replies = ?, reply_count = ?, device_name = ?, owner_name = ?, updated_at = ?
 		WHERE id = ? AND room_id = ?
-	`, a.MentionName, a.Engine, a.Model, a.Effort, a.RepoName, a.ApprovalMode,
+	`, a.MentionName, a.Engine, a.Model, a.Effort, primaryRepo, repoNamesJSON, a.ApprovalMode,
 		a.MaxReplies, a.ReplyCount, a.DeviceName, a.OwnerName, a.UpdatedAt.UnixNano(), a.ID, a.RoomID)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
@@ -265,16 +287,17 @@ func (s *brokerSQLiteStore) getRoomAgent(roomID, agentID string) (*proto.RoomAge
 	}
 	var (
 		a                    proto.RoomAgent
+		repoNamesRaw         string
 		createdNs, updatedNs int64
 	)
 	err := s.db.QueryRow(`
 		SELECT id, room_id, owner_session_id, owner_name, device_id, device_name,
-		       mention_name, engine, model, effort, repo_name, approval_mode, max_replies, reply_count,
+		       mention_name, engine, model, effort, repo_name, repo_names_json, approval_mode, max_replies, reply_count,
 		       last_seen_message_id, local_task_id, created_at, updated_at
 		FROM room_agents WHERE id = ? AND room_id = ?
 	`, agentID, roomID).Scan(
 		&a.ID, &a.RoomID, &a.OwnerSessionID, &a.OwnerName, &a.DeviceID, &a.DeviceName,
-		&a.MentionName, &a.Engine, &a.Model, &a.Effort, &a.RepoName, &a.ApprovalMode, &a.MaxReplies, &a.ReplyCount,
+		&a.MentionName, &a.Engine, &a.Model, &a.Effort, &a.RepoName, &repoNamesRaw, &a.ApprovalMode, &a.MaxReplies, &a.ReplyCount,
 		&a.LastSeenMessageID, &a.LocalTaskID, &createdNs, &updatedNs,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -283,6 +306,7 @@ func (s *brokerSQLiteStore) getRoomAgent(roomID, agentID string) (*proto.RoomAge
 	if err != nil {
 		return nil, err
 	}
+	a.RepoName, a.RepoNames = unmarshalRoomRepoNames(a.RepoName, repoNamesRaw)
 	a.CreatedAt = time.Unix(0, createdNs)
 	a.UpdatedAt = time.Unix(0, updatedNs)
 	return &a, nil
@@ -294,7 +318,7 @@ func (s *brokerSQLiteStore) listRoomAgents(roomID string) ([]proto.RoomAgent, er
 	}
 	rows, err := s.db.Query(`
 		SELECT id, room_id, owner_session_id, owner_name, device_id, device_name,
-		       mention_name, engine, model, effort, repo_name, approval_mode, max_replies, reply_count,
+		       mention_name, engine, model, effort, repo_name, repo_names_json, approval_mode, max_replies, reply_count,
 		       last_seen_message_id, local_task_id, created_at, updated_at
 		FROM room_agents WHERE room_id = ?
 		ORDER BY created_at ASC
@@ -308,15 +332,17 @@ func (s *brokerSQLiteStore) listRoomAgents(roomID string) ([]proto.RoomAgent, er
 	for rows.Next() {
 		var (
 			a                    proto.RoomAgent
+			repoNamesRaw         string
 			createdNs, updatedNs int64
 		)
 		if err := rows.Scan(
 			&a.ID, &a.RoomID, &a.OwnerSessionID, &a.OwnerName, &a.DeviceID, &a.DeviceName,
-			&a.MentionName, &a.Engine, &a.Model, &a.Effort, &a.RepoName, &a.ApprovalMode, &a.MaxReplies, &a.ReplyCount,
+			&a.MentionName, &a.Engine, &a.Model, &a.Effort, &a.RepoName, &repoNamesRaw, &a.ApprovalMode, &a.MaxReplies, &a.ReplyCount,
 			&a.LastSeenMessageID, &a.LocalTaskID, &createdNs, &updatedNs,
 		); err != nil {
 			return nil, err
 		}
+		a.RepoName, a.RepoNames = unmarshalRoomRepoNames(a.RepoName, repoNamesRaw)
 		a.CreatedAt = time.Unix(0, createdNs)
 		a.UpdatedAt = time.Unix(0, updatedNs)
 		out = append(out, a)
@@ -388,6 +414,7 @@ func (s *brokerSQLiteStore) ensureRoomMigrations() error {
 		{"room_agents", "max_replies", "INTEGER NOT NULL DEFAULT 0"},
 		{"room_agents", "reply_count", "INTEGER NOT NULL DEFAULT 0"},
 		{"room_agents", "effort", "TEXT NOT NULL DEFAULT ''"},
+		{"room_agents", "repo_names_json", "TEXT NOT NULL DEFAULT '[]'"},
 	}
 	for _, m := range migrations {
 		if err := s.ensureTableColumn(m.table, m.column, m.def); err != nil {

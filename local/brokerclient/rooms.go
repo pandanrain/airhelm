@@ -59,6 +59,23 @@ func (c *BrokerClient) handleRoomPromptAction(act *model.ActionCommand) {
 	modelName, _ := act.Payload["model"].(string)
 	effort, _ := act.Payload["effort"].(string)
 	repo, _ := act.Payload["repo"].(string)
+	var extraRepos []string
+	switch rawRepos := act.Payload["repos"].(type) {
+	case []string:
+		for _, r := range rawRepos {
+			if clean := strings.TrimSpace(r); clean != "" && clean != strings.TrimSpace(repo) {
+				extraRepos = append(extraRepos, clean)
+			}
+		}
+	case []any:
+		for _, item := range rawRepos {
+			if s, ok := item.(string); ok {
+				if clean := strings.TrimSpace(s); clean != "" && clean != strings.TrimSpace(repo) {
+					extraRepos = append(extraRepos, clean)
+				}
+			}
+		}
+	}
 	approvalMode, _ := act.Payload["approvalMode"].(string)
 	if strings.TrimSpace(approvalMode) == "" {
 		approvalMode, _ = act.Payload["approval_mode"].(string)
@@ -74,6 +91,19 @@ func (c *BrokerClient) handleRoomPromptAction(act *model.ActionCommand) {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" && len(taskAtts) > 0 {
 		prompt = fmt.Sprintf("请查看附带的 %d 张图片/附件并给出分析回复。", len(taskAtts))
+	}
+	if len(extraRepos) > 0 && c.cfg != nil {
+		var pathLines []string
+		for _, rName := range extraRepos {
+			if rc, err := c.cfg.GetOrDiscoverRepo(rName); err == nil && rc != nil && strings.TrimSpace(rc.Path) != "" {
+				pathLines = append(pathLines, fmt.Sprintf("- %s: %s", rName, rc.Path))
+			} else {
+				pathLines = append(pathLines, fmt.Sprintf("- %s", rName))
+			}
+		}
+		if len(pathLines) > 0 {
+			prompt += "\n\n[附加关联仓库本地路径]\n" + strings.Join(pathLines, "\n")
+		}
 	}
 	if roomID == "" || replyMessageID == "" || agentID == "" || (prompt == "" && len(taskAtts) == 0) {
 		c.recordACK(act.ID, localTaskID, act.Action, "FAILED", "room_prompt 参数不完整")

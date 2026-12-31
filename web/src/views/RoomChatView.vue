@@ -60,7 +60,7 @@
           type="button"
           class="rc-agent-chip"
           :class="{ 'is-online': ag.online, 'is-mine': ag.ownerSessionId === snapshot.mySessionId }"
-          :title="t('roomChat.agentTooltip', { owner: formatRoomSenderName(ag.ownerName) || t('roomChat.memberFallback'), engine: ag.engine, repo: ag.repoName ? ' · ' + ag.repoName : '', perm: permLabel(ag.approvalMode) })"
+          :title="t('roomChat.agentTooltip', { owner: formatRoomSenderName(ag.ownerName) || t('roomChat.memberFallback'), engine: ag.engine, repo: agentRepos(ag).length > 0 ? ' · ' + agentRepos(ag).join(', ') : '', perm: permLabel(ag.approvalMode) })"
           @click="insertMention(ag.mentionName)"
         >
           <span class="rc-dot"></span>
@@ -310,7 +310,14 @@
                       <span class="rc-engine-pill">{{ ag.engine }}</span>
                       <span v-if="ag.model" class="rc-model-pill">{{ ag.model }}</span>
                       <span v-if="ag.effort" class="rc-effort-pill">{{ effortLabel(ag.effort) }}</span>
-                      <span v-if="ag.repoName" class="rc-repo-pill">{{ ag.repoName }}</span>
+                      <span
+                        v-for="(rp, rIdx) in agentRepos(ag)"
+                        :key="rp"
+                        class="rc-repo-pill"
+                        :class="{ 'is-primary': agentRepos(ag).length > 1 && rIdx === 0 }"
+                      >
+                        {{ rp }}
+                      </span>
                       <span
                         v-if="ag.ownerSessionId === snapshot.mySessionId && (ag.maxReplies || 0) > 0"
                         class="rc-quota-pill"
@@ -322,7 +329,7 @@
                     <span class="rc-owner-label">{{ formatRoomSenderName(ag.ownerName) }} · {{ ag.deviceName || t('roomChat.localDevice') }}</span>
                   </div>
 
-                  <!-- 设备主人本人可调整权限、模型、思考档位、回复次数上限或移除 -->
+                  <!-- 设备主人本人可调整权限、模型、思考档位、绑定仓库、回复次数上限或移除 -->
                   <div v-if="ag.ownerSessionId === snapshot.mySessionId" class="rc-owner-controls">
                     <div class="rc-perm-segmented" role="group" :aria-label="t('roomChat.switchPermAria')">
                       <button
@@ -361,6 +368,16 @@
                           {{ effortLabel(ef) }}
                         </option>
                       </select>
+                      <button
+                        type="button"
+                        class="rc-card-repo-btn"
+                        :class="{ 'is-active': editingReposAgentId === ag.id }"
+                        :title="t('roomChat.repoEditTitle')"
+                        @click="toggleEditAgentRepos(ag)"
+                      >
+                        <span>{{ t('roomChat.repoEditBtn') }}</span>
+                        <span v-if="agentRepos(ag).length > 0" class="rc-card-repo-count">{{ agentRepos(ag).length }}</span>
+                      </button>
                       <label class="rc-quota-input-wrap" :title="t('roomChat.maxRepliesTitle')">
                         <span>{{ t('roomChat.maxLabel') }}</span>
                         <input
@@ -385,6 +402,54 @@
                       <button type="button" class="rc-remove-btn" @click="handleRemoveAgent(ag)">{{ t('common.remove') }}</button>
                     </div>
                   </div>
+
+                  <div v-if="ag.ownerSessionId === snapshot.mySessionId && editingReposAgentId === ag.id" class="rc-card-repo-editor">
+                    <div v-if="editingDeviceRepos.length > 6" class="rc-multi-search-row">
+                      <input
+                        v-model="editingReposQuery"
+                        type="text"
+                        class="rc-multi-search"
+                        :placeholder="t('roomChat.repoSearchPlaceholder')"
+                      />
+                    </div>
+                    <div v-if="editingDeviceRepos.length === 0" class="rc-multi-empty">{{ t('roomChat.repoEmpty') }}</div>
+                    <div v-else-if="filteredEditingRepos.length === 0" class="rc-multi-empty">{{ t('roomChat.repoNoMatch') }}</div>
+                    <div v-else class="rc-multi-list">
+                      <button
+                        v-for="r in filteredEditingRepos"
+                        :key="r"
+                        type="button"
+                        class="rc-multi-option"
+                        :class="{ 'is-selected': editingReposDraft.includes(r) }"
+                        @click="toggleEditingRepo(r)"
+                      >
+                        <span class="rc-multi-checkbox" :class="{ 'is-checked': editingReposDraft.includes(r) }">
+                          <svg v-if="editingReposDraft.includes(r)" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                            <polyline points="3.5 8.5 6.5 11.5 12.5 4.5" />
+                          </svg>
+                        </span>
+                        <span class="rc-multi-option-name">{{ r }}</span>
+                        <span v-if="editingReposDraft.length > 1 && editingReposDraft[0] === r" class="rc-primary-tag">{{ t('roomChat.repoPrimaryTag') }}</span>
+                      </button>
+                    </div>
+                    <div v-if="editingReposDraft.length > 1" class="rc-multi-hint">{{ t('roomChat.repoMultiHint') }}</div>
+                    <div class="rc-card-repo-editor-foot">
+                      <button
+                        v-if="editingReposDraft.length > 0"
+                        type="button"
+                        class="rc-multi-text-btn"
+                        @click="editingReposDraft = []"
+                      >
+                        {{ t('roomChat.repoClearAll') }}
+                      </button>
+                      <div class="rc-card-repo-editor-actions">
+                        <button type="button" class="rc-reset-btn" @click="editingReposAgentId = ''">{{ t('common.cancel') }}</button>
+                        <button type="button" class="rc-card-repo-save-btn" :disabled="savingAgentRepos" @click="handleSaveAgentRepos(ag)">
+                          {{ savingAgentRepos ? t('common.saving') : t('common.save') }}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                   <div v-else class="rc-readonly-perm">
                     <span class="rc-perm-badge" :class="`is-${ag.approvalMode || 'read-only'}`">{{ permLabel(ag.approvalMode) }}</span>
                     <span class="rc-perm-note">{{ permNote(ag.approvalMode) }}</span>
@@ -401,7 +466,7 @@
                 <div class="rc-form-grid">
                   <label class="rc-field">
                     <span>{{ t('roomChat.selectDevice') }}</span>
-                    <select v-model="bindForm.deviceId" :disabled="agentAuth.ownedDevices.length === 0" @change="loadDeviceCapabilities">
+                    <select v-model="bindForm.deviceId" :disabled="agentAuth.ownedDevices.length === 0" @change="handleBindDeviceChange">
                       <option v-if="agentAuth.ownedDevices.length === 0" value="">{{ t('roomChat.noOwnedDeviceOpt') }}</option>
                       <option v-for="d in agentAuth.ownedDevices" :key="d.deviceId" :value="d.deviceId">
                         {{ d.name || d.hostname || d.deviceId }} ({{ d.online ? t('common.online') : t('common.offline') }})
@@ -452,25 +517,6 @@
                     </select>
                   </label>
 
-                  <div class="rc-field">
-                    <div class="rc-field-label-row">
-                      <label for="rc-bind-repo-select">{{ t('roomChat.repoLabel') }}</label>
-                      <button
-                        type="button"
-                        class="rc-quick-add-repo-btn"
-                        :disabled="!bindForm.deviceId"
-                        :title="t('roomChat.addProjectTitle')"
-                        @click="openRoomAddProject"
-                      >
-                        {{ t('roomChat.addProjectBtn') }}
-                      </button>
-                    </div>
-                    <select id="rc-bind-repo-select" v-model="bindForm.repoName">
-                      <option value="">{{ t('roomChat.noRepoOpt') }}</option>
-                      <option v-for="r in availableRepos" :key="r" :value="r">{{ r }}</option>
-                    </select>
-                  </div>
-
                   <label class="rc-field">
                     <span>{{ t('roomChat.maxRepliesLabel') }}</span>
                     <input
@@ -481,6 +527,109 @@
                       :placeholder="t('roomChat.maxRepliesPlaceholder')"
                     />
                   </label>
+
+                  <div class="rc-field is-full">
+                    <div class="rc-field-label-row">
+                      <span>{{ t('roomChat.repoLabel') }}</span>
+                      <button
+                        type="button"
+                        class="rc-quick-add-repo-btn"
+                        :disabled="!bindForm.deviceId"
+                        :title="t('roomChat.addProjectTitle')"
+                        @click="openRoomAddProject"
+                      >
+                        {{ t('roomChat.addProjectBtn') }}
+                      </button>
+                    </div>
+
+                    <div
+                      class="rc-multi-trigger"
+                      :class="{ 'is-open': showBindRepoPicker }"
+                      role="button"
+                      tabindex="0"
+                      :aria-expanded="showBindRepoPicker"
+                      @click="showBindRepoPicker = !showBindRepoPicker"
+                      @keydown.enter.prevent="showBindRepoPicker = !showBindRepoPicker"
+                      @keydown.space.prevent="showBindRepoPicker = !showBindRepoPicker"
+                    >
+                      <div class="rc-multi-chips">
+                        <span v-if="bindForm.repoNames.length === 0" class="rc-multi-placeholder">
+                          {{ t('roomChat.noRepoOpt') }}
+                        </span>
+                        <span
+                          v-for="(repo, idx) in bindForm.repoNames"
+                          :key="repo"
+                          class="rc-repo-chip"
+                          :class="{ 'is-primary': bindForm.repoNames.length > 1 && idx === 0 }"
+                        >
+                          <span class="rc-repo-chip-name">{{ repo }}</span>
+                          <span v-if="bindForm.repoNames.length > 1 && idx === 0" class="rc-chip-primary-badge">{{ t('roomChat.repoPrimaryTag') }}</span>
+                          <button
+                            type="button"
+                            class="rc-repo-chip-remove"
+                            :aria-label="t('common.remove')"
+                            @click.stop="removeBindRepo(repo)"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      </div>
+                      <div class="rc-multi-trigger-right">
+                        <span v-if="bindForm.repoNames.length > 1" class="rc-multi-count">
+                          {{ t('roomChat.repoSelectedCount', { count: bindForm.repoNames.length }) }}
+                        </span>
+                        <svg class="rc-multi-chevron" :class="{ 'is-open': showBindRepoPicker }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="m6 9 6 6 6-6" />
+                        </svg>
+                      </div>
+                    </div>
+
+                    <div v-if="showBindRepoPicker" class="rc-multi-panel">
+                      <div v-if="availableRepos.length > 6" class="rc-multi-search-row">
+                        <input
+                          v-model="bindRepoQuery"
+                          type="text"
+                          class="rc-multi-search"
+                          :placeholder="t('roomChat.repoSearchPlaceholder')"
+                          @click.stop
+                        />
+                      </div>
+                      <div v-if="availableRepos.length === 0" class="rc-multi-empty">{{ t('roomChat.repoEmpty') }}</div>
+                      <div v-else-if="filteredBindRepos.length === 0" class="rc-multi-empty">{{ t('roomChat.repoNoMatch') }}</div>
+                      <div v-else class="rc-multi-list">
+                        <button
+                          v-for="r in filteredBindRepos"
+                          :key="r"
+                          type="button"
+                          class="rc-multi-option"
+                          :class="{ 'is-selected': bindForm.repoNames.includes(r) }"
+                          @click="toggleBindRepo(r)"
+                        >
+                          <span class="rc-multi-checkbox" :class="{ 'is-checked': bindForm.repoNames.includes(r) }">
+                            <svg v-if="bindForm.repoNames.includes(r)" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                              <polyline points="3.5 8.5 6.5 11.5 12.5 4.5" />
+                            </svg>
+                          </span>
+                          <span class="rc-multi-option-name">{{ r }}</span>
+                          <span v-if="bindForm.repoNames.length > 1 && bindForm.repoNames[0] === r" class="rc-primary-tag">{{ t('roomChat.repoPrimaryTag') }}</span>
+                        </button>
+                      </div>
+                      <div class="rc-multi-panel-foot">
+                        <button
+                          v-if="bindForm.repoNames.length > 0"
+                          type="button"
+                          class="rc-multi-text-btn"
+                          @click="clearBindRepos"
+                        >
+                          {{ t('roomChat.repoClearAll') }}
+                        </button>
+                        <span v-else class="rc-multi-foot-spacer"></span>
+                        <button type="button" class="rc-multi-done-btn" @click="showBindRepoPicker = false">{{ t('roomChat.repoDone') }}</button>
+                      </div>
+                    </div>
+
+                    <div v-if="bindForm.repoNames.length > 1" class="rc-multi-hint">{{ t('roomChat.repoMultiHint') }}</div>
+                  </div>
                 </div>
 
                 <div class="rc-field">
@@ -689,10 +838,87 @@ const bindForm = ref({
   engine: 'claude',
   model: '',
   effort: '' as RoomReasoningEffort,
-  repoName: '',
+  repoNames: [] as string[],
   approvalMode: 'read-only' as RoomApprovalMode,
   maxReplies: 0,
 })
+
+const showBindRepoPicker = ref(false)
+const bindRepoQuery = ref('')
+const deviceReposMap = ref<Record<string, string[]>>({})
+const editingReposAgentId = ref('')
+const editingReposDraft = ref<string[]>([])
+const editingReposQuery = ref('')
+const savingAgentRepos = ref(false)
+
+function agentRepos(ag: RoomAgent): string[] {
+  const raw = Array.isArray(ag.repoNames) && ag.repoNames.length > 0
+    ? ag.repoNames
+    : (ag.repoName ? [ag.repoName] : [])
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of raw) {
+    const s = (item || '').trim()
+    if (s && !seen.has(s)) {
+      seen.add(s)
+      out.push(s)
+    }
+  }
+  return out
+}
+
+const filteredBindRepos = computed(() => {
+  const q = bindRepoQuery.value.trim().toLowerCase()
+  if (!q) return availableRepos.value
+  return availableRepos.value.filter((r) => r.toLowerCase().includes(q))
+})
+
+const editingDeviceRepos = computed(() => {
+  if (!editingReposAgentId.value || !snapshot.value) return []
+  const ag = snapshot.value.agents.find((a) => a.id === editingReposAgentId.value)
+  if (!ag) return []
+  const cached = deviceReposMap.value[ag.deviceId] || (ag.deviceId === bindForm.value.deviceId ? availableRepos.value : [])
+  const merged = [...cached]
+  for (const r of editingReposDraft.value) {
+    if (r && !merged.includes(r)) merged.push(r)
+  }
+  return merged
+})
+
+const filteredEditingRepos = computed(() => {
+  const q = editingReposQuery.value.trim().toLowerCase()
+  if (!q) return editingDeviceRepos.value
+  return editingDeviceRepos.value.filter((r) => r.toLowerCase().includes(q))
+})
+
+function toggleBindRepo(repo: string) {
+  const idx = bindForm.value.repoNames.indexOf(repo)
+  if (idx >= 0) {
+    bindForm.value.repoNames.splice(idx, 1)
+  } else {
+    bindForm.value.repoNames.push(repo)
+  }
+}
+
+function removeBindRepo(repo: string) {
+  const idx = bindForm.value.repoNames.indexOf(repo)
+  if (idx >= 0) {
+    bindForm.value.repoNames.splice(idx, 1)
+  }
+}
+
+function clearBindRepos() {
+  bindForm.value.repoNames = []
+}
+
+function toggleEditingRepo(repo: string) {
+  const idx = editingReposDraft.value.indexOf(repo)
+  if (idx >= 0) {
+    editingReposDraft.value.splice(idx, 1)
+  } else {
+    editingReposDraft.value.push(repo)
+  }
+}
 
 const selectedEngineInfo = computed(() =>
   availableEngines.value.find((e) => e.value === bindForm.value.engine)
@@ -1191,8 +1417,56 @@ async function loadDeviceCapabilities() {
         bindForm.value.engine = availableEngines.value[0].value
       }
     }
-    availableRepos.value = taskRes.availableRepos || []
+    const repos = taskRes.availableRepos || []
+    availableRepos.value = repos
+    deviceReposMap.value = { ...deviceReposMap.value, [devId]: repos }
   } catch {}
+}
+
+function handleBindDeviceChange() {
+  bindForm.value.repoNames = []
+  bindRepoQuery.value = ''
+  showBindRepoPicker.value = false
+  void loadDeviceCapabilities()
+}
+
+async function ensureDeviceRepos(devId: string) {
+  if (!devId || deviceReposMap.value[devId]) return
+  try {
+    const taskRes = await getAgentTasks(false, devId)
+    deviceReposMap.value = { ...deviceReposMap.value, [devId]: taskRes.availableRepos || [] }
+  } catch {}
+}
+
+function toggleEditAgentRepos(ag: RoomAgent) {
+  if (editingReposAgentId.value === ag.id) {
+    editingReposAgentId.value = ''
+    return
+  }
+  editingReposAgentId.value = ag.id
+  editingReposDraft.value = [...agentRepos(ag)]
+  editingReposQuery.value = ''
+  void ensureDeviceRepos(ag.deviceId)
+}
+
+async function handleSaveAgentRepos(ag: RoomAgent) {
+  if (!roomId.value || savingAgentRepos.value) return
+  savingAgentRepos.value = true
+  try {
+    const repos = [...editingReposDraft.value]
+    const snap = await updateRoomAgent(roomId.value, {
+      agentId: ag.id,
+      repoName: repos[0] || '',
+      repoNames: repos,
+    })
+    snapshot.value = snap
+    editingReposAgentId.value = ''
+    toast.success(t('roomChat.repoUpdated', { name: ag.mentionName }))
+  } catch (e: any) {
+    toast.error(e?.message || t('roomChat.repoUpdateFail'))
+  } finally {
+    savingAgentRepos.value = false
+  }
 }
 
 function openManageDrawer() {
@@ -1217,7 +1491,15 @@ function handleRoomProjectCreated(payload: { project: string; path?: string; dev
   if (!availableRepos.value.includes(name)) {
     availableRepos.value = [name, ...availableRepos.value]
   }
-  bindForm.value.repoName = name
+  if (bindForm.value.deviceId) {
+    const cur = deviceReposMap.value[bindForm.value.deviceId] || availableRepos.value
+    if (!cur.includes(name)) {
+      deviceReposMap.value = { ...deviceReposMap.value, [bindForm.value.deviceId]: [name, ...cur] }
+    }
+  }
+  if (!bindForm.value.repoNames.includes(name)) {
+    bindForm.value.repoNames.push(name)
+  }
   toast.success(t('roomChat.projectAdded', { name }))
   void loadDeviceCapabilities()
 }
@@ -1226,13 +1508,15 @@ async function handleBindAgent() {
   if (!roomId.value || !bindForm.value.deviceId || !bindForm.value.mentionName.trim() || binding.value) return
   binding.value = true
   try {
+    const selectedRepos = [...bindForm.value.repoNames]
     const snap = await bindRoomAgent(roomId.value, {
       deviceId: bindForm.value.deviceId,
       mentionName: bindForm.value.mentionName.trim(),
       engine: bindForm.value.engine,
       model: bindForm.value.model || undefined,
       effort: bindForm.value.effort || undefined,
-      repoName: bindForm.value.repoName,
+      repoName: selectedRepos[0] || '',
+      repoNames: selectedRepos,
       approvalMode: bindForm.value.approvalMode,
       maxReplies: Math.max(0, Math.floor(Number(bindForm.value.maxReplies) || 0)),
     })
@@ -1240,7 +1524,10 @@ async function handleBindAgent() {
     bindForm.value.mentionName = ''
     bindForm.value.model = ''
     bindForm.value.effort = ''
+    bindForm.value.repoNames = []
     bindForm.value.approvalMode = 'read-only'
+    showBindRepoPicker.value = false
+    bindRepoQuery.value = ''
     toast.success(t('roomChat.boundSuccess'))
   } catch (e: any) {
     toast.error(e?.message || t('roomChat.bindFail'))
@@ -1348,6 +1635,8 @@ async function handleDissolveRoom() {
 watch(showManageDrawer, (open) => {
   if (!open) {
     confirmDissolve.value = false
+    showBindRepoPicker.value = false
+    editingReposAgentId.value = ''
   }
 })
 
@@ -2470,6 +2759,10 @@ onUnmounted(() => {
   color: var(--agent-text-muted, #6b7280);
 }
 
+.rc-field.is-full {
+  grid-column: 1 / -1;
+}
+
 .rc-field-label-row {
   display: flex;
   align-items: center;
@@ -2489,7 +2782,7 @@ onUnmounted(() => {
   padding: 0;
   font-size: 11.5px;
   font-weight: 600;
-  color: var(--theme-primary, #4f46e5);
+  color: var(--theme-primary, #2563eb);
   cursor: pointer;
   white-space: nowrap;
   transition: opacity 0.15s ease;
@@ -2502,6 +2795,381 @@ onUnmounted(() => {
 .rc-quick-add-repo-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+}
+
+.rc-repo-pill.is-primary {
+  background: rgba(37, 99, 235, 0.1);
+  color: var(--theme-primary, #2563eb);
+  font-weight: 500;
+}
+
+.rc-card-repo-btn {
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--agent-border, #d1d5db);
+  background: var(--agent-surface, #ffffff);
+  color: var(--agent-text-secondary, #374151);
+  border-radius: 9px;
+  padding: 0 10px;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+
+.rc-card-repo-btn:hover,
+.rc-card-repo-btn.is-active {
+  border-color: var(--theme-primary, #2563eb);
+  color: var(--theme-primary, #2563eb);
+  background: rgba(37, 99, 235, 0.06);
+}
+
+.rc-card-repo-count {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.12);
+  color: var(--theme-primary, #2563eb);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.rc-card-repo-editor {
+  margin-top: 2px;
+  padding: 10px;
+  border-radius: 11px;
+  border: 1px solid var(--agent-border, #e5e7eb);
+  background: var(--agent-surface, #ffffff);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rc-card-repo-editor-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--agent-border, #e5e7eb);
+}
+
+.rc-card-repo-editor-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rc-card-repo-save-btn {
+  height: 32px;
+  border: none;
+  border-radius: 9px;
+  padding: 0 12px;
+  background: var(--theme-primary, #2563eb);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.rc-card-repo-save-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.rc-multi-trigger {
+  width: 100%;
+  min-height: 38px;
+  box-sizing: border-box;
+  border: 1px solid var(--agent-border, #d1d5db);
+  background: var(--agent-surface, #ffffff);
+  color: var(--agent-text, #111827);
+  border-radius: 10px;
+  padding: 5px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.rc-multi-trigger:hover {
+  border-color: var(--agent-border-strong, #cbd5e1);
+}
+
+.rc-multi-trigger.is-open,
+.rc-multi-trigger:focus-visible {
+  outline: none;
+  border-color: var(--theme-primary, #2563eb);
+  box-shadow: 0 0 0 3px var(--theme-primary-focus, rgba(37, 99, 235, 0.14));
+}
+
+.rc-multi-chips {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.rc-multi-placeholder {
+  font-size: 13px;
+  color: var(--agent-text-muted, #6b7280);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rc-repo-chip {
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 2px 8px;
+  border-radius: 7px;
+  background: var(--agent-soft, #f3f4f6);
+  border: 1px solid var(--agent-border, #e5e7eb);
+  color: var(--agent-text, #111827);
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.rc-repo-chip.is-primary {
+  background: rgba(37, 99, 235, 0.08);
+  border-color: rgba(37, 99, 235, 0.25);
+  color: var(--theme-primary, #2563eb);
+}
+
+.rc-repo-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rc-chip-primary-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(37, 99, 235, 0.14);
+  color: var(--theme-primary, #2563eb);
+  flex-shrink: 0;
+}
+
+.rc-repo-chip-remove {
+  border: none;
+  background: transparent;
+  color: var(--agent-text-muted, #6b7280);
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.rc-repo-chip-remove:hover {
+  background: rgba(15, 23, 42, 0.08);
+  color: var(--agent-text, #111827);
+}
+
+.rc-multi-trigger-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.rc-multi-count {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--theme-primary, #2563eb);
+  white-space: nowrap;
+}
+
+.rc-multi-chevron {
+  width: 14px;
+  height: 14px;
+  color: var(--agent-text-muted, #6b7280);
+  transition: transform 0.16s ease;
+}
+
+.rc-multi-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.rc-multi-panel {
+  margin-top: 2px;
+  border: 1px solid var(--agent-border, #d1d5db);
+  background: var(--agent-surface, #ffffff);
+  border-radius: 10px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08);
+}
+
+.rc-multi-search-row {
+  display: flex;
+}
+
+.rc-field input.rc-multi-search,
+.rc-multi-search {
+  width: 100%;
+  height: 32px;
+  box-sizing: border-box;
+  border: 1px solid var(--agent-border, #e5e7eb);
+  background: var(--agent-canvas, #f8fafc);
+  color: var(--agent-text, #111827);
+  border-radius: 8px;
+  padding: 0 9px;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.rc-multi-search:focus {
+  border-color: var(--theme-primary, #2563eb);
+}
+
+.rc-multi-list {
+  max-height: 184px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rc-multi-option {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--agent-text, #111827);
+  border-radius: 8px;
+  padding: 7px 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.rc-multi-option:hover {
+  background: var(--agent-soft, #f3f4f6);
+}
+
+.rc-multi-option.is-selected {
+  background: rgba(37, 99, 235, 0.07);
+}
+
+.rc-multi-checkbox {
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  border: 1.5px solid var(--agent-border-strong, #cbd5e1);
+  background: var(--agent-surface, #ffffff);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.rc-multi-checkbox.is-checked {
+  border-color: var(--theme-primary, #2563eb);
+  background: var(--theme-primary, #2563eb);
+  color: #ffffff;
+}
+
+.rc-multi-checkbox svg {
+  width: 11px;
+  height: 11px;
+}
+
+.rc-multi-option-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rc-primary-tag {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.12);
+  color: var(--theme-primary, #2563eb);
+  flex-shrink: 0;
+}
+
+.rc-multi-empty {
+  padding: 12px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--agent-text-muted, #6b7280);
+}
+
+.rc-multi-panel-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--agent-border, #e5e7eb);
+}
+
+.rc-multi-foot-spacer {
+  flex: 1;
+}
+
+.rc-multi-text-btn {
+  border: none;
+  background: transparent;
+  color: var(--agent-text-muted, #6b7280);
+  font-size: 12px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.rc-multi-text-btn:hover {
+  color: var(--agent-red-text, #dc2626);
+  background: rgba(220, 38, 38, 0.06);
+}
+
+.rc-multi-done-btn {
+  border: none;
+  background: var(--theme-primary, #2563eb);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 12px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.rc-multi-hint {
+  font-size: 11.5px;
+  color: var(--agent-text-muted, #6b7280);
+  line-height: 1.4;
 }
 
 .rc-field select,
@@ -2531,8 +3199,8 @@ onUnmounted(() => {
 
 .rc-field select:focus,
 .rc-field input:focus {
-  border-color: var(--theme-primary, #4f46e5);
-  box-shadow: 0 0 0 3px var(--theme-primary-focus, rgba(79, 70, 229, 0.12));
+  border-color: var(--theme-primary, #2563eb);
+  box-shadow: 0 0 0 3px var(--theme-primary-focus, rgba(37, 99, 235, 0.14));
 }
 
 .rc-bind-submit {

@@ -34,6 +34,7 @@ type RoomAgent struct {
 	Model             string    `json:"model,omitempty"`
 	Effort            string    `json:"effort,omitempty"`
 	RepoName          string    `json:"repoName,omitempty"`
+	RepoNames         []string  `json:"repoNames,omitempty"`
 	ApprovalMode      string    `json:"approvalMode"`         // "read-only"（默认）| "ask" | "auto"
 	MaxReplies        int       `json:"maxReplies,omitempty"` // 0 表示不限制回复次数
 	ReplyCount        int       `json:"replyCount,omitempty"` // 已消耗的群聊回复次数
@@ -99,26 +100,28 @@ type JoinRoomRequest struct {
 }
 
 type BindRoomAgentRequest struct {
-	DeviceID     string `json:"deviceId"`
-	MentionName  string `json:"mentionName"`
-	Engine       string `json:"engine"`
-	Model        string `json:"model,omitempty"`
-	Effort       string `json:"effort,omitempty"`
-	RepoName     string `json:"repoName,omitempty"`
-	ApprovalMode string `json:"approvalMode,omitempty"` // "read-only"（默认）| "ask" | "auto"
-	MaxReplies   int    `json:"maxReplies,omitempty"`   // 0 表示不限
+	DeviceID     string   `json:"deviceId"`
+	MentionName  string   `json:"mentionName"`
+	Engine       string   `json:"engine"`
+	Model        string   `json:"model,omitempty"`
+	Effort       string   `json:"effort,omitempty"`
+	RepoName     string   `json:"repoName,omitempty"`
+	RepoNames    []string `json:"repoNames,omitempty"`
+	ApprovalMode string   `json:"approvalMode,omitempty"` // "read-only"（默认）| "ask" | "auto"
+	MaxReplies   int      `json:"maxReplies,omitempty"`   // 0 表示不限
 }
 
 type UpdateRoomAgentRequest struct {
-	AgentID         string  `json:"agentId"`
-	MentionName     string  `json:"mentionName,omitempty"`
-	Engine          string  `json:"engine,omitempty"`
-	Model           *string `json:"model,omitempty"`
-	Effort          *string `json:"effort,omitempty"`
-	RepoName        *string `json:"repoName,omitempty"`
-	ApprovalMode    string  `json:"approvalMode,omitempty"`
-	MaxReplies      *int    `json:"maxReplies,omitempty"`
-	ResetReplyCount bool    `json:"resetReplyCount,omitempty"`
+	AgentID         string    `json:"agentId"`
+	MentionName     string    `json:"mentionName,omitempty"`
+	Engine          string    `json:"engine,omitempty"`
+	Model           *string   `json:"model,omitempty"`
+	Effort          *string   `json:"effort,omitempty"`
+	RepoName        *string   `json:"repoName,omitempty"`
+	RepoNames       *[]string `json:"repoNames,omitempty"`
+	ApprovalMode    string    `json:"approvalMode,omitempty"`
+	MaxReplies      *int      `json:"maxReplies,omitempty"`
+	ResetReplyCount bool      `json:"resetReplyCount,omitempty"`
 }
 
 type SendRoomMessageRequest struct {

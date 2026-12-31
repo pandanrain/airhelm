@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS room_agents (
 	model TEXT NOT NULL DEFAULT '',
 	effort TEXT NOT NULL DEFAULT '',
 	repo_name TEXT NOT NULL DEFAULT '',
+	repo_names_json TEXT NOT NULL DEFAULT '[]',
 	approval_mode TEXT NOT NULL DEFAULT 'read-only',
 	max_replies INTEGER NOT NULL DEFAULT 0,
 	reply_count INTEGER NOT NULL DEFAULT 0,

@@ -32,6 +32,7 @@ export interface RoomAgent {
   model?: string
   effort?: RoomReasoningEffort
   repoName?: string
+  repoNames?: string[]
   approvalMode: RoomApprovalMode
   maxReplies?: number
   replyCount?: number
@@ -113,6 +114,7 @@ export const bindRoomAgent = (
     model?: string
     effort?: RoomReasoningEffort
     repoName?: string
+    repoNames?: string[]
     approvalMode?: RoomApprovalMode
     maxReplies?: number
   }
@@ -128,6 +130,7 @@ export const updateRoomAgent = (
     model?: string
     effort?: RoomReasoningEffort
     repoName?: string
+    repoNames?: string[]
     approvalMode?: RoomApprovalMode
     maxReplies?: number
     resetReplyCount?: boolean

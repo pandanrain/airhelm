@@ -66,6 +66,29 @@ func normalizeRoomEffort(raw string) string {
 	}
 }
 
+// normalizeRoomRepos 去重并规整单/多仓库配置，返回 (primaryRepo, allRepos)。
+// 兼容旧客户端仅传 repoName 与新客户端传 repoNames 的双向场景。
+func normalizeRoomRepos(repoName string, repoNames []string) (string, []string) {
+	seen := make(map[string]bool, len(repoNames)+1)
+	var list []string
+	add := func(raw string) {
+		name := strings.TrimSpace(raw)
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		list = append(list, name)
+	}
+	for _, r := range repoNames {
+		add(r)
+	}
+	add(repoName)
+	if len(list) == 0 {
+		return "", nil
+	}
+	return list[0], list
+}
+
 func roomApprovalModeLabel(mode string) string {
 	switch normalizeRoomApprovalMode(mode) {
 	case "ask":
@@ -638,6 +661,7 @@ func (s *Server) HandleRoomAgents(w http.ResponseWriter, r *http.Request) {
 			_, _, hostname := s.broker.DeviceStatus(deviceID)
 			devName = hostname
 		}
+		primaryRepo, allRepos := normalizeRoomRepos(req.RepoName, req.RepoNames)
 		now := time.Now()
 		agent := proto.RoomAgent{
 			ID:             randomRoomToken("rag-", 8),
@@ -650,7 +674,8 @@ func (s *Server) HandleRoomAgents(w http.ResponseWriter, r *http.Request) {
 			Engine:         engine,
 			Model:          strings.TrimSpace(req.Model),
 			Effort:         normalizeRoomEffort(req.Effort),
-			RepoName:       strings.TrimSpace(req.RepoName),
+			RepoName:       primaryRepo,
+			RepoNames:      allRepos,
 			ApprovalMode:   approvalMode,
 			MaxReplies:     req.MaxReplies,
 			CreatedAt:      now,
@@ -723,8 +748,14 @@ func (s *Server) HandleRoomAgents(w http.ResponseWriter, r *http.Request) {
 		if req.Effort != nil {
 			existing.Effort = normalizeRoomEffort(*req.Effort)
 		}
-		if req.RepoName != nil {
-			existing.RepoName = strings.TrimSpace(*req.RepoName)
+		if req.RepoNames != nil {
+			primaryRepo, allRepos := normalizeRoomRepos("", *req.RepoNames)
+			existing.RepoName = primaryRepo
+			existing.RepoNames = allRepos
+		} else if req.RepoName != nil {
+			primaryRepo, allRepos := normalizeRoomRepos(*req.RepoName, nil)
+			existing.RepoName = primaryRepo
+			existing.RepoNames = allRepos
 		}
 		if strings.TrimSpace(req.ApprovalMode) != "" {
 			existing.ApprovalMode = normalizeRoomApprovalMode(req.ApprovalMode)
@@ -1024,9 +1055,16 @@ func buildRoomAgentPrompt(room proto.Room, target proto.RoomAgent, senderName st
 		transcript.WriteString(line)
 	}
 
+	primaryRepo, allRepos := normalizeRoomRepos(target.RepoName, target.RepoNames)
 	scopeNote := "未绑定特定仓库，可在纯问答/通用上下文模式回答。"
-	if target.RepoName != "" {
-		scopeNote = fmt.Sprintf("关联本地代码仓库 `%s`。", target.RepoName)
+	if len(allRepos) == 1 {
+		scopeNote = fmt.Sprintf("关联本地代码仓库 `%s`。", primaryRepo)
+	} else if len(allRepos) > 1 {
+		quoted := make([]string, 0, len(allRepos))
+		for _, r := range allRepos {
+			quoted = append(quoted, "`"+r+"`")
+		}
+		scopeNote = fmt.Sprintf("关联多个本地代码仓库：%s（主工作区为 `%s`，其余仓库本地路径已附在上下文中，可跨仓库联合检索分析）。", strings.Join(quoted, "、"), primaryRepo)
 	}
 
 	var peers []string
@@ -1166,7 +1204,8 @@ func (s *Server) dispatchRoomTargets(room *proto.Room, senderName string, allAge
 			localTaskID = ""
 		}
 
-		// 注意：repo 与 approvalMode 必须强制取自设备主人在 RoomAgent 中的配置，严禁由提问者覆盖
+		pRepo, pRepos := normalizeRoomRepos(tg.RepoName, tg.RepoNames)
+		// 注意：repo/repos 与 approvalMode 必须强制取自设备主人在 RoomAgent 中的配置，严禁由提问者覆盖
 		cmd := &proto.ActionCommand{
 			ID:        randomRoomToken("act-room-", 6),
 			TaskID:    localTaskID,
@@ -1184,7 +1223,8 @@ func (s *Server) dispatchRoomTargets(room *proto.Room, senderName string, allAge
 				"engine":         tg.Engine,
 				"model":          tg.Model,
 				"effort":         normalizeRoomEffort(tg.Effort),
-				"repo":           tg.RepoName,
+				"repo":           pRepo,
+				"repos":          pRepos,
 				"approvalMode":   normalizeRoomApprovalMode(tg.ApprovalMode),
 				"localTaskId":    localTaskID,
 				"attachments":    attachments,

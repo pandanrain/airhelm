@@ -1586,3 +1586,130 @@ func TestRoomAgentEffortBindUpdateAndDispatch(t *testing.T) {
 		t.Fatalf("expected dispatched room_prompt effort 'medium', got %q", got)
 	}
 }
+
+func TestRoomAgentMultiRepoBindUpdateAndDispatch(t *testing.T) {
+	srv := New(Config{
+		DataDir: t.TempDir(),
+		BinDir:  t.TempDir(),
+	})
+	defer srv.Close()
+
+	mux := http.NewServeMux()
+	srv.RegisterRoutes(mux)
+
+	const dev = "multi-repo-dev-1"
+	const secret = "secret-multi-repo-0123456789abcdef"
+	token := pairTestDeviceAndSession(t, mux, dev, "Mac-Multi", secret, "成员M")
+
+	createBody, _ := json.Marshal(proto.CreateRoomRequest{Name: "多项目测试群", DisplayName: "成员M"})
+	createReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms", bytes.NewReader(createBody))
+	createReq.Header.Set("Authorization", "Bearer "+token)
+	createRec := httptest.NewRecorder()
+	mux.ServeHTTP(createRec, createReq)
+	var createResp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(createRec.Body.Bytes(), &createResp)
+	roomID := createResp.Data.Room.ID
+
+	// 1. Bind with duplicate repos -> deduplicates preserving order and sets primary RepoName
+	bindBody, _ := json.Marshal(proto.BindRoomAgentRequest{
+		DeviceID:    dev,
+		MentionName: "multiA",
+		Engine:      "codex",
+		RepoNames:   []string{"repo-a", "repo-b", "repo-a"},
+	})
+	bindReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/agents?roomId="+roomID, bytes.NewReader(bindBody))
+	bindReq.Header.Set("Authorization", "Bearer "+token)
+	bindRec := httptest.NewRecorder()
+	mux.ServeHTTP(bindRec, bindReq)
+	if bindRec.Code != http.StatusOK {
+		t.Fatalf("bind agent failed: %d %s", bindRec.Code, bindRec.Body.String())
+	}
+	var bindResp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(bindRec.Body.Bytes(), &bindResp)
+	if len(bindResp.Data.Agents) != 1 {
+		t.Fatalf("expected 1 agent, got %d", len(bindResp.Data.Agents))
+	}
+	ag := bindResp.Data.Agents[0]
+	if ag.RepoName != "repo-a" || len(ag.RepoNames) != 2 || ag.RepoNames[0] != "repo-a" || ag.RepoNames[1] != "repo-b" {
+		t.Fatalf("expected primary repo-a and repoNames [repo-a repo-b], got repoName=%q repoNames=%v", ag.RepoName, ag.RepoNames)
+	}
+	agentID := ag.ID
+
+	// 2. Patch with new multi-repo list
+	nextRepos := []string{"repo-c", "repo-d"}
+	patchBody, _ := json.Marshal(proto.UpdateRoomAgentRequest{AgentID: agentID, RepoNames: &nextRepos})
+	patchReq := httptest.NewRequest(http.MethodPatch, "/api/agent/rooms/agents?roomId="+roomID, bytes.NewReader(patchBody))
+	patchReq.Header.Set("Authorization", "Bearer "+token)
+	patchRec := httptest.NewRecorder()
+	mux.ServeHTTP(patchRec, patchReq)
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("patch repoNames failed: %d %s", patchRec.Code, patchRec.Body.String())
+	}
+	var patchResp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(patchRec.Body.Bytes(), &patchResp)
+	ag = patchResp.Data.Agents[0]
+	if ag.RepoName != "repo-c" || len(ag.RepoNames) != 2 || ag.RepoNames[0] != "repo-c" || ag.RepoNames[1] != "repo-d" {
+		t.Fatalf("expected patched primary repo-c and repoNames [repo-c repo-d], got repoName=%q repoNames=%v", ag.RepoName, ag.RepoNames)
+	}
+
+	// 3. Mention @multiA -> dispatched payload contains repo, repos, and prompt mentions both
+	msgBody, _ := json.Marshal(proto.SendRoomMessageRequest{Content: "@multiA 联调下前后端接口"})
+	msgReq := httptest.NewRequest(http.MethodPost, "/api/agent/rooms/messages?roomId="+roomID, bytes.NewReader(msgBody))
+	msgReq.Header.Set("Authorization", "Bearer "+token)
+	msgRec := httptest.NewRecorder()
+	mux.ServeHTTP(msgRec, msgReq)
+	if msgRec.Code != http.StatusOK {
+		t.Fatalf("send room message failed: %d %s", msgRec.Code, msgRec.Body.String())
+	}
+
+	hbBody, _ := json.Marshal(proto.HeartbeatRequest{DeviceID: dev})
+	hbReq := httptest.NewRequest(http.MethodPost, "/api/agent/heartbeat", bytes.NewReader(hbBody))
+	hbReq.Header.Set("X-Agent-Device-ID", dev)
+	hbReq.Header.Set("Authorization", "Bearer "+secret)
+	hbRec := httptest.NewRecorder()
+	mux.ServeHTTP(hbRec, hbReq)
+	var hbResp struct {
+		Actions []*proto.ActionCommand `json:"actions"`
+	}
+	_ = json.Unmarshal(hbRec.Body.Bytes(), &hbResp)
+	if len(hbResp.Actions) != 1 {
+		t.Fatalf("expected 1 room_prompt action, got %d", len(hbResp.Actions))
+	}
+	payload := hbResp.Actions[0].Payload
+	if got, _ := payload["repo"].(string); got != "repo-c" {
+		t.Fatalf("expected dispatched primary repo 'repo-c', got %q", got)
+	}
+	rawRepos, _ := payload["repos"].([]any)
+	if len(rawRepos) != 2 || rawRepos[0] != "repo-c" || rawRepos[1] != "repo-d" {
+		t.Fatalf("expected dispatched repos [repo-c repo-d], got %#v", payload["repos"])
+	}
+	promptStr, _ := payload["prompt"].(string)
+	if !strings.Contains(promptStr, "repo-c") || !strings.Contains(promptStr, "repo-d") {
+		t.Fatalf("expected prompt to mention both repo-c and repo-d, got %q", promptStr)
+	}
+
+	// 4. Clear repos via PATCH with empty slice
+	emptyRepos := []string{}
+	clearBody, _ := json.Marshal(proto.UpdateRoomAgentRequest{AgentID: agentID, RepoNames: &emptyRepos})
+	clearReq := httptest.NewRequest(http.MethodPatch, "/api/agent/rooms/agents?roomId="+roomID, bytes.NewReader(clearBody))
+	clearReq.Header.Set("Authorization", "Bearer "+token)
+	clearRec := httptest.NewRecorder()
+	mux.ServeHTTP(clearRec, clearReq)
+	if clearRec.Code != http.StatusOK {
+		t.Fatalf("clear repoNames failed: %d %s", clearRec.Code, clearRec.Body.String())
+	}
+	var clearResp struct {
+		Data proto.RoomSnapshot `json:"data"`
+	}
+	_ = json.Unmarshal(clearRec.Body.Bytes(), &clearResp)
+	ag = clearResp.Data.Agents[0]
+	if ag.RepoName != "" || len(ag.RepoNames) != 0 {
+		t.Fatalf("expected cleared repoName and repoNames, got repoName=%q repoNames=%v", ag.RepoName, ag.RepoNames)
+	}
+}
