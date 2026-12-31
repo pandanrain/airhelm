@@ -19,9 +19,7 @@
 ---
 
 ## 手机伴侣演示
-
-https://github.com/user-attachments/assets/c6cd5a76-5ef3-4184-b602-6e39d590deae
-
+https://github.com/user-attachments/assets/d66ee1c9-f31c-4159-b80d-55345ac4d5b7
 ---
 
 ## 快速开始（2 分钟上手）
