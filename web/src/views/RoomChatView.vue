@@ -1724,7 +1724,7 @@ onUnmounted(() => {
 }
 
 .rc-markdown-body :deep(pre),
-.rc-markdown-body :deep(table) {
+.rc-markdown-body :deep(.chat-table-wrapper) {
   max-width: 100%;
   overflow-x: auto;
 }

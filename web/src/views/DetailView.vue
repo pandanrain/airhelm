@@ -638,7 +638,7 @@ const {
   padding: 12px 14px 44px 14px;
   background: var(--agent-surface, #ffffff);
   -webkit-overflow-scrolling: touch;
-  touch-action: pan-y pinch-zoom;
+  touch-action: pan-x pan-y pinch-zoom;
   overflow-anchor: none;
 }
 
@@ -729,6 +729,7 @@ const {
   flex-direction: column;
   gap: 18px;
   width: 100%;
+  min-width: 0;
   max-width: 960px;
   margin: 0 auto;
   box-sizing: border-box;

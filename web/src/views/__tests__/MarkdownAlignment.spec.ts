@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import detailVue from '@agent/views/DetailView.vue?raw'
+import roomChatVue from '@agent/views/RoomChatView.vue?raw'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createRouter, createMemoryHistory } from 'vue-router'
@@ -168,5 +170,42 @@ describe('Console & Room Markdown rendering alignment', () => {
       expect(txt).not.toMatch(/AM|PM|上午|下午/)
       expect(txt).toMatch(/^(\d{2}-\d{2}\s)?\d{2}:\d{2}$/)
     }
+  })
+
+  it('keeps wide markdown tables inside scrollable wrapper without view-level pan-x locks', async () => {
+    // Disallowing pan-x on chat-stream-body or clamping <table> itself to max-width: 100% breaks horizontal table scrolling
+    expect(detailVue).not.toMatch(/touch-action:\s*pan-y\s+pinch-zoom/)
+    expect(detailVue).toMatch(/\.chat-stream-body[\s\S]*?touch-action:\s*pan-x\s+pan-y\s+pinch-zoom/)
+    expect(roomChatVue).not.toMatch(/\.rc-markdown-body\s*:deep\(table\)/)
+    expect(roomChatVue).toMatch(/\.rc-markdown-body\s*:deep\(\.chat-table-wrapper\)/)
+
+    const wideTableMd = [
+      '| 分钟 | 命中 UID | 明细 |',
+      '| --- | --- | --- |',
+      '| `19:58` | `6046334` | `19:58:00` 爱神牵线 `ms_cupid` |',
+    ].join('\n')
+
+    const wrapper = mount(ChatMessageItem, {
+      props: {
+        msg: {
+          id: 'm-table',
+          role: 'assistant',
+          content: wideTableMd,
+          timestamp: new Date().toISOString(),
+        } as any,
+      },
+    })
+    await flushPromises()
+
+    const tableWrap = wrapper.find('.agent-markdown-body .chat-table-wrapper')
+    expect(tableWrap.exists()).toBe(true)
+    const table = tableWrap.find('table.chat-table')
+    expect(table.exists()).toBe(true)
+    expect(table.findAll('td .chat-inline-code').map(n => n.text())).toEqual([
+      '19:58',
+      '6046334',
+      '19:58:00',
+      'ms_cupid',
+    ])
   })
 })

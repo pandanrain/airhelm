@@ -938,6 +938,7 @@ function formatMsgTime(ts?: string | Date): string {
 <style scoped>
 .message-turn-row {
   width: 100%;
+  min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
 }
@@ -1131,6 +1132,14 @@ function formatMsgTime(ts?: string | Date): string {
   flex-direction: column;
   gap: 10px;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.chronological-part-wrapper {
+  width: 100%;
+  min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
 }
@@ -1726,6 +1735,10 @@ function formatMsgTime(ts?: string | Date): string {
 
 /* Agent Markdown 正文容器间距（排版样式统一由 @agent/styles/agent-markdown.css 提供） */
 .assistant-content {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 4px 0 2px 0;
 }
 
