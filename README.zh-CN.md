@@ -20,7 +20,7 @@
 
 ## 手机伴侣演示
 
-https://github.com/user-attachments/assets/c6cd5a76-5ef3-4184-b602-6e39d590deae
+https://github.com/user-attachments/assets/f8a62d7d-5e65-43af-a58f-a6a9aa4fe1ee
 
 ---
 
