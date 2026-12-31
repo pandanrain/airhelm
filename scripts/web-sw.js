@@ -9,6 +9,8 @@ const APP_SHELL = [
 function ownsPath(path) {
   if (APP_ROOT !== '/') return path.startsWith(APP_ROOT) || path.startsWith(new URL(self.registration.scope).pathname)
   return !path.startsWith('/api/')
+    && path !== '/admin'
+    && !path.startsWith('/admin/')
     && !path.startsWith('/downloads/')
     && path !== '/install.sh'
     && path !== '/healthz'
